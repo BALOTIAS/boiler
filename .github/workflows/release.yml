@@ -120,8 +120,10 @@ jobs:
         run: |
           if [ "${{ runner.os }}" = "Windows" ]; then
             "target/${{ matrix.target }}/release/boiler.exe" --version
+            pwsh -NoProfile -Command '$null = [scriptblock]::Create((Get-Content -Raw scripts/install.ps1))'
           else
             "target/${{ matrix.target }}/release/boiler" --version
+            sh -n scripts/install.sh
           fi
 
       - name: Package CLI (boiler, boil, bl) & private toolchain bundle
@@ -134,6 +136,15 @@ jobs:
             cp "target/${{ matrix.target }}/release/boiler.exe" dist/bin/bl.exe
             cp target/prelude/release/boiler_prelude.dll dist/bin/
             [ -f target/prelude/release/boiler_prelude.dll.lib ] && cp target/prelude/release/boiler_prelude.dll.lib dist/bin/
+            # rustc compiles scripts against the DLL with -L dependency=<exe dir>/deps: it needs the
+            # prelude's rlibs and proc-macro DLLs, and the exact rustc that built them (manifest.json).
+            mkdir -p dist/bin/deps
+            cp target/prelude/release/deps/*.rlib target/prelude/release/deps/*.dll dist/bin/deps/
+            HOST="$(rustc -vV | awk '/^host:/{print $2}')"
+            BOILER_VER="$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' crates/boiler_cli/Cargo.toml | head -n 1)"
+            printf '{\n  "version": "%s",\n  "target": "%s",\n  "rustc_version": "%s",\n  "boiler_version": "%s",\n  "linker": "system"\n}\n' \
+              "$(rustc --version | awk '{print $2}')-$HOST" "$HOST" "$(rustc --version)" "$BOILER_VER" > dist/bin/manifest.json
+            cat dist/bin/manifest.json
             7z a "dist/${{ matrix.archive }}" ./dist/bin/*
           else
             cp "target/${{ matrix.target }}/release/boiler" dist/bin/boiler
@@ -234,6 +245,9 @@ jobs:
             echo "error: CI runner path baked into the installed prelude or worker" >&2
             exit 1
           fi
+          if [ "${{ matrix.target }}" = "aarch64-apple-darwin" ]; then
+            codesign --verify --strict --verbose "$TC/prelude/libboiler_prelude.dylib" "$TC/bin/boiler_worker"
+          fi
           mkdir -p "$RUNNER_TEMP/work" && cd "$RUNNER_TEMP/work"
           # A worker that cannot start falls back to the direct path with a note: fail on the note.
           OUT="$("$BIN/boiler" run -e 'println!("clean_macos_ok");' 2>run.err)"
@@ -249,9 +263,45 @@ jobs:
           grep -q clean_mcp_ok mcp.out
           if grep -q "boiler_worker failed to start" mcp.err; then exit 1; fi
 
+  verify-clean-windows:
+    needs: build
+    runs-on: windows-latest
+    # No checkout, and run from an empty folder: the prelude must be found next to boiler.exe,
+    # not in a repo target/ or in <cwd>\target\prelude\release.
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-x86_64-pc-windows-msvc
+          path: ${{ runner.temp }}/boiler-artifacts
+      - name: Install from the release zip and run a script
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          $PSNativeCommandArgumentPassing = "Standard"
+          $Bin = Join-Path $env:RUNNER_TEMP "boiler-bin"
+          Expand-Archive -Path (Join-Path $env:RUNNER_TEMP "boiler-artifacts\boiler-x86_64-pc-windows-msvc.zip") -DestinationPath $Bin
+          Get-ChildItem $Bin
+          if (-not (Get-ChildItem (Join-Path $Bin "deps") -Filter *.rlib)) { throw "zip has no deps\*.rlib" }
+          $Manifest = Get-Content -Raw (Join-Path $Bin "manifest.json") | ConvertFrom-Json
+          $Manifest | Format-List
+          # The CLI sets RUSTUP_TOOLCHAIN to this version when it is unset.
+          $RustcVer = ($Manifest.rustc_version -split ' ')[1]
+          rustup toolchain install $RustcVer --profile minimal
+          $Work = Join-Path $env:RUNNER_TEMP "work"
+          New-Item -ItemType Directory -Force -Path $Work | Out-Null
+          Set-Location $Work
+          & "$Bin\boiler.exe" --version
+          & "$Bin\boil.exe" --version
+          & "$Bin\bl.exe" --version
+          $Out = & "$Bin\boiler.exe" run -e 'println!("clean_windows_ok");'
+          $Out
+          if ("$Out".Trim() -ne "clean_windows_ok") { throw "unexpected output from boiler run: $Out" }
+          & "$Bin\boiler.exe" doctor
+
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [validate, build, verify-clean-linux, verify-clean-macos]
+    needs: [validate, build, verify-clean-linux, verify-clean-macos, verify-clean-windows]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -291,6 +341,7 @@ jobs:
                   f"```powershell\n"
                   f'$env:BOILER_VERSION="v{ver}"; irm https://github.com/BALOTIAS/boiler/releases/download/v{ver}/install.ps1 | iex\n'
                   f"```"
+                  f"\n\nRequires a C toolchain: Xcode Command Line Tools on macOS; glibc 2.34 or newer plus `build-essential` (or `gcc` + `glibc-devel`) on Linux, Alpine/musl not supported yet; MSVC Build Tools and rustup on Windows. Upgrade an existing install with `boiler update` (from 0.1.0: re-run the install command once)."
               )
           sums = pathlib.Path("release-assets/SHA256SUMS.txt").read_text(encoding="utf-8").strip()
           notes.append(f"<details>\n<summary>SHA-256 Checksums</summary>\n\n```\n{sums}\n```\n\n</details>\n")

@@ -131,6 +131,7 @@ if cl.is_file():
                 "```powershell\n"
                 f'$env:BOILER_VERSION="v{version}"; irm https://github.com/BALOTIAS/boiler/releases/download/v{version}/install.ps1 | iex\n'
                 "```"
+                "\n\nRequires a C toolchain: Xcode Command Line Tools on macOS; glibc 2.34 or newer plus `build-essential` (or `gcc` + `glibc-devel`) on Linux, Alpine/musl not supported yet; MSVC Build Tools and rustup on Windows. Upgrade an existing install with `boiler update` (from 0.1.0: re-run the install command once)."
             )
             unrel_body = f"{unrel_body}\n\n{install_sec}"
         new_sec = f"## [{version}] - {today}\n\n{unrel_body}\n\n"

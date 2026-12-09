@@ -9,6 +9,9 @@ SYSROOT="$(rustc --print sysroot)"
 HOST="$(rustc -vV | awk '/^host:/{print $2}')"
 RUSTC_VER="$(rustc --version)"
 VER_TAG="$(rustc --version | awk '{print $2}')"
+# The CLI refuses a bundle whose boiler_version differs from its own.
+BOILER_VER="$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' "$ROOT/crates/boiler_cli/Cargo.toml" | head -n 1)"
+[ -n "$BOILER_VER" ] || { echo "error: no version in crates/boiler_cli/Cargo.toml" >&2; exit 1; }
 
 if [ ! -f "$ROOT/target/prelude/release/libboiler_prelude.dylib" ] && [ ! -f "$ROOT/target/prelude/release/libboiler_prelude.so" ]; then
   "$ROOT/scripts/build.sh"
@@ -60,6 +63,7 @@ cat > "$BUNDLE_DIR/manifest.json" <<EOF
   "version": "${VER_TAG}-${HOST}",
   "target": "${HOST}",
   "rustc_version": "${RUSTC_VER}",
+  "boiler_version": "${BOILER_VER}",
   "linker": "system"
 }
 EOF

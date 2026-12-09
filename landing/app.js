@@ -1,69 +1,5 @@
 (() => {
-  // 1. Two-state color-scheme toggle synced with <meta name="color-scheme">
-  const meta = document.querySelector('meta[name="color-scheme"]');
-  const themeBtn = document.getElementById('theme-toggle');
-  const systemDark = window.matchMedia('(prefers-color-scheme: dark)');
-
-  function getSavedScheme() {
-    try {
-      const v = localStorage.getItem('color-scheme');
-      return v === 'light' || v === 'dark' ? v : null;
-    } catch {
-      return null;
-    }
-  }
-
-  function saveScheme(val) {
-    try {
-      if (val) localStorage.setItem('color-scheme', val);
-      else localStorage.removeItem('color-scheme');
-    } catch {
-      // Ignore storage failures in restricted contexts
-    }
-  }
-
-  function getEffectiveScheme() {
-    const attr = meta?.getAttribute('content');
-    if (attr === 'light' || attr === 'dark') return attr;
-    return systemDark.matches ? 'dark' : 'light';
-  }
-
-  function syncThemeLabel() {
-    if (!themeBtn) return;
-    const eff = getEffectiveScheme();
-    const nextLabel = eff === 'dark' ? 'Switch to light theme' : 'Switch to dark theme';
-    themeBtn.setAttribute('aria-label', nextLabel);
-    themeBtn.setAttribute('title', nextLabel);
-  }
-
-  themeBtn?.addEventListener('click', () => {
-    const current = getEffectiveScheme();
-    const target = current === 'dark' ? 'light' : 'dark';
-    const sys = systemDark.matches ? 'dark' : 'light';
-    if (target === sys) {
-      meta?.setAttribute('content', 'light dark');
-      saveScheme(null);
-    } else {
-      meta?.setAttribute('content', target);
-      saveScheme(target);
-    }
-    syncThemeLabel();
-  });
-
-  systemDark.addEventListener('change', () => {
-    syncThemeLabel();
-  });
-
-  window.addEventListener('storage', (e) => {
-    if (e.key !== 'color-scheme') return;
-    const saved = getSavedScheme();
-    meta?.setAttribute('content', saved || 'light dark');
-    syncThemeLabel();
-  });
-
-  syncThemeLabel();
-
-  // 2. Responsive Navbar (Modern Web Guidance popover + ResizeObserver pattern)
+  // 1. Responsive Popover Navbar (Modern Web Guidance pattern)
   const header = document.querySelector('.site-header');
   const headerInner = document.querySelector('.header-inner');
   const menuBtn = document.getElementById('menu-btn');
@@ -127,8 +63,36 @@
     });
   });
 
-  // 3. Hero OS Install Switcher (commands live in HTML data-* attributes)
-  const osBtns = Array.from(document.querySelectorAll('.cli-mode-btn[data-os]'));
+  // 2. Interactive Monthly Team Savings Estimator
+  const teamInput = document.getElementById('team-size');
+  const runsInput = document.getElementById('daily-runs');
+  const teamVal = document.getElementById('team-size-val');
+  const runsVal = document.getElementById('daily-runs-val');
+  const outWithout = document.getElementById('est-without');
+  const outWith = document.getElementById('est-with');
+  const outSaved = document.getElementById('est-saved');
+
+  function updateEstimator() {
+    const team = Number(teamInput?.value || 10);
+    const runs = Number(runsInput?.value || 5);
+    const sessions = team * runs * 22;
+    const withoutCost = Math.round(sessions * 3.30);
+    const withCost = Math.round(sessions * 0.51);
+    const saved = withoutCost - withCost;
+
+    if (teamVal) teamVal.textContent = `${team} ${team === 1 ? 'person' : 'people'}`;
+    if (runsVal) runsVal.textContent = `${runs} ${runs === 1 ? 'workflow' : 'workflows'}`;
+    if (outWithout) outWithout.textContent = `$${withoutCost.toLocaleString('en-US')}`;
+    if (outWith) outWith.textContent = `$${withCost.toLocaleString('en-US')}`;
+    if (outSaved) outSaved.textContent = `$${saved.toLocaleString('en-US')}`;
+  }
+
+  teamInput?.addEventListener('input', updateEstimator);
+  runsInput?.addEventListener('input', updateEstimator);
+  updateEstimator();
+
+  // 3. OS Install Switcher (commands live in HTML data-* attributes)
+  const osBtns = Array.from(document.querySelectorAll('.os-btn[data-os]'));
   const installPrompt = document.getElementById('install-prompt');
   const cmdDisplay = document.getElementById('quickstart-cmd-display');
   const cmdCaption = document.getElementById('quickstart-caption');
@@ -166,82 +130,84 @@
     if (initialBtn) selectInstallOs(initialBtn);
   }
 
-  // 4. Accessible Tabs (selection follows focus, beforematch, IntersectionObserver fade fallback)
-  const tablist = document.querySelector('[role="tablist"]');
-  const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
-  const panels = Array.from(document.querySelectorAll('[role="tabpanel"]'));
+  // 4. Multi-Group Accessible Tabs (Modern Web Guidance pattern)
+  document.querySelectorAll('[role="tablist"]').forEach((tablist) => {
+    const frame = tablist.closest('.tabs-frame') || document;
+    const tabs = Array.from(tablist.querySelectorAll('[role="tab"]'));
+    const panels = Array.from(frame.querySelectorAll('[role="tabpanel"]'));
 
-  function selectTab(nextTab, { focus = false } = {}) {
-    const nextId = nextTab.id;
+    function selectTab(nextTab, { focus = false } = {}) {
+      const nextId = nextTab.id;
+      tabs.forEach((tab) => {
+        const selected = tab === nextTab;
+        tab.setAttribute('aria-selected', String(selected));
+        tab.toggleAttribute('focusgroupstart', selected);
+      });
+
+      panels.forEach((panel) => {
+        const match = panel.getAttribute('aria-labelledby') === nextId;
+        if (match) {
+          panel.removeAttribute('hidden');
+          panel.setAttribute('tabindex', '0');
+        } else {
+          panel.setAttribute('hidden', 'until-found');
+          panel.removeAttribute('tabindex');
+        }
+      });
+
+      nextTab.scrollIntoView({ block: 'nearest', inline: 'nearest', container: 'nearest' });
+      if (focus) nextTab.focus();
+    }
+
     tabs.forEach((tab) => {
-      const selected = tab === nextTab;
-      tab.setAttribute('aria-selected', String(selected));
-      tab.toggleAttribute('focusgroupstart', selected);
+      tab.addEventListener('click', () => selectTab(tab));
+      tab.addEventListener('focus', () => selectTab(tab));
     });
 
-    panels.forEach((panel) => {
-      const match = panel.getAttribute('aria-labelledby') === nextId;
-      if (match) {
-        panel.removeAttribute('hidden');
-        panel.setAttribute('tabindex', '0');
-      } else {
-        panel.setAttribute('hidden', 'until-found');
-        panel.removeAttribute('tabindex');
+    tablist.addEventListener('keydown', (e) => {
+      if (Object.hasOwn(HTMLElement.prototype, 'focusGroup')) return;
+      const idx = tabs.indexOf(document.activeElement);
+      if (idx === -1) return;
+
+      let nextIdx = null;
+      if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabs.length;
+      else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabs.length) % tabs.length;
+      else if (e.key === 'Home') nextIdx = 0;
+      else if (e.key === 'End') nextIdx = tabs.length - 1;
+
+      if (nextIdx !== null) {
+        e.preventDefault();
+        selectTab(tabs[nextIdx], { focus: true });
       }
     });
 
-    nextTab.scrollIntoView({ block: 'nearest', inline: 'nearest', container: 'nearest' });
-    if (focus) nextTab.focus();
-  }
+    panels.forEach((panel) => {
+      panel.addEventListener('beforematch', () => {
+        const owner = tabs.find((t) => t.id === panel.getAttribute('aria-labelledby'));
+        if (owner) selectTab(owner);
+      });
+    });
 
-  tabs.forEach((tab) => {
-    tab.addEventListener('click', () => selectTab(tab));
-    tab.addEventListener('focus', () => selectTab(tab));
-  });
-
-  tablist?.addEventListener('keydown', (e) => {
-    if (Object.hasOwn(HTMLElement.prototype, 'focusGroup')) return;
-    const idx = tabs.indexOf(document.activeElement);
-    if (idx === -1) return;
-
-    let nextIdx = null;
-    if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabs.length;
-    else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabs.length) % tabs.length;
-    else if (e.key === 'Home') nextIdx = 0;
-    else if (e.key === 'End') nextIdx = tabs.length - 1;
-
-    if (nextIdx !== null) {
-      e.preventDefault();
-      selectTab(tabs[nextIdx], { focus: true });
+    if (tabs.length > 0 && !CSS.supports('animation-timeline', 'scroll()')) {
+      const first = tabs[0];
+      const last = tabs[tabs.length - 1];
+      const fadeObserver = new IntersectionObserver(
+        (entries) => {
+          for (const { target, intersectionRatio } of entries) {
+            tablist.classList.toggle(
+              target === first ? 'more-start' : 'more-end',
+              intersectionRatio < 1
+            );
+          }
+        },
+        { root: tablist, threshold: 1, rootMargin: '1px' }
+      );
+      fadeObserver.observe(first);
+      fadeObserver.observe(last);
     }
   });
 
-  panels.forEach((panel) => {
-    panel.addEventListener('beforematch', () => {
-      const owner = tabs.find((t) => t.id === panel.getAttribute('aria-labelledby'));
-      if (owner) selectTab(owner);
-    });
-  });
-
-  if (tablist && tabs.length > 0 && !CSS.supports('animation-timeline', 'scroll()')) {
-    const first = tabs[0];
-    const last = tabs[tabs.length - 1];
-    const fadeObserver = new IntersectionObserver(
-      (entries) => {
-        for (const { target, intersectionRatio } of entries) {
-          tablist.classList.toggle(
-            target === first ? 'more-start' : 'more-end',
-            intersectionRatio < 1
-          );
-        }
-      },
-      { root: tablist, threshold: 1, rootMargin: '1px' }
-    );
-    fadeObserver.observe(first);
-    fadeObserver.observe(last);
-  }
-
-  // 5. Copy buttons across Quickstart, Examples, and Install blocks
+  // 5. Copy buttons across Hero, Examples, and Install Card
   document.querySelectorAll('.copy-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const targetId = btn.getAttribute('data-copy-target');
@@ -321,327 +287,11 @@
     return opened ? target : null;
   }
 
-  // Runs before the default navigation, so the browser scrolls to the already open target
   document.addEventListener('click', (e) => {
     const link = e.target instanceof Element ? e.target.closest('a[href^="#"]') : null;
     if (link) openHashTarget(link.hash);
   });
 
-  // Direct loads and back/forward: the browser scrolled before we opened, so scroll again
   window.addEventListener('hashchange', () => openHashTarget(location.hash)?.scrollIntoView());
   openHashTarget(location.hash)?.scrollIntoView();
-
-  // 8. Interactive Vertical Boiler vs. Standard AI Pipeline
-  const thermalBox = document.getElementById('boiler-thermal');
-  const thermalPills = Array.from(document.querySelectorAll('.thermal-pill'));
-  const thermalSpeedBtn = document.getElementById('thermal-speed-btn');
-  const thermalReplayBtn = document.getElementById('thermal-replay-btn');
-  const fastTimeEl = document.getElementById('thermal-fast-time');
-  const slowTimeEl = document.getElementById('thermal-slow-time');
-  const fastStatusEl = document.getElementById('thermal-fast-status');
-  const slowStatusEl = document.getElementById('thermal-slow-status');
-
-  const fastPath = document.getElementById('thermal-path-fast');
-  const slowPath = document.getElementById('thermal-path-slow');
-  const fastDoneHub = document.getElementById('thermal-fast-done');
-  const slowDoneHub = document.getElementById('thermal-slow-done');
-
-  const originSubEl = document.getElementById('thermal-origin-sub');
-  const destSubEl = document.getElementById('thermal-dest-sub');
-  const fastCalloutEl = document.getElementById('thermal-fast-callout');
-  const stopEls = [
-    document.getElementById('thermal-stop-1'),
-    document.getElementById('thermal-stop-2'),
-    document.getElementById('thermal-stop-3')
-  ];
-  const stopLabelEls = [
-    document.getElementById('thermal-stop-label-1'),
-    document.getElementById('thermal-stop-label-2'),
-    document.getElementById('thermal-stop-label-3')
-  ];
-
-  const rcptSlowTag = document.getElementById('rcpt-slow-tag');
-  const rcptFastTag = document.getElementById('rcpt-fast-tag');
-  const rcptSlowRows = [
-    [document.getElementById('rcpt-slow-k1'), document.getElementById('rcpt-slow-v1')],
-    [document.getElementById('rcpt-slow-k2'), document.getElementById('rcpt-slow-v2')],
-    [document.getElementById('rcpt-slow-k3'), document.getElementById('rcpt-slow-v3')]
-  ];
-  const rcptFastRows = [
-    [document.getElementById('rcpt-fast-k1'), document.getElementById('rcpt-fast-v1')],
-    [document.getElementById('rcpt-fast-k2'), document.getElementById('rcpt-fast-v2')],
-    [document.getElementById('rcpt-fast-k3'), document.getElementById('rcpt-fast-v3')]
-  ];
-  const thermalTakeawayEl = document.getElementById('thermal-takeaway');
-
-  const THERMAL_SCENARIOS = {
-    audit: {
-      originSub: '5 task session',
-      destSub: '36/36 verified',
-      fastCallout: 'Direct SQL & compact logs',
-      slowStops: ['1. Install packages', '2. Write fragile scripts', '3. Reread huge logs'],
-      slowTotal: 285.7,
-      fastTotal: 120.9,
-      realSlowMs: 285700,
-      realFastMs: 120900,
-      unit: 's',
-      decimals: 1,
-      slowTag: '3 pauses',
-      fastTag: '84.5% lower bill',
-      slowRows: [
-        ['Model required', 'Flagship (Fable)'],
-        ['Time to finish', '285.7 s'],
-        ['Session bill', '$3.30']
-      ],
-      fastRows: [
-        ['Model needed', 'Fast tier (Sonnet)'],
-        ['Time to finish', '120.9 s (2.4x faster)'],
-        ['Session bill', '$0.51']
-      ],
-      takeaway: 'Direct queries and compact output let a lighter model finish the exact same 5 task workflow in under half the time for 84.5% less.'
-    },
-    docs: {
-      originSub: '50k row sheet',
-      destSub: 'Grouped totals',
-      fastCallout: 'Stays warm in RAM SQLite',
-      slowStops: ['1. Boot Python', '2. Reopen & parse file', '3. Loop every row'],
-      slowTotal: 49.60,
-      fastTotal: 9.55,
-      realSlowMs: 49.60,
-      realFastMs: 9.55,
-      unit: 'ms',
-      decimals: 2,
-      slowTag: '3 pauses',
-      fastTag: '5.2x faster',
-      slowRows: [
-        ['Across turns', 'Reparses file each turn'],
-        ['Query latency', '49.60 ms'],
-        ['Extra libraries', 'pandas or csv script']
-      ],
-      fastRows: [
-        ['Across turns', 'Loaded once in RAM'],
-        ['Query latency', '9.55 ms (5.2x faster)'],
-        ['Extra libraries', 'None (built in)']
-      ],
-      takeaway: 'Spreadsheets, CSVs, and PDFs load once into resident SQLite so every follow up question answers directly in milliseconds.'
-    },
-    logs: {
-      originSub: '500k log rows',
-      destSub: 'Top counts ready',
-      fastCallout: 'All CPU cores, native speed',
-      slowStops: ['1. Start interpreter', '2. Parse line by line', '3. Hash on 1 core'],
-      slowTotal: 2625.4,
-      fastTotal: 179.6,
-      realSlowMs: 2625.4,
-      realFastMs: 179.6,
-      unit: 'ms',
-      decimals: 1,
-      slowTag: '3 pauses',
-      fastTag: '14.6x faster',
-      slowRows: [
-        ['Execution', 'Single CPU thread'],
-        ['Runtime (500k rows)', '2,625.4 ms'],
-        ['Startup cost', 'Interpreter every run']
-      ],
-      fastRows: [
-        ['Execution', 'Parallel across all cores'],
-        ['Runtime (500k rows)', '179.6 ms (14.6x faster)'],
-        ['Startup cost', 'Zero (cached binary)']
-      ],
-      takeaway: 'Heavy log and record files split automatically across every CPU core without writing boilerplate or waiting on Python loops.'
-    },
-    tests: {
-      originSub: '120 test checks',
-      destSub: 'Exact failure only',
-      fastCallout: 'Compacts chatter in 10.8 ms',
-      slowStops: ['1. 120 passing lines', '2. 60 repeat warnings', '3. Full log rebilled'],
-      slowTotal: 7803,
-      fastTotal: 256,
-      realSlowMs: 329.2,
-      realFastMs: 10.8,
-      unit: 'B',
-      decimals: 0,
-      slowTag: '3 pauses',
-      fastTag: '96.7% less noise',
-      slowRows: [
-        ['Output sent to AI', '7,803 bytes'],
-        ['Noise included', '120 passes + 60 warnings'],
-        ['Extra context cost', '~1,886 wasted tokens']
-      ],
-      fastRows: [
-        ['Output sent to AI', '256 bytes'],
-        ['Failure preserved', 'Exact failing trace kept'],
-        ['Noise trimmed', '96.7% cut (rtk friendly)']
-      ],
-      takeaway: 'Repetitive build and test chatter shrinks automatically before entering chat history while keeping full logs safely on disk.'
-    }
-  };
-
-  let activeScenarioKey = 'audit';
-  let realSpeed = false;
-  let thermalRafId = 0;
-
-  function formatThermalMeasure(val, spec) {
-    if (spec.decimals === 0) {
-      return `${Math.round(val).toLocaleString('en-US')} ${spec.unit}`;
-    }
-    return `${val.toFixed(spec.decimals)} ${spec.unit}`;
-  }
-
-  // Exact quarter fractions for evenly spaced vertical stops (y = 294 -> 234 -> 173 -> 112 -> 52)
-  function mapColdRouteFraction(raw) {
-    if (raw <= 0.175) return (raw / 0.175) * 0.25;
-    if (raw <= 0.275) return 0.25;
-    if (raw <= 0.45) return 0.25 + ((raw - 0.275) / 0.175) * 0.25;
-    if (raw <= 0.55) return 0.5;
-    if (raw <= 0.725) return 0.5 + ((raw - 0.55) / 0.175) * 0.25;
-    if (raw <= 0.825) return 0.75;
-    return 0.75 + ((raw - 0.825) / 0.175) * 0.25;
-  }
-
-  function applyScenarioCopy(spec) {
-    if (originSubEl) originSubEl.textContent = spec.originSub;
-    if (destSubEl) destSubEl.textContent = spec.destSub;
-    if (fastCalloutEl) fastCalloutEl.textContent = spec.fastCallout;
-    stopLabelEls.forEach((el, idx) => {
-      if (el && spec.slowStops[idx]) el.textContent = spec.slowStops[idx];
-    });
-    if (rcptSlowTag) rcptSlowTag.textContent = spec.slowTag;
-    if (rcptFastTag) rcptFastTag.textContent = spec.fastTag;
-    spec.slowRows.forEach(([k, v], i) => {
-      if (rcptSlowRows[i]?.[0]) rcptSlowRows[i][0].textContent = k;
-      if (rcptSlowRows[i]?.[1]) rcptSlowRows[i][1].textContent = v;
-    });
-    spec.fastRows.forEach(([k, v], i) => {
-      if (rcptFastRows[i]?.[0]) rcptFastRows[i][0].textContent = k;
-      if (rcptFastRows[i]?.[1]) rcptFastRows[i][1].textContent = v;
-    });
-    if (thermalTakeawayEl) thermalTakeawayEl.textContent = spec.takeaway;
-  }
-
-  function setChamberStates(slowFrac) {
-    const thresholds = [0.245, 0.495, 0.745];
-    stopEls.forEach((el, i) => {
-      el?.classList.toggle('is-hit', slowFrac >= thresholds[i]);
-    });
-  }
-
-  function runThermalCycle(key, instant = false) {
-    if (!thermalBox || !fastPath || !slowPath) return;
-    activeScenarioKey = THERMAL_SCENARIOS[key] ? key : 'audit';
-    const spec = THERMAL_SCENARIOS[activeScenarioKey];
-    if (thermalRafId) cancelAnimationFrame(thermalRafId);
-
-    thermalPills.forEach((pill) => {
-      pill.setAttribute('aria-pressed', String(pill.dataset.scenario === activeScenarioKey));
-    });
-    applyScenarioCopy(spec);
-
-    const fastLen = fastPath.getTotalLength();
-    const slowLen = slowPath.getTotalLength();
-    fastPath.style.strokeDasharray = `${fastLen}`;
-    slowPath.style.strokeDasharray = `${slowLen}`;
-
-    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (instant || reducedMotion) {
-      thermalBox.classList.remove('is-heating-fast');
-      fastPath.style.strokeDashoffset = '0';
-      slowPath.style.strokeDashoffset = '0';
-      fastDoneHub?.classList.add('is-done');
-      slowDoneHub?.classList.add('is-done');
-      setChamberStates(1);
-      if (fastTimeEl) fastTimeEl.textContent = formatThermalMeasure(spec.fastTotal, spec);
-      if (slowTimeEl) slowTimeEl.textContent = formatThermalMeasure(spec.slowTotal, spec);
-      if (fastStatusEl) {
-        fastStatusEl.textContent = 'Done';
-        fastStatusEl.classList.add('is-win');
-      }
-      if (slowStatusEl) slowStatusEl.textContent = 'Done';
-      return;
-    }
-
-    const SLOW_MS = realSpeed ? spec.realSlowMs : 2800;
-    const fastRatio = Math.max(0.18, Math.min(0.48, spec.fastTotal / spec.slowTotal));
-    const FAST_MS = realSpeed ? spec.realFastMs : Math.round(SLOW_MS * fastRatio);
-    const t0 = performance.now();
-
-    thermalBox.classList.add('is-heating-fast');
-    fastDoneHub?.classList.remove('is-done');
-    slowDoneHub?.classList.remove('is-done');
-    setChamberStates(0);
-    if (fastStatusEl) {
-      fastStatusEl.textContent = 'Running';
-      fastStatusEl.classList.remove('is-win');
-    }
-    if (slowStatusEl) slowStatusEl.textContent = 'Running';
-
-    const tick = (now) => {
-      const elapsed = now - t0;
-      const fProg = FAST_MS > 0 ? Math.min(1, elapsed / FAST_MS) : 1;
-      const sRaw = SLOW_MS > 0 ? Math.min(1, elapsed / SLOW_MS) : 1;
-      const sFrac = realSpeed ? sRaw : mapColdRouteFraction(sRaw);
-
-      fastPath.style.strokeDashoffset = `${(fastLen * (1 - fProg)).toFixed(1)}`;
-      slowPath.style.strokeDashoffset = `${(slowLen * (1 - sFrac)).toFixed(1)}`;
-      setChamberStates(sFrac);
-
-      if (fastTimeEl) fastTimeEl.textContent = formatThermalMeasure(spec.fastTotal * fProg, spec);
-      if (slowTimeEl) slowTimeEl.textContent = formatThermalMeasure(spec.slowTotal * sRaw, spec);
-
-      if (fProg >= 1) {
-        thermalBox.classList.remove('is-heating-fast');
-        fastDoneHub?.classList.add('is-done');
-        if (fastStatusEl) {
-          fastStatusEl.textContent = 'Done';
-          fastStatusEl.classList.add('is-win');
-        }
-      }
-
-      if (sRaw < 1) {
-        if (slowStatusEl) {
-          if (sFrac >= 0.745) slowStatusEl.textContent = 'Step 4';
-          else if (sFrac >= 0.495) slowStatusEl.textContent = 'Pause 3';
-          else if (sFrac >= 0.245) slowStatusEl.textContent = 'Pause 2';
-          else slowStatusEl.textContent = 'Pause 1';
-        }
-        thermalRafId = requestAnimationFrame(tick);
-      } else {
-        slowDoneHub?.classList.add('is-done');
-        if (slowStatusEl) slowStatusEl.textContent = 'Done';
-      }
-    };
-
-    fastPath.style.strokeDashoffset = `${fastLen}`;
-    slowPath.style.strokeDashoffset = `${slowLen}`;
-    thermalRafId = requestAnimationFrame(tick);
-  }
-
-  if (thermalBox && fastPath && slowPath) {
-    thermalPills.forEach((pill) => {
-      pill.addEventListener('click', () => runThermalCycle(pill.dataset.scenario || 'audit', false));
-    });
-    thermalSpeedBtn?.addEventListener('click', () => {
-      realSpeed = !realSpeed;
-      thermalSpeedBtn.setAttribute('aria-pressed', String(realSpeed));
-      runThermalCycle(activeScenarioKey, false);
-    });
-    thermalReplayBtn?.addEventListener('click', () => runThermalCycle(activeScenarioKey, false));
-
-    let playedThermalOnScroll = false;
-    if ('IntersectionObserver' in window) {
-      const io = new IntersectionObserver(
-        (entries) => {
-          if (entries.some((e) => e.isIntersecting) && !playedThermalOnScroll) {
-            playedThermalOnScroll = true;
-            runThermalCycle(activeScenarioKey, false);
-            io.disconnect();
-          }
-        },
-        { threshold: 0.3 }
-      );
-      io.observe(thermalBox);
-    } else {
-      runThermalCycle(activeScenarioKey, true);
-    }
-  }
 })();

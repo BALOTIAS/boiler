@@ -3,19 +3,11 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="color-scheme" content="light dark">
-  <script>
-    try {
-      const s = localStorage.getItem('color-scheme');
-      if (s === 'light' || s === 'dark') {
-        document.querySelector('meta[name="color-scheme"]').content = s;
-      }
-    } catch {}
-  </script>
-  <title>Boiler, preheated local tools with lower AI bills and zero setup</title>
-  <meta name="description" content="Preheated local execution, instant spreadsheet, PowerPoint, and log SQLite queries, automatic terminal output compaction (compatible with rtk), Auto Heal, safety rails (--read-only, --dry-run, --no-net), boiler watch, boiler plate, 57 bundled crates, 153 helpers, and polyglot uv dispatch.">
-  <meta property="og:title" content="Boiler, preheated local tools with lower AI bills and zero setup">
-  <meta property="og:description" content="Preheated single-file Rust script runner, direct SQL over spreadsheets/PDFs/logs, output compaction, safety rails, and MCP server with 57 crates and 153 helpers.">
+  <meta name="color-scheme" content="light">
+  <title>Boiler, local speed for everyday AI work</title>
+  <meta name="description" content="Preheated local tools, direct SQL over spreadsheets, PDFs, and logs, automatic output compaction compatible with rtk, Auto Heal, safety rails, and 74 bundled crates.">
+  <meta property="og:title" content="Boiler, local speed for everyday AI work">
+  <meta property="og:description" content="Preheated local execution, direct SQL over files, output compaction, safety rails, and MCP server with 74 crates and 170 helpers.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://boiler.sh/">
   <meta name="twitter:card" content="summary">
@@ -26,7 +18,7 @@
   <header class="site-header">
     <div class="container header-inner">
       <a class="brand" href="#top" aria-label="Boiler home">
-        <svg class="brand-mark" viewBox="0 0 64 64" width="26" height="26" fill="none" aria-hidden="true">
+        <svg class="brand-mark" viewBox="0 0 64 64" width="25" height="25" fill="none" aria-hidden="true">
           <rect x="11" y="10" width="11" height="44" fill="currentColor"/>
           <path d="M25 10H40A10.25 10.25 0 0 1 40 30.5H25V10Z" fill="var(--accent)"/>
           <path d="M25 33.5H42A10.25 10.25 0 0 1 42 54H25V33.5Z" fill="currentColor"/>
@@ -54,407 +46,228 @@
           </button>
 
           <ul id="site-menu" class="site-menu" popover="auto">
-            <li><a href="#install">Install</a></li>
-            <li><a href="#why">Why Boiler</a></li>
-            <li><a href="#overview">How it works</a></li>
+            <li><a href="#problem">Why Boiler</a></li>
+            <li><a href="#savings">Savings</a></li>
             <li><a href="#examples">Examples</a></li>
             <li><a href="#benchmarks">Benchmarks</a></li>
-            <li><a href="#commands">Commands</a></li>
+            <li><a href="#faq">FAQ</a></li>
             <li><a href="https://github.com/BALOTIAS/boiler" target="_blank" rel="noopener noreferrer">GitHub</a></li>
           </ul>
         </nav>
 
-        <button
-          type="button"
-          id="theme-toggle"
-          class="theme-toggle"
-          aria-label="Toggle color theme"
-          title="Toggle color theme"
-        >
-          <span class="sr-only label-to-dark">Switch to dark theme</span>
-          <span class="sr-only label-to-light">Switch to light theme</span>
-          <svg class="icon-sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="12" cy="12" r="4"/>
-            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
-          </svg>
-          <svg class="icon-moon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
-          </svg>
-        </button>
+        <a class="btn-orange nav-cta" href="#install">Install</a>
       </div>
     </div>
   </header>
 
-  <main id="top" class="container page-main">
-    <section class="hero">
-      <div class="hero-title-wrap">
-        <svg class="brand-mark hero-mark" viewBox="0 0 64 64" width="76" height="76" fill="none" aria-hidden="true">
-          <defs>
-            <clipPath id="hero-bl-ember">
-              <path d="M25 10H40A10.25 10.25 0 0 1 40 30.5H25V10Z"/>
-            </clipPath>
-            <linearGradient id="hero-bl-glow" x1="0" y1="1" x2="0" y2="0">
-              <stop offset="0%" stop-color="#ffdcb8" stop-opacity="0"/>
-              <stop offset="50%" stop-color="#ffdcb8" stop-opacity="0.88"/>
-              <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
-            </linearGradient>
-          </defs>
-          <rect x="11" y="10" width="11" height="44" fill="currentColor"/>
-          <g clip-path="url(#hero-bl-ember)">
-            <path d="M25 10H40A10.25 10.25 0 0 1 40 30.5H25V10Z" fill="var(--accent)"/>
-            <rect x="24" y="10" width="28" height="21" fill="url(#hero-bl-glow)" class="bl-ember-wave"/>
-          </g>
-          <path d="M25 33.5H42A10.25 10.25 0 0 1 42 54H25V33.5Z" fill="currentColor"/>
-        </svg>
-        <h1>Preheated local tools, lower AI bills, zero setup.</h1>
+  <main id="top">
+    <!-- Band 1: White Statement Hero -->
+    <section class="band band-white hero-band">
+      <div class="container">
+        <h1>Local speed for everyday AI work.</h1>
+        <p class="hero-lead">Stop paying AI assistants to install packages, write throwaway scripts, and reread thousands of noisy log lines. Boiler keeps fast local tools warm on your machine.</p>
+
+        <div class="hero-actions">
+          <a class="btn-orange btn-lg" href="#install">Start in under a minute</a>
+          <div class="quiet-copy">
+            <code>curl -fsSL https://boiler.sh/install.sh | sh</code>
+            <button
+              type="button"
+              class="copy-btn copy-light"
+              data-copy="curl -fsSL https://boiler.sh/install.sh | sh"
+              aria-label="Copy install command"
+            ><span class="copy-state" aria-live="polite">Copy</span></button>
+          </div>
+        </div>
       </div>
-
-      <p class="hero-lead">
-        Boiler (<code>boiler</code>, <code>boil</code>, <code>bl</code>) gives coding assistants and automation preheated local tools with zero package setup and cleaner terminal output so less AI budget goes to waste. Ask direct questions across spreadsheets, PDFs, and large logs in resident <a class="prose-link" href="https://sqlite.org/" target="_blank" rel="noopener noreferrer">SQLite</a>, trim repetitive build and test noise cleanly alongside <a class="prose-link" href="https://github.com/rtk-ai/rtk" target="_blank" rel="noopener noreferrer">rtk</a>, and rerun saved plates in <span class="nowrap">0.20 ms</span> via <a class="prose-link" href="https://modelcontextprotocol.io/" target="_blank" rel="noopener noreferrer">MCP</a> (<span class="nowrap">2.84 ms</span> CLI daemon). Whenever <a class="prose-link" href="https://pypi.org/" target="_blank" rel="noopener noreferrer">PyPI</a> libraries make sense, hand off cleanly to <a class="prose-link" href="https://www.python.org/" target="_blank" rel="noopener noreferrer">Python</a> via <a class="prose-link" href="https://docs.astral.sh/uv/" target="_blank" rel="noopener noreferrer">uv</a>.
-      </p>
-
-      <div id="install" class="quickstart" aria-label="Install Boiler">
-        <div class="cli-modes" role="group" aria-label="Choose operating system to install Boiler">
-          <button
-            type="button"
-            class="cli-mode-btn"
-            data-os="macos"
-            data-prompt="$"
-            data-cmd="curl -fsSL https://github.com/BALOTIAS/boiler/releases/latest/download/install.sh | sh"
-            data-caption="macOS Apple Silicon and Intel, auto fetches the private toolchain bundle."
-            aria-pressed="true"
-          >macOS</button>
-          <button
-            type="button"
-            class="cli-mode-btn"
-            data-os="linux"
-            data-prompt="$"
-            data-cmd="curl -fsSL https://github.com/BALOTIAS/boiler/releases/latest/download/install.sh | sh"
-            data-caption="Linux x86_64 and arm64, auto fetches the private toolchain bundle."
-            aria-pressed="false"
-          >Linux</button>
-          <button
-            type="button"
-            class="cli-mode-btn"
-            data-os="windows"
-            data-prompt="&gt;"
-            data-cmd="irm https://github.com/BALOTIAS/boiler/releases/latest/download/install.ps1 | iex"
-            data-caption="Windows PowerShell x86_64, installs boiler, boil, and bl and updates User PATH."
-            aria-pressed="false"
-          >Windows</button>
-          <button
-            type="button"
-            class="cli-mode-btn"
-            data-os="source"
-            data-prompt="$"
-            data-cmd="git clone https://github.com/BALOTIAS/boiler.git &amp;&amp; cd boiler &amp;&amp; ./scripts/build.sh"
-            data-caption="Builds boiler, boil, bl, boiler_worker, and libboiler_prelude from source."
-            aria-pressed="false"
-          >Source</button>
-        </div>
-
-        <div class="cli-command-bar">
-          <code class="cli-command-text"><span id="install-prompt" class="cli-prompt">$</span><span id="quickstart-cmd-display">curl -fsSL https://github.com/BALOTIAS/boiler/releases/latest/download/install.sh | sh</span></code>
-          <button
-            type="button"
-            id="quickstart-copy-btn"
-            class="copy-btn"
-            data-copy="curl -fsSL https://github.com/BALOTIAS/boiler/releases/latest/download/install.sh | sh"
-            aria-label="Copy install command"
-          >
-            <span class="copy-state" aria-live="polite">Copy</span>
-          </button>
-        </div>
-
-        <p class="cli-caption"><span id="quickstart-caption">macOS Apple Silicon and Intel, auto fetches the private toolchain bundle.</span> Next, run <code>boiler init --agents</code> (or use <code>boil</code> or <code>bl</code>) to connect Claude Code, Cursor, Codex, Antigravity, and Gemini CLI.</p>
-      </div>
-
-      <dl class="figures-row" aria-label="Measured runtime figures">
-        <div class="figure-item">
-          <dt>Cached repeat execution (2.84 ms CLI)</dt>
-          <dd class="accent">0.20 ms</dd>
-        </div>
-        <div class="figure-item">
-          <dt>Noisy test and diff output trimmed</dt>
-          <dd class="teal">up to 96.7%</dd>
-        </div>
-        <div class="figure-item">
-          <dt>Lower bill on Sonnet vs vanilla Fable</dt>
-          <dd class="teal">84.5%</dd>
-        </div>
-        <div class="figure-item">
-          <dt>153 helpers, works with <a class="prose-link" href="https://github.com/rtk-ai/rtk" target="_blank" rel="noopener noreferrer">rtk</a> and Python</dt>
-          <dd>57 crates</dd>
-        </div>
-      </dl>
     </section>
 
-    <section id="why" class="section">
-      <h2>Why use Boiler instead of cold scripts</h2>
-      <p class="section-note">Everyday automation slows down and costs more when AI assistants start cold on every turn, installing dependencies, writing fragile throwaway scripts, and rereading thousands of noisy log lines.</p>
+    <!-- Band 2: Warm Stone Problem vs Direct Path -->
+    <section id="problem" class="band band-stone">
+      <div class="container">
+        <h2 class="band-title">Why AI assistants burn time and budget.</h2>
+        <p class="band-lead">Every cold start forces your assistant through slow detours before it even touches your question.</p>
 
-      <div id="boiler-thermal" class="boiler-thermal" aria-label="Interactive vertical pipeline comparing Boiler direct execution and standard AI scripts">
-        <div class="thermal-header">
-          <div class="thermal-title-wrap">
-            <span class="thermal-kicker">Pick an everyday task</span>
-            <div class="thermal-pills" role="group" aria-label="Choose a task to compare">
-              <button type="button" class="thermal-pill" data-scenario="audit" aria-pressed="true">Audit invoices</button>
-              <button type="button" class="thermal-pill" data-scenario="docs" aria-pressed="false">Query spreadsheets</button>
-              <button type="button" class="thermal-pill" data-scenario="logs" aria-pressed="false">Analyze big logs</button>
-              <button type="button" class="thermal-pill" data-scenario="tests" aria-pressed="false">Trim noisy output</button>
-            </div>
-          </div>
-          <div class="thermal-actions">
-            <button type="button" id="thermal-speed-btn" class="thermal-speed-toggle" aria-pressed="false">Real speed</button>
-            <button type="button" id="thermal-replay-btn" class="thermal-replay">Replay</button>
-          </div>
-        </div>
-
-        <div class="thermal-telemetry">
-          <div class="thermal-stat">
-            <span class="thermal-dot is-fast" aria-hidden="true"></span>
-            <span class="thermal-label">Boiler direct</span>
-            <span id="thermal-fast-time" class="thermal-clock is-fast">120.9 s</span>
-            <span id="thermal-fast-status" class="thermal-badge is-win">Done</span>
-          </div>
-          <div class="thermal-stat">
-            <span class="thermal-dot is-slow" aria-hidden="true"></span>
-            <span class="thermal-label">Standard AI (3 pauses)</span>
-            <span id="thermal-slow-time" class="thermal-clock">285.7 s</span>
-            <span id="thermal-slow-status" class="thermal-badge">Done</span>
-          </div>
-        </div>
-
-        <div class="thermal-body">
-          <div class="thermal-canvas-wrap">
-            <svg id="thermal-svg" class="thermal-svg" viewBox="0 0 520 340" role="img" aria-label="Vertical rising pipeline comparing Boiler direct lane against Standard AI with three pause stops">
-              <defs>
-                <linearGradient id="thermal-rise-grad" gradientUnits="userSpaceOnUse" x1="132" y1="294" x2="132" y2="52">
-                  <stop offset="0%" stop-color="var(--accent)"/>
-                  <stop offset="65%" stop-color="var(--accent-gold)"/>
-                  <stop offset="100%" stop-color="var(--teal)"/>
-                </linearGradient>
-              </defs>
-
-              <g class="thermal-grid" aria-hidden="true">
-                <line x1="28" y1="52" x2="496" y2="52"/>
-                <line x1="28" y1="112" x2="496" y2="112"/>
-                <line x1="28" y1="173" x2="496" y2="173"/>
-                <line x1="28" y1="234" x2="496" y2="234"/>
-                <line x1="28" y1="294" x2="496" y2="294"/>
-              </g>
-
-              <text x="132" y="24" text-anchor="middle" class="lane-code">BOILER</text>
-              <text x="282" y="24" text-anchor="middle" class="lane-code is-slow">STANDARD AI</text>
-              <text id="thermal-dest-sub" x="506" y="24" text-anchor="end" class="hub-code is-win">36/36 verified</text>
-
-              <!-- Vertical rising Boiler lane -->
-              <path d="M 132 294 L 132 52" class="thermal-guide-fast"/>
-              <path id="thermal-path-fast" d="M 132 294 L 132 52" class="thermal-trail-fast"/>
-
-              <g class="boil-bubbles" aria-hidden="true">
-                <circle cx="127" cy="260" r="2.5" class="boil-bubble b1"/>
-                <circle cx="137" cy="242" r="2" class="boil-bubble b2"/>
-                <circle cx="131" cy="218" r="2.6" class="boil-bubble b3"/>
-                <circle cx="136" cy="144" r="2.2" class="boil-bubble b4"/>
-                <circle cx="128" cy="112" r="2.4" class="boil-bubble b5"/>
-              </g>
-
-              <g class="thermal-callout" transform="translate(132 173)">
-                <rect x="-106" y="-13" width="212" height="26" rx="13" class="callout-pill"/>
-                <text id="thermal-fast-callout" x="0" y="4" text-anchor="middle" class="callout-text">Direct SQL &amp; compact logs</text>
-              </g>
-
-              <!-- Vertical Standard AI lane with 3 stops -->
-              <path id="thermal-path-slow-guide" d="M 282 294 L 282 234 L 282 173 L 282 112 L 282 52" class="thermal-guide-slow"/>
-              <path id="thermal-path-slow" d="M 282 294 L 282 234 L 282 173 L 282 112 L 282 52" class="thermal-trail-slow"/>
-
-              <g id="thermal-stop-1" class="thermal-stop is-hit" transform="translate(282 234)">
-                <rect x="-10" y="-10" width="20" height="20" rx="5" class="chamber-box"/>
-                <circle r="4" class="chamber-core"/>
-                <text id="thermal-stop-label-1" x="20" y="4" text-anchor="start" class="chamber-label">1. Install packages</text>
-              </g>
-              <g id="thermal-stop-2" class="thermal-stop is-hit" transform="translate(282 173)">
-                <rect x="-10" y="-10" width="20" height="20" rx="5" class="chamber-box"/>
-                <circle r="4" class="chamber-core"/>
-                <text id="thermal-stop-label-2" x="20" y="4" text-anchor="start" class="chamber-label">2. Write fragile scripts</text>
-              </g>
-              <g id="thermal-stop-3" class="thermal-stop is-hit" transform="translate(282 112)">
-                <rect x="-10" y="-10" width="20" height="20" rx="5" class="chamber-box"/>
-                <circle r="4" class="chamber-core"/>
-                <text id="thermal-stop-label-3" x="20" y="4" text-anchor="start" class="chamber-label">3. Reread huge logs</text>
-              </g>
-
-              <!-- Bottom start hubs -->
-              <g class="thermal-hub" transform="translate(132 294)">
-                <circle r="10" class="hub-halo"/>
-                <circle r="4.5" class="hub-core"/>
-              </g>
-              <g class="thermal-hub" transform="translate(282 294)">
-                <circle r="10" class="hub-halo"/>
-                <circle r="4.5" class="hub-core"/>
-              </g>
-
-              <!-- Top finish hubs -->
-              <g id="thermal-fast-done" class="thermal-hub is-done" transform="translate(132 52)">
-                <circle r="11" class="hub-halo is-win"/>
-                <circle r="5" class="hub-core is-win"/>
-              </g>
-              <g id="thermal-slow-done" class="thermal-hub is-done" transform="translate(282 52)">
-                <circle r="10" class="hub-halo"/>
-                <circle r="4.5" class="hub-core"/>
-              </g>
-
-              <text id="thermal-origin-sub" x="207" y="324" text-anchor="middle" class="hub-sub">5 task session</text>
-            </svg>
-          </div>
-
-          <div class="thermal-receipts">
-            <div class="receipt-card is-win">
-              <div class="receipt-head">
-                <span class="receipt-title">Boiler direct receipt</span>
-                <span id="rcpt-fast-tag" class="receipt-tag is-win">84.5% lower bill</span>
+        <div class="path-compare">
+          <div class="path-col">
+            <h3>Standard AI workflow</h3>
+            <div class="detour-steps">
+              <div class="detour-step">
+                <strong>Install missing packages</strong>
+                <span>Spends turns downloading libraries or fixing broken environments.</span>
               </div>
-              <dl class="receipt-rows">
-                <div class="receipt-row">
-                  <dt id="rcpt-fast-k1">Model needed</dt>
-                  <dd id="rcpt-fast-v1">Fast tier (Sonnet)</dd>
-                </div>
-                <div class="receipt-row">
-                  <dt id="rcpt-fast-k2">Time to finish</dt>
-                  <dd id="rcpt-fast-v2">120.9 s (2.4x faster)</dd>
-                </div>
-                <div class="receipt-row is-total">
-                  <dt id="rcpt-fast-k3">Session bill</dt>
-                  <dd id="rcpt-fast-v3" class="is-win">$0.51</dd>
-                </div>
-              </dl>
-            </div>
-
-            <div class="receipt-card">
-              <div class="receipt-head">
-                <span class="receipt-title">Standard AI receipt</span>
-                <span id="rcpt-slow-tag" class="receipt-tag">3 pauses</span>
+              <div class="detour-step">
+                <strong>Write fragile throwaway scripts</strong>
+                <span>Rebuilds file parsers from scratch for every spreadsheet or PDF.</span>
               </div>
-              <dl class="receipt-rows">
-                <div class="receipt-row">
-                  <dt id="rcpt-slow-k1">Model required</dt>
-                  <dd id="rcpt-slow-v1">Flagship (Fable)</dd>
-                </div>
-                <div class="receipt-row">
-                  <dt id="rcpt-slow-k2">Time to finish</dt>
-                  <dd id="rcpt-slow-v2">285.7 s</dd>
-                </div>
-                <div class="receipt-row is-total">
-                  <dt id="rcpt-slow-k3">Session bill</dt>
-                  <dd id="rcpt-slow-v3">$3.30</dd>
-                </div>
-              </dl>
+              <div class="detour-step">
+                <strong>Reread thousands of noisy lines</strong>
+                <span>Pays flagship token rates on repetitive test and build output.</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="path-col is-direct">
+            <h3>Direct path with Boiler</h3>
+            <div class="direct-card">
+              <div>
+                <p>Boiler loads spreadsheets, PDFs, Word files, presentations, and logs directly into warm local memory once, trims repetitive chatter automatically while saving full logs on disk, and hands clean answers back to your assistant.</p>
+              </div>
+              <div>
+                <div class="direct-stat">2.4x faster</div>
+                <span class="direct-sub">120.9 seconds instead of 285.7 seconds across five tasks with zero setup turns</span>
+              </div>
             </div>
           </div>
         </div>
-
-        <p id="thermal-takeaway" class="thermal-takeaway" aria-live="polite">Direct queries and compact output let a lighter model finish the exact same 5 task workflow in under half the time for 84.5% less.</p>
-      </div>
-
-      <div class="compare-grid">
-        <article class="compare-card">
-          <h3>Without Boiler</h3>
-          <dl class="compare-list">
-            <div class="compare-row">
-              <dt>Slow package setup delays</dt>
-              <dd>Assistants spend turns installing missing libraries or fixing broken virtual environments before inspecting your actual files.</dd>
-            </div>
-            <div class="compare-row">
-              <dt>Verbose logs burn AI budget</dt>
-              <dd>Passing tests, repeated warnings, and build progress lines pile into conversation history and get rebilled on every follow up step.</dd>
-            </div>
-            <div class="compare-row">
-              <dt>Heavy files force expensive models</dt>
-              <dd>Large spreadsheets, PDFs, and raw JSON dumps often trip up lighter models unless you pay for a flagship reasoning model.</dd>
-            </div>
-            <div class="compare-row">
-              <dt>Work restarts from scratch</dt>
-              <dd>Useful one off scripts disappear after the chat ends, forcing tomorrow's assistant to write and debug the same logic again.</dd>
-            </div>
-          </dl>
-        </article>
-
-        <article class="compare-card is-win">
-          <h3>With Boiler</h3>
-          <dl class="compare-list">
-            <div class="compare-row">
-              <dt>Preheated core for any file</dt>
-              <dd>Spreadsheets, PDFs, Word docs, PowerPoint decks, configuration files, and massive logs query directly in milliseconds with 57 crates built right in.</dd>
-            </div>
-            <div class="compare-row">
-              <dt>Clean output out of the box</dt>
-              <dd>Repetitive chatter, color codes, and noisy diff context shrink automatically while preserving full logs on disk and coexisting with <a class="prose-link" href="https://github.com/rtk-ai/rtk" target="_blank" rel="noopener noreferrer"><code>rtk</code></a>.</dd>
-            </div>
-            <div class="compare-row">
-              <dt>Lighter models deliver for far less</dt>
-              <dd>Built in SQL queries, exact math, and automatic typo repairs let fast budget models complete complex checks at a fraction of frontier pricing.</dd>
-            </div>
-            <div class="compare-row">
-              <dt>Every check becomes a reusable plate</dt>
-              <dd>Working checks save into project plates under <code>.boiler/plates/</code> so your whole team and every assistant (Claude Code, Antigravity, Codex, Cursor) reuse them instantly.</dd>
-            </div>
-          </dl>
-        </article>
       </div>
     </section>
 
-    <section id="overview" class="section">
-      <h2>How it works, from plain workflows to native code</h2>
+    <!-- Band 3: Deep Obsidian Savings & Estimator -->
+    <section id="savings" class="band band-dark">
+      <div class="container">
+        <h2 class="band-title">Same accuracy, 84.5% smaller bill.</h2>
+        <p class="band-lead">Measured across five multi step office and engineering tasks. Built in local tools let fast models finish what normally needs flagship pricing.</p>
 
-      <div class="pillars-grid">
-        <article class="pillar">
-          <h3>Preheated local execution</h3>
-          <p>Short tasks compile straight into memory without Cargo files, then stay hot in a workspace daemon (<span class="nowrap">0.20 ms</span> MCP or <span class="nowrap">2.84 ms</span> CLI).</p>
-        </article>
-
-        <article class="pillar">
-          <h3>Ask SQL directly over files</h3>
-          <p>Point <code>boiler_mem</code> at CSV, JSONL, Excel sheets, PowerPoint, logs, PDFs, folders, or web pages once and query across turns in <span class="nowrap">5 to 21 ms</span> without writing a parser.</p>
-        </article>
-
-        <article class="pillar">
-          <h3>Automatic output compaction</h3>
-          <p><code>boiler exec</code> and MCP runs strip spinner noise, collapse duplicate warnings, keep failures verbatim, track savings in <code>boiler gain</code>, and defer cleanly to <a class="prose-link" href="https://github.com/rtk-ai/rtk" target="_blank" rel="noopener noreferrer"><code>rtk</code></a>.</p>
-        </article>
-
-        <article class="pillar">
-          <h3>Plates, packs, and uv</h3>
-          <p>Save repeatable scripts as plates with <code>--save-as</code>, call upstream MCP tools natively via <code>mcp_call</code>, or run Python scientific stacks cleanly through uv.</p>
-        </article>
-      </div>
-    </section>
-
-    <section id="examples" class="section">
-      <h2>Real workloads without Cargo ceremony</h2>
-
-      <div class="tabs-frame">
-        <div class="tablist" role="tablist" focusgroup="tablist nomemory" aria-label="Boiler workload examples">
-          <button type="button" role="tab" id="tab-mem-sql" aria-selected="true" focusgroupstart>Live SQLite</button>
-          <button type="button" role="tab" id="tab-jsonl" aria-selected="false">500k JSONL</button>
-          <button type="button" role="tab" id="tab-worker" aria-selected="false">Warm Worker</button>
-          <button type="button" role="tab" id="tab-heal" aria-selected="false">Auto Heal</button>
-          <button type="button" role="tab" id="tab-codemode" aria-selected="false">Code Mode</button>
-          <button type="button" role="tab" id="tab-excel" aria-selected="false">Excel &amp; SVG</button>
-          <button type="button" role="tab" id="tab-compact" aria-selected="false">Output Compaction</button>
-          <button type="button" role="tab" id="tab-polyglot" aria-selected="false">Polyglot uv</button>
+        <div class="bill-hero">
+          <span class="bill-old">$3.30</span>
+          <span class="bill-new">$0.51</span>
+          <p class="bill-note">Per five task workflow session on measured evaluations with zero package installs.</p>
         </div>
 
-        <div class="panels-stack">
-          <div role="tabpanel" id="panel-mem-sql" aria-labelledby="tab-mem-sql" tabindex="0">
-            <div class="panel-inner">
-              <p class="panel-summary">Load a <span class="nowrap">50,000</span> row CSV into resident SQLite once and aggregate across later turns in <span class="nowrap">9.55 ms</span>.</p>
-              <div class="code-wrap">
-                <div class="code-topbar">
-                  <span>mem_sales_query.boiler.rs</span>
-                  <button type="button" class="copy-btn" data-copy-target="code-mem-sql">Copy</button>
-                </div>
-                <pre class="code-block"><code id="code-mem-sql">// Turn 1: ingest CSV once into live worker SQLite (or zero-compile via `boiler mem sql --load`)
+        <div class="estimator-grid">
+          <div class="slider-stack">
+            <div>
+              <div class="slider-label">
+                <label for="team-size">Team size</label>
+                <span id="team-size-val">10 people</span>
+              </div>
+              <input id="team-size" type="range" min="1" max="50" value="10">
+            </div>
+
+            <div>
+              <div class="slider-label">
+                <label for="daily-runs">Workflows per person each day</label>
+                <span id="daily-runs-val">5 workflows</span>
+              </div>
+              <input id="daily-runs" type="range" min="1" max="20" value="5">
+            </div>
+          </div>
+
+          <div class="est-result">
+            <div class="est-row">
+              <span>Estimated monthly spend without Boiler</span>
+              <strong id="est-without">$3,630</strong>
+            </div>
+            <div class="est-row">
+              <span>Estimated monthly spend with Boiler</span>
+              <strong id="est-with">$561</strong>
+            </div>
+            <div class="est-row is-orange">
+              <span>Estimated monthly savings</span>
+              <strong id="est-saved">$3,069</strong>
+            </div>
+            <p class="est-foot">Based on 22 workdays per month using measured $3.30 vanilla vs $0.51 Boiler session cost.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Band 4: White Capabilities & Ecosystem -->
+    <section id="capabilities" class="band band-white">
+      <div class="container">
+        <h2 class="band-title">Four capabilities, zero ceremony.</h2>
+        <p class="band-lead">Everything your team needs to work with real files locally and safely.</p>
+
+        <div class="pillars-2x2">
+          <article class="pillar-open">
+            <h3>Open any file instantly</h3>
+            <p>Query Excel sheets, CSV exports, PDFs, Word docs, PowerPoint decks, and massive server logs in milliseconds without waiting on package installs.</p>
+          </article>
+          <article class="pillar-open">
+            <h3>Shorter logs, sharper answers</h3>
+            <p>Strip up to 96.7% of repetitive build and test chatter before it enters your chat bill while archiving complete logs on disk and coexisting cleanly with <a class="prose-link" href="https://github.com/rtk-ai/rtk" target="_blank" rel="noopener noreferrer"><code>rtk</code></a>.</p>
+          </article>
+          <article class="pillar-open">
+            <h3>Team tools that stick around</h3>
+            <p>Save any verified workflow as a reusable project plate in <code>.boiler/plates/</code> so teammates and assistants run proven checks in <span class="nowrap">0.20 ms</span>.</p>
+          </article>
+          <article class="pillar-open">
+            <h3>Safe by default on your machine</h3>
+            <p>Everything executes locally with optional <code>--read-only</code>, <code>--dry-run</code>, and <code>--no-net</code> guardrails for sensitive company folders.</p>
+          </article>
+        </div>
+
+        <div class="eco-block">
+          <h3 class="eco-heading">Every file and tool, ready out of the box.</h3>
+          <div class="eco-grid">
+            <div class="eco-tile">
+              <h4>Spreadsheets</h4>
+              <p>Read Excel workbooks and CSV exports with exact decimal math and instant SQL filtering.</p>
+            </div>
+            <div class="eco-tile">
+              <h4>PDF reports</h4>
+              <p>Extract clean text and structured figures from contracts, invoices, and research PDFs.</p>
+            </div>
+            <div class="eco-tile">
+              <h4>Server logs</h4>
+              <p>Scan hundreds of megabytes of production logs across every processor core in milliseconds.</p>
+            </div>
+            <div class="eco-tile">
+              <h4>Slide decks</h4>
+              <p>Inspect PowerPoint slides and speaker notes directly without exporting to plain text.</p>
+            </div>
+            <div class="eco-tile">
+              <h4>Word documents</h4>
+              <p>Search and summarize policies, specs, and client briefs stored as Word files.</p>
+            </div>
+            <div class="eco-tile">
+              <h4>Live SQLite</h4>
+              <p>Load files once into resident memory and ask follow up SQL queries across turns.</p>
+            </div>
+            <div class="eco-tile">
+              <h4>Web tables</h4>
+              <p>Fetch clean Markdown and structured HTML tables directly from documentation pages.</p>
+            </div>
+            <div class="eco-tile">
+              <h4>AI assistants</h4>
+              <p>Connects to Claude Code, Cursor, Codex, Antigravity, and Gemini CLI in one command.</p>
+            </div>
+            <div class="eco-tile">
+              <h4>Python via uv</h4>
+              <p>Hands off cleanly to scientific PyPI libraries through isolated <a class="prose-link" href="https://docs.astral.sh/uv/" target="_blank" rel="noopener noreferrer"><code>uv</code></a> runs whenever needed.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Band 5: Warm Stone Deeper Look — Real Workloads (ARIA Tabs #1) -->
+    <section id="examples" class="band band-stone">
+      <div class="container">
+        <h2 class="band-title">See how it works under the hood.</h2>
+        <p class="band-lead">For builders and technical leads who want a closer look at real scripts, live SQL queries, output compaction, and warm memory execution.</p>
+
+        <div class="tabs-frame">
+          <div class="tablist" id="examples-tablist" role="tablist" focusgroup="tablist nomemory" aria-label="Boiler workload examples">
+            <button type="button" role="tab" id="tab-mem-sql" aria-selected="true" focusgroupstart>Live SQLite</button>
+            <button type="button" role="tab" id="tab-compact" aria-selected="false">Output Compaction</button>
+            <button type="button" role="tab" id="tab-jsonl" aria-selected="false">500k JSONL</button>
+            <button type="button" role="tab" id="tab-worker" aria-selected="false">Warm Worker</button>
+            <button type="button" role="tab" id="tab-heal" aria-selected="false">Auto Heal and Safety</button>
+            <button type="button" role="tab" id="tab-polyglot" aria-selected="false">Plates and Python uv</button>
+          </div>
+
+          <div class="panels-stack">
+            <div role="tabpanel" id="panel-mem-sql" aria-labelledby="tab-mem-sql" tabindex="0">
+              <div class="panel-inner">
+                <p class="panel-summary">Load a <span class="nowrap">50,000</span> row CSV into resident SQLite once and aggregate across later turns in <span class="nowrap">9.55 ms</span>.</p>
+                <div class="code-wrap">
+                  <div class="code-topbar">
+                    <span>mem_sales_query.boiler.rs</span>
+                    <button type="button" class="copy-btn" data-copy-target="code-mem-sql"><span class="copy-state" aria-live="polite">Copy</span></button>
+                  </div>
+                  <pre class="code-block"><code id="code-mem-sql">// Turn 1: ingest CSV once into live worker SQLite (or zero-compile via `boiler mem sql --load`)
 mem_sql_load_csv("orders", "sales_50k.csv")?;
 
 // Later turns (or via `boiler mem sql`): instant SQL with built-in stats
@@ -463,36 +276,76 @@ let top = mem_sql_query(
      FROM orders GROUP BY region ORDER BY rev DESC LIMIT 5",
 )?;
 println!("{}", json!(top));</code></pre>
-              </div>
-              <div class="timing-bars" aria-label="50k CSV query timing comparison">
-                <div class="t-row">
-                  <span class="t-label">python3 CSV reparse</span>
-                  <span class="t-bar"><span style="width: 100%; background: var(--c-py)"></span></span>
-                  <span class="t-val">49.6 ms</span>
                 </div>
-                <div class="t-row is-fast">
-                  <span class="t-label">boiler_run live SQL</span>
-                  <span class="t-bar"><span style="width: 20.4%; background: var(--c-bl-fast)"></span></span>
-                  <span class="t-val">10.1 ms</span>
-                </div>
-                <div class="t-row is-cached">
-                  <span class="t-label">boiler_mem direct SQL</span>
-                  <span class="t-bar"><span style="width: 19.3%; background: var(--c-bl-cached)"></span></span>
-                  <span class="t-val">9.55 ms</span>
+                <div class="timing-bars" aria-label="50k CSV query timing comparison">
+                  <div class="t-row">
+                    <span class="t-label">python3 CSV reparse</span>
+                    <span class="t-bar"><span style="width: 100%; background: var(--bar-base)"></span></span>
+                    <span class="t-val">49.6 ms</span>
+                  </div>
+                  <div class="t-row is-fast">
+                    <span class="t-label">boiler_run live SQL</span>
+                    <span class="t-bar"><span style="width: 20.4%; background: var(--accent)"></span></span>
+                    <span class="t-val">10.1 ms</span>
+                  </div>
+                  <div class="t-row is-win">
+                    <span class="t-label">boiler_mem direct SQL</span>
+                    <span class="t-bar"><span style="width: 19.3%; background: var(--accent)"></span></span>
+                    <span class="t-val">9.55 ms</span>
+                  </div>
                 </div>
               </div>
             </div>
-          </div>
 
-          <div role="tabpanel" id="panel-jsonl" aria-labelledby="tab-jsonl" hidden="until-found">
-            <div class="panel-inner">
-              <p class="panel-summary">Hash emails and phones across <span class="nowrap">500,000</span> JSONL records (<span class="nowrap">72.7 MB</span>) on all CPU cores.</p>
-              <div class="code-wrap">
-                <div class="code-topbar">
-                  <span>anonymize_jsonl.boiler.rs</span>
-                  <button type="button" class="copy-btn" data-copy-target="code-jsonl">Copy</button>
+            <div role="tabpanel" id="panel-compact" aria-labelledby="tab-compact" hidden="until-found">
+              <div class="panel-inner">
+                <p class="panel-summary">Compact noisy compiler, git, and test chatter natively via <code>boiler exec</code>, <code>boiler_run</code>, and <code>cmd_compact</code> while saving full logs on disk and deferring cleanly when <a class="prose-link" href="https://github.com/rtk-ai/rtk" target="_blank" rel="noopener noreferrer"><code>rtk</code></a> is installed.</p>
+                <div class="code-wrap">
+                  <div class="code-topbar">
+                    <span>compact_ci.sh &amp; cmd_compact</span>
+                    <button type="button" class="copy-btn" data-copy-target="code-compact"><span class="copy-state" aria-live="polite">Copy</span></button>
+                  </div>
+                  <pre class="code-block"><code id="code-compact">// CLI: strip ANSI/CR spinners, drop passing lines, collapse diff context
+// $ boiler exec -- cargo test -p boiler_cli --bin boiler
+// $ boiler exec -- git diff 4a9bf99..HEAD
+// $ boiler gain
+
+// Inside Boiler scripts (compact: true is also default on MCP boiler_run &amp; boiler_plate):
+let diff = cmd_compact("git", &amp;["diff", "HEAD~1"])?;
+println!("{diff}");</code></pre>
+                  <pre class="heal-log"><code data-no-highlight>$ boiler gain
+<span class="heal-out">Boiler compaction gain: calls=4 | raw=116886 B (~29221 tok) | compact=70370 B (~17592 tok) | saved=46516 B (~11629 tok, 39.8%)</span>
+<span class="heal-fix">  pytest     saved=7548 B (96.7%)  |  cargo test  saved=2570 B (86.9%)</span></code></pre>
                 </div>
-                <pre class="code-block"><code id="code-jsonl">let data = read("bench/fixtures/users.jsonl")?;
+                <div class="timing-bars" aria-label="Output byte reduction across real commands">
+                  <div class="t-row is-win">
+                    <span class="t-label">pytest (120 pass, 1 fail)</span>
+                    <span class="t-bar"><span style="width: 96.7%; background: var(--accent)"></span></span>
+                    <span class="t-val">96.7% saved</span>
+                  </div>
+                  <div class="t-row is-win">
+                    <span class="t-label">cargo test (42 unit tests)</span>
+                    <span class="t-bar"><span style="width: 87.2%; background: var(--accent)"></span></span>
+                    <span class="t-val">87.2% saved</span>
+                  </div>
+                  <div class="t-row is-fast">
+                    <span class="t-label">git log (40 commits)</span>
+                    <span class="t-bar"><span style="width: 48.7%; background: var(--accent)"></span></span>
+                    <span class="t-val">48.7% saved</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div role="tabpanel" id="panel-jsonl" aria-labelledby="tab-jsonl" hidden="until-found">
+              <div class="panel-inner">
+                <p class="panel-summary">Hash emails and phones across <span class="nowrap">500,000</span> JSONL records (<span class="nowrap">72.7 MB</span>) on all CPU cores.</p>
+                <div class="code-wrap">
+                  <div class="code-topbar">
+                    <span>anonymize_jsonl.boiler.rs</span>
+                    <button type="button" class="copy-btn" data-copy-target="code-jsonl"><span class="copy-state" aria-live="polite">Copy</span></button>
+                  </div>
+                  <pre class="code-block"><code id="code-jsonl">let data = read("bench/fixtures/users.jsonl")?;
 let lines: Vec&lt;&amp;str&gt; = data.lines().collect();
 let out: Vec&lt;String&gt; = lines.par_iter().map(|line| {
     let mut obj: Value = serde_json::from_str(line).unwrap();
@@ -501,36 +354,36 @@ let out: Vec&lt;String&gt; = lines.par_iter().map(|line| {
     serde_json::to_string(&amp;obj).unwrap()
 }).collect();
 println!("processed {} rows", out.len());</code></pre>
-              </div>
-              <div class="timing-bars" aria-label="500k JSONL runtime comparison">
-                <div class="t-row">
-                  <span class="t-label">python3</span>
-                  <span class="t-bar"><span style="width: 100%; background: var(--c-py)"></span></span>
-                  <span class="t-val">2,625.4 ms</span>
                 </div>
-                <div class="t-row is-fast">
-                  <span class="t-label">boiler release cold</span>
-                  <span class="t-bar"><span style="width: 22.7%; background: var(--c-bl-fast)"></span></span>
-                  <span class="t-val">596.8 ms</span>
-                </div>
-                <div class="t-row is-cached">
-                  <span class="t-label">boiler cached</span>
-                  <span class="t-bar"><span style="width: 6.8%; background: var(--c-bl-cached)"></span></span>
-                  <span class="t-val">179.6 ms</span>
+                <div class="timing-bars" aria-label="500k JSONL runtime comparison">
+                  <div class="t-row">
+                    <span class="t-label">python3</span>
+                    <span class="t-bar"><span style="width: 100%; background: var(--bar-base)"></span></span>
+                    <span class="t-val">2,625.4 ms</span>
+                  </div>
+                  <div class="t-row is-fast">
+                    <span class="t-label">boiler release cold</span>
+                    <span class="t-bar"><span style="width: 22.7%; background: var(--accent)"></span></span>
+                    <span class="t-val">596.8 ms</span>
+                  </div>
+                  <div class="t-row is-win">
+                    <span class="t-label">boiler cached</span>
+                    <span class="t-bar"><span style="width: 6.8%; background: var(--accent)"></span></span>
+                    <span class="t-val">179.6 ms</span>
+                  </div>
                 </div>
               </div>
             </div>
-          </div>
 
-          <div role="tabpanel" id="panel-worker" aria-labelledby="tab-worker" hidden="until-found">
-            <div class="panel-inner">
-              <p class="panel-summary">Cached snippets execute directly inside resident worker memory, breaking Python startup floors on small audits.</p>
-              <div class="code-wrap">
-                <div class="code-topbar">
-                  <span>audit_bundle.boiler.rs</span>
-                  <button type="button" class="copy-btn" data-copy-target="code-worker">Copy</button>
-                </div>
-                <pre class="code-block"><code id="code-worker">// Executes inside warm boiler_worker memory with zero process spawn on cache hit
+            <div role="tabpanel" id="panel-worker" aria-labelledby="tab-worker" hidden="until-found">
+              <div class="panel-inner">
+                <p class="panel-summary">Cached snippets execute directly inside resident worker memory, breaking Python startup floors on small audits.</p>
+                <div class="code-wrap">
+                  <div class="code-topbar">
+                    <span>audit_bundle.boiler.rs</span>
+                    <button type="button" class="copy-btn" data-copy-target="code-worker"><span class="copy-state" aria-live="polite">Copy</span></button>
+                  </div>
+                  <pre class="code-block"><code id="code-worker">// Executes inside warm boiler_worker memory with zero process spawn on cache hit
 let files = glob_files("landing/**/*")?;
 let total_bytes: usize = files.par_iter()
     .filter_map(|p| std::fs::metadata(p).ok().map(|m| m.len() as usize))
@@ -539,145 +392,56 @@ write_json(".boiler_cache/bundle_audit.json", &amp;json!({
     "files": files.len(),
     "bytes": total_bytes,
 }))?;</code></pre>
-              </div>
-              <div class="timing-bars" aria-label="Warm worker vs CLI and Python">
-                <div class="t-row">
-                  <span class="t-label">python3 CLI</span>
-                  <span class="t-bar"><span style="width: 100%; background: var(--c-py)"></span></span>
-                  <span class="t-val">20.6 ms</span>
                 </div>
-                <div class="t-row is-fast">
-                  <span class="t-label">boiler CLI daemon</span>
-                  <span class="t-bar"><span style="width: 13.8%; background: var(--c-bl-fast)"></span></span>
-                  <span class="t-val">2.84 ms</span>
-                </div>
-                <div class="t-row is-cached">
-                  <span class="t-label">boiler mcp warm RTT</span>
-                  <span class="t-bar"><span style="width: 2.9%; background: var(--c-bl-cached)"></span></span>
-                  <span class="t-val">0.6 ms</span>
+                <div class="timing-bars" aria-label="Warm worker vs CLI and Python">
+                  <div class="t-row">
+                    <span class="t-label">python3 CLI</span>
+                    <span class="t-bar"><span style="width: 100%; background: var(--bar-base)"></span></span>
+                    <span class="t-val">20.6 ms</span>
+                  </div>
+                  <div class="t-row is-fast">
+                    <span class="t-label">boiler CLI daemon</span>
+                    <span class="t-bar"><span style="width: 13.8%; background: var(--accent)"></span></span>
+                    <span class="t-val">2.84 ms</span>
+                  </div>
+                  <div class="t-row is-win">
+                    <span class="t-label">boiler mcp warm RTT</span>
+                    <span class="t-bar"><span style="width: 2.9%; background: var(--accent)"></span></span>
+                    <span class="t-val">0.6 ms</span>
+                  </div>
                 </div>
               </div>
             </div>
-          </div>
 
-          <div role="tabpanel" id="panel-heal" aria-labelledby="tab-heal" hidden="until-found">
-            <div class="panel-inner">
-              <p class="panel-summary">Common LLM typos like omitted std imports, missing mutability, or uncloned moves heal automatically before diagnostics bubble up.</p>
-              <div class="code-wrap">
-                <div class="code-topbar">
-                  <span>messy_first_draft.boiler.rs</span>
-                  <button type="button" class="copy-btn" data-copy-target="code-heal">Copy</button>
-                </div>
-                <pre class="code-block"><code id="code-heal">// Deliberately omits `use std::fs::File` and `mut`
+            <div role="tabpanel" id="panel-heal" aria-labelledby="tab-heal" hidden="until-found">
+              <div class="panel-inner">
+                <p class="panel-summary">Common typos like omitted imports or missing mutability heal automatically, while <code>--read-only</code>, <code>--dry-run</code>, and <code>--no-net</code> keep untrusted scripts contained.</p>
+                <div class="code-wrap">
+                  <div class="code-topbar">
+                    <span>messy_first_draft.boiler.rs</span>
+                    <button type="button" class="copy-btn" data-copy-target="code-heal"><span class="copy-state" aria-live="polite">Copy</span></button>
+                  </div>
+                  <pre class="code-block"><code id="code-heal">// Deliberately omits `use std::fs::File` and `mut`
 let count = 0;
 let _f = File::open("Cargo.toml")?;
 for i in 0..10 { count += i; }
 println!("sum={count}");</code></pre>
-                <pre class="heal-log"><code data-no-highlight>$ boiler run messy_first_draft.boiler.rs --timing
+                  <pre class="heal-log"><code data-no-highlight>$ boiler run --read-only --no-net messy_first_draft.boiler.rs --timing
 <span class="heal-out">sum=45</span>
-<span class="heal-fix">{"cache_hit":false,"healed":true,"compile_ms":78.67,"heal_ms":186.66,"exec_ms":213.01,"total_ms":478.66}</span></code></pre>
-              </div>
-            </div>
-          </div>
-
-          <div role="tabpanel" id="panel-codemode" aria-labelledby="tab-codemode" hidden="until-found">
-            <div class="panel-inner">
-              <p class="panel-summary">Call external stdio or HTTP MCP servers inside native Rust loops so multi step tool orchestration finishes in one turn.</p>
-              <div class="code-wrap">
-                <div class="code-topbar">
-                  <span>orchestrate_upstreams.boiler.rs</span>
-                  <button type="button" class="copy-btn" data-copy-target="code-codemode">Copy</button>
-                </div>
-                <pre class="code-block"><code id="code-codemode">// Import existing servers once via `boiler upstream import` or `boiler upstream add`
-let issues = mcp_call("github", "list_issues", &amp;json!({
-    "repo": "team/api",
-    "state": "open",
-    "per_page": 25
-}))?;
-
-for item in issues["items"].as_array().into_iter().flatten() {
-    if item.str_at("priority") == "high" {
-        println!("#{} {}", item["number"], item.str_at("title"));
-    }
-}</code></pre>
-              </div>
-            </div>
-          </div>
-
-          <div role="tabpanel" id="panel-excel" aria-labelledby="tab-excel" hidden="until-found">
-            <div class="panel-inner">
-              <p class="panel-summary">Parse Excel sheets with exact base 10 math and render SVG charts natively without managing virtual environments.</p>
-              <div class="code-wrap">
-                <div class="code-topbar">
-                  <span>revenue_report.boiler.rs</span>
-                  <button type="button" class="copy-btn" data-copy-target="code-excel">Copy</button>
-                </div>
-                <pre class="code-block"><code id="code-excel">let rows = xlsx_rows("invoices.xlsx", "Q4")?;
-let mut by_region: Vec&lt;(&amp;str, f64)&gt; = Vec::new();
-let mut grand = Decimal::ZERO;
-
-for row in rows.iter().skip(1) {
-    let sub = dec(&amp;row[1])? * dec(&amp;row[2])?;
-    grand += sub;
-    by_region.push((row[0].as_str(), sub.to_string().parse()?));
-}
-
-let svg = svg_bar_chart("Q4 Revenue", &amp;by_region);
-write("q4_chart.svg", svg.as_bytes())?;
-println!("Exact total: ${grand}");</code></pre>
-              </div>
-            </div>
-          </div>
-
-          <div role="tabpanel" id="panel-compact" aria-labelledby="tab-compact" hidden="until-found">
-            <div class="panel-inner">
-              <p class="panel-summary">Compact noisy compiler, git, and test chatter natively via <code>boiler exec</code>, <code>boiler_run</code>, and <code>cmd_compact</code> while saving full logs on disk and deferring cleanly when <a class="prose-link" href="https://github.com/rtk-ai/rtk" target="_blank" rel="noopener noreferrer"><code>rtk</code></a> is installed.</p>
-              <div class="code-wrap">
-                <div class="code-topbar">
-                  <span>compact_ci.sh &amp; cmd_compact</span>
-                  <button type="button" class="copy-btn" data-copy-target="code-compact">Copy</button>
-                </div>
-                <pre class="code-block"><code id="code-compact">// CLI: strip ANSI/CR spinners, drop passing lines, collapse diff context
-// $ boiler exec -- cargo test -p boiler_cli --bin boiler
-// $ boiler exec -- git diff 4a9bf99..HEAD
-// $ boiler gain
-
-// Inside Boiler scripts (compact: true is also default on MCP boiler_run &amp; boiler_plate):
-let diff = cmd_compact("git", &amp;["diff", "HEAD~1"])?;
-println!("{diff}");</code></pre>
-                <pre class="heal-log"><code data-no-highlight>$ boiler gain
-<span class="heal-out">Boiler compaction gain: calls=4 | raw=116886 B (~29221 tok) | compact=70370 B (~17592 tok) | saved=46516 B (~11629 tok, 39.8%)</span>
-<span class="heal-fix">  pytest     saved=7548 B (96.7%)  |  cargo test  saved=2570 B (86.9%)</span></code></pre>
-              </div>
-              <div class="timing-bars" aria-label="Output byte reduction across real commands">
-                <div class="t-row is-cached">
-                  <span class="t-label">pytest (120 pass, 1 fail)</span>
-                  <span class="t-bar"><span style="width: 96.7%; background: var(--c-bl-cached)"></span></span>
-                  <span class="t-val">96.7% saved</span>
-                </div>
-                <div class="t-row is-cached">
-                  <span class="t-label">cargo test (42 unit tests)</span>
-                  <span class="t-bar"><span style="width: 87.2%; background: var(--c-bl-cached)"></span></span>
-                  <span class="t-val">87.2% saved</span>
-                </div>
-                <div class="t-row is-fast">
-                  <span class="t-label">git log (40 commits)</span>
-                  <span class="t-bar"><span style="width: 48.7%; background: var(--c-bl-fast)"></span></span>
-                  <span class="t-val">48.7% saved</span>
+<span class="heal-fix">{"cache_hit":false,"healed":true,"read_only":true,"no_net":true,"total_ms":478.66}</span></code></pre>
                 </div>
               </div>
             </div>
-          </div>
 
-          <div role="tabpanel" id="panel-polyglot" aria-labelledby="tab-polyglot" hidden="until-found">
-            <div class="panel-inner">
-              <p class="panel-summary">Gather files across all CPU cores in Rust and pass JSON directly into NumPy through isolated uv execution.</p>
-              <div class="code-wrap">
-                <div class="code-topbar">
-                  <span>hybrid_pca.boiler.rs</span>
-                  <button type="button" class="copy-btn" data-copy-target="code-polyglot">Copy</button>
-                </div>
-                <pre class="code-block"><code id="code-polyglot">let sizes: Vec&lt;f64&gt; = walk_files("src", &amp;[".rs"]).par_iter()
+            <div role="tabpanel" id="panel-polyglot" aria-labelledby="tab-polyglot" hidden="until-found">
+              <div class="panel-inner">
+                <p class="panel-summary">Save scripts as reusable plates with <code>--save-as</code>, call upstream MCP tools via <code>mcp_call</code>, or pass JSON directly into NumPy through isolated <code>uv</code> execution.</p>
+                <div class="code-wrap">
+                  <div class="code-topbar">
+                    <span>hybrid_pca.boiler.rs</span>
+                    <button type="button" class="copy-btn" data-copy-target="code-polyglot"><span class="copy-state" aria-live="polite">Copy</span></button>
+                  </div>
+                  <pre class="code-block"><code id="code-polyglot">let sizes: Vec&lt;f64&gt; = walk_files("src", &amp;[".rs"]).par_iter()
     .filter_map(|p| std::fs::metadata(p).ok().map(|m| m.len() as f64))
     .collect();
 
@@ -688,6 +452,7 @@ let stats = py_json(
     &amp;json!(sizes),
 )?;
 println!("median={}B p95={}B", stats["p50"], stats["p95"]);</code></pre>
+                </div>
               </div>
             </div>
           </div>
@@ -695,473 +460,640 @@ println!("median={}B p95={}B", stats["p50"], stats["p95"]);</code></pre>
       </div>
     </section>
 
-    <section id="benchmarks" class="section">
-      <h2>Measured on Apple Silicon</h2>
-      <p class="section-note">Apple Silicon hardware running <code>rustc 1.96.0</code>, <a class="prose-link" href="https://www.python.org/" target="_blank" rel="noopener noreferrer">Python 3.11</a>, and <a class="prose-link" href="https://nodejs.org/" target="_blank" rel="noopener noreferrer">Node.js v22</a>. All outputs verified byte identical; median wall clock latencies in milliseconds.</p>
+    <!-- Band 6: White Benchmarks (ARIA Tabs #2) -->
+    <section id="benchmarks" class="band band-white">
+      <div class="container">
+        <h2 class="band-title">Measured on Apple Silicon.</h2>
+        <p class="band-lead">Tested on Apple Silicon hardware running <code>rustc 1.96.0</code>, <a class="prose-link" href="https://www.python.org/" target="_blank" rel="noopener noreferrer">Python 3.11</a>, <a class="prose-link" href="https://nodejs.org/" target="_blank" rel="noopener noreferrer">Node.js v22</a>, and headless Claude Code evaluations across <code>agent_evals/</code>.</p>
 
-      <div class="bench-stack">
-        <div tabindex="0" role="region" aria-labelledby="bench-webdev-cap" class="table-wrapper">
-          <table class="bench-table">
-            <caption id="bench-webdev-cap">Webdev workloads using <code>MAP_JIT</code>, workspace CLI daemon, and <a class="prose-link" href="https://crates.io/crates/zlib-rs" target="_blank" rel="noopener noreferrer"><code>zlib-rs</code></a></caption>
-            <thead>
-              <tr>
-                <th scope="col">Workload</th>
-                <th scope="col">Python 3.11</th>
-                <th scope="col">Node.js v22</th>
-                <th scope="col">boiler cold JIT</th>
-                <th scope="col">boiler CLI daemon</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <th scope="row">TSX and CSS audit <span class="row-sub">2,500 files, 18 MB</span></th>
-                <td data-label="Python 3.11">302.9 ms</td>
-                <td data-label="Node.js v22">186.3 ms</td>
-                <td data-label="boiler cold JIT">491.1 ms</td>
-                <td data-label="boiler CLI daemon" class="num-win">59.7 ms</td>
-              </tr>
-              <tr>
-                <th scope="row">Asset SHA256 and gzip <span class="row-sub">500 assets, 38.8 MB</span></th>
-                <td data-label="Python 3.11">572.4 ms</td>
-                <td data-label="Node.js v22">516.3 ms</td>
-                <td data-label="boiler cold JIT" class="num-fast">232.5 ms</td>
-                <td data-label="boiler CLI daemon" class="num-win">61.9 ms</td>
-              </tr>
-              <tr>
-                <th scope="row">HTML5 SEO and links <span class="row-sub">800 pages, DOM parser</span></th>
-                <td data-label="Python 3.11">1,132.1 ms</td>
-                <td data-label="Node.js v22">61.0 ms</td>
-                <td data-label="boiler cold JIT">251.2 ms</td>
-                <td data-label="boiler CLI daemon" class="num-win">52.1 ms</td>
-              </tr>
-              <tr>
-                <th scope="row">Nginx access logs <span class="row-sub">400k lines, 55 MB</span></th>
-                <td data-label="Python 3.11">713.0 ms</td>
-                <td data-label="Node.js v22">177.1 ms</td>
-                <td data-label="boiler cold JIT">313.5 ms</td>
-                <td data-label="boiler CLI daemon" class="num-win">25.5 ms</td>
-              </tr>
-              <tr>
-                <th scope="row">Web config validation <span class="row-sub">JSON, TypeScript, env</span></th>
-                <td data-label="Python 3.11">17.7 ms</td>
-                <td data-label="Node.js v22">32.2 ms</td>
-                <td data-label="boiler cold JIT" class="num-fast">137.1 ms</td>
-                <td data-label="boiler CLI daemon" class="num-win">2.84 ms <span class="row-sub">0.20 ms MCP</span></td>
-              </tr>
-              <tr>
-                <th scope="row">Core Web Vitals 5 turns <span class="row-sub">100k CSV cross turn SQL</span></th>
-                <td data-label="Python 3.11">494.1 ms</td>
-                <td data-label="Node.js v22">306.8 ms</td>
-                <td data-label="boiler cold JIT">56.3 ms <span class="row-sub">CLI SQL</span></td>
-                <td data-label="boiler CLI daemon" class="num-win">41.5 ms <span class="row-sub">Warm MCP</span></td>
-              </tr>
-            </tbody>
-          </table>
+        <div class="tabs-frame">
+          <div class="tablist" id="bench-tablist" role="tablist" focusgroup="tablist nomemory" aria-label="Benchmark categories">
+            <button type="button" role="tab" id="tab-bench-agent" aria-selected="true" focusgroupstart>AI Agent Workflow</button>
+            <button type="button" role="tab" id="tab-bench-web" aria-selected="false">Web and Repo</button>
+            <button type="button" role="tab" id="tab-bench-batch" aria-selected="false">Heavy Batch</button>
+            <button type="button" role="tab" id="tab-bench-compact" aria-selected="false">Output Compaction</button>
+          </div>
+
+          <div class="panels-stack">
+            <div role="tabpanel" id="panel-bench-agent" aria-labelledby="tab-bench-agent" tabindex="0">
+              <div class="bench-stack">
+                <div tabindex="0" role="region" aria-labelledby="bench-tier-cap" class="table-wrapper">
+                  <table class="bench-table">
+                    <caption id="bench-tier-cap">Model tiering with Boiler on <code>agent_evals/</code> <span class="row-sub">Comparing headless Claude Code Round 4 vanilla Fable, Round 5 Fable with Boiler, and Round 6 Sonnet with Boiler across all five tasks (exact session <code>modelUsage</code> USD).</span></caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Model and arm</th>
+                        <th scope="col">Wall time</th>
+                        <th scope="col">Output tokens</th>
+                        <th scope="col">Session cost</th>
+                        <th scope="col">vs vanilla Fable</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr>
+                        <th scope="row">Fable, vanilla baseline <span class="row-sub">Round 4, Python and Bash</span></th>
+                        <td data-label="Wall time">285.7 s</td>
+                        <td data-label="Output tokens">31,297</td>
+                        <td data-label="Session cost">$3.30</td>
+                        <td data-label="vs vanilla Fable">baseline</td>
+                      </tr>
+                      <tr>
+                        <th scope="row">Fable with Boiler <span class="row-sub">Round 5 unprompted, 36/36 strict</span></th>
+                        <td data-label="Wall time">225.8 s</td>
+                        <td data-label="Output tokens">23,859</td>
+                        <td data-label="Session cost">$2.76</td>
+                        <td data-label="vs vanilla Fable" class="num-fast">16.4% cheaper</td>
+                      </tr>
+                      <tr>
+                        <th scope="row">Sonnet with Boiler <span class="row-sub">Round 6 unprompted, zero pip installs</span></th>
+                        <td data-label="Wall time" class="num-win">120.9 s</td>
+                        <td data-label="Output tokens" class="num-win">16,578</td>
+                        <td data-label="Session cost" class="num-win">$0.51</td>
+                        <td data-label="vs vanilla Fable" class="num-win">84.5% cheaper</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+
+                <div tabindex="0" role="region" aria-labelledby="bench-agent-cap" class="table-wrapper">
+                  <table class="bench-table">
+                    <caption id="bench-agent-cap">Per task breakdown, vanilla versus Boiler (Fable mean of 2 runs per arm, all 36 rubric checks passed)</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Task</th>
+                        <th scope="col">Vanilla wall time</th>
+                        <th scope="col">Vanilla cost</th>
+                        <th scope="col">With Boiler wall time</th>
+                        <th scope="col">With Boiler cost</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr>
+                        <th scope="row">Monorepo i18n and route audit <span class="row-sub">2 turns</span></th>
+                        <td data-label="Vanilla wall time">56.3 s</td>
+                        <td data-label="Vanilla cost" class="num-win">$0.72</td>
+                        <td data-label="With Boiler wall time" class="num-win">51.8 s</td>
+                        <td data-label="With Boiler cost">$0.77</td>
+                      </tr>
+                      <tr>
+                        <th scope="row">Incident log triage <span class="row-sub">3 turns</span></th>
+                        <td data-label="Vanilla wall time">62.6 s</td>
+                        <td data-label="Vanilla cost">$0.62</td>
+                        <td data-label="With Boiler wall time" class="num-win">42.4 s</td>
+                        <td data-label="With Boiler cost" class="num-win">$0.47</td>
+                      </tr>
+                      <tr>
+                        <th scope="row">Excel, PDF and CSV reconciliation</th>
+                        <td data-label="Vanilla wall time">52.9 s</td>
+                        <td data-label="Vanilla cost">$0.54</td>
+                        <td data-label="With Boiler wall time" class="num-win">36.5 s</td>
+                        <td data-label="With Boiler cost" class="num-win">$0.39</td>
+                      </tr>
+                      <tr>
+                        <th scope="row">Static site SEO and asset gate</th>
+                        <td data-label="Vanilla wall time" class="num-win">28.7 s</td>
+                        <td data-label="Vanilla cost" class="num-win">$0.31</td>
+                        <td data-label="With Boiler wall time">39.8 s</td>
+                        <td data-label="With Boiler cost">$0.40</td>
+                      </tr>
+                      <tr>
+                        <th scope="row">Config migration and anomaly stats</th>
+                        <td data-label="Vanilla wall time" class="num-win">43.7 s</td>
+                        <td data-label="Vanilla cost" class="num-win">$0.44</td>
+                        <td data-label="With Boiler wall time">45.9 s</td>
+                        <td data-label="With Boiler cost">$0.49</td>
+                      </tr>
+                      <tr>
+                        <th scope="row">Total</th>
+                        <td data-label="Vanilla wall time">244.2 s</td>
+                        <td data-label="Vanilla cost">$2.62</td>
+                        <td data-label="With Boiler wall time" class="num-win">216.5 s</td>
+                        <td data-label="With Boiler cost" class="num-win">$2.52</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            <div role="tabpanel" id="panel-bench-web" aria-labelledby="tab-bench-web" hidden="until-found">
+              <div tabindex="0" role="region" aria-labelledby="bench-webdev-cap" class="table-wrapper">
+                <table class="bench-table">
+                  <caption id="bench-webdev-cap">Webdev workloads using <code>MAP_JIT</code>, workspace CLI daemon, and <a class="prose-link" href="https://crates.io/crates/zlib-rs" target="_blank" rel="noopener noreferrer"><code>zlib-rs</code></a></caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">Workload</th>
+                      <th scope="col">Python 3.11</th>
+                      <th scope="col">Node.js v22</th>
+                      <th scope="col">boiler cold JIT</th>
+                      <th scope="col">boiler CLI daemon</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <th scope="row">TSX and CSS audit <span class="row-sub">2,500 files, 18 MB</span></th>
+                      <td data-label="Python 3.11">302.9 ms</td>
+                      <td data-label="Node.js v22">186.3 ms</td>
+                      <td data-label="boiler cold JIT">491.1 ms</td>
+                      <td data-label="boiler CLI daemon" class="num-win">59.7 ms</td>
+                    </tr>
+                    <tr>
+                      <th scope="row">Asset SHA256 and gzip <span class="row-sub">500 assets, 38.8 MB</span></th>
+                      <td data-label="Python 3.11">572.4 ms</td>
+                      <td data-label="Node.js v22">516.3 ms</td>
+                      <td data-label="boiler cold JIT" class="num-fast">232.5 ms</td>
+                      <td data-label="boiler CLI daemon" class="num-win">61.9 ms</td>
+                    </tr>
+                    <tr>
+                      <th scope="row">HTML5 SEO and links <span class="row-sub">800 pages, DOM parser</span></th>
+                      <td data-label="Python 3.11">1,132.1 ms</td>
+                      <td data-label="Node.js v22">61.0 ms</td>
+                      <td data-label="boiler cold JIT">251.2 ms</td>
+                      <td data-label="boiler CLI daemon" class="num-win">52.1 ms</td>
+                    </tr>
+                    <tr>
+                      <th scope="row">Nginx access logs <span class="row-sub">400k lines, 55 MB</span></th>
+                      <td data-label="Python 3.11">713.0 ms</td>
+                      <td data-label="Node.js v22">177.1 ms</td>
+                      <td data-label="boiler cold JIT">313.5 ms</td>
+                      <td data-label="boiler CLI daemon" class="num-win">25.5 ms</td>
+                    </tr>
+                    <tr>
+                      <th scope="row">Web config validation <span class="row-sub">JSON, TypeScript, env</span></th>
+                      <td data-label="Python 3.11">17.7 ms</td>
+                      <td data-label="Node.js v22">32.2 ms</td>
+                      <td data-label="boiler cold JIT">137.1 ms</td>
+                      <td data-label="boiler CLI daemon" class="num-win">2.84 ms <span class="row-sub">0.20 ms MCP</span></td>
+                    </tr>
+                    <tr>
+                      <th scope="row">Core Web Vitals 5 turns <span class="row-sub">100k CSV cross turn SQL</span></th>
+                      <td data-label="Python 3.11">494.1 ms</td>
+                      <td data-label="Node.js v22">306.8 ms</td>
+                      <td data-label="boiler cold JIT">56.3 ms <span class="row-sub">CLI SQL</span></td>
+                      <td data-label="boiler CLI daemon" class="num-win">41.5 ms <span class="row-sub">Warm MCP</span></td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div role="tabpanel" id="panel-bench-batch" aria-labelledby="tab-bench-batch" hidden="until-found">
+              <div tabindex="0" role="region" aria-labelledby="bench-batch-cap" class="table-wrapper">
+                <table class="bench-table">
+                  <caption id="bench-batch-cap">Heavy batch compute and warm MCP worker runs</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">Workload</th>
+                      <th scope="col">Python 3.11</th>
+                      <th scope="col">boiler cold</th>
+                      <th scope="col">boiler cached or warm</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <th scope="row">300 MB Laravel log <span class="row-sub">Parallel error scan</span></th>
+                      <td data-label="Python 3.11">659.7 ms</td>
+                      <td data-label="boiler cold" class="num-fast">183.1 ms</td>
+                      <td data-label="boiler cached or warm" class="num-win">65.7 ms</td>
+                    </tr>
+                    <tr>
+                      <th scope="row">5,000 file i18n scan <span class="row-sub">Monorepo key audit</span></th>
+                      <td data-label="Python 3.11">1,259.6 ms</td>
+                      <td data-label="boiler cold" class="num-fast">235.6 ms</td>
+                      <td data-label="boiler cached or warm" class="num-win">50.0 ms</td>
+                    </tr>
+                    <tr>
+                      <th scope="row">500k JSONL anonymizer <span class="row-sub">72.7 MB PII hashing</span></th>
+                      <td data-label="Python 3.11">2,625.4 ms</td>
+                      <td data-label="boiler cold" class="num-fast">596.8 ms</td>
+                      <td data-label="boiler cached or warm" class="num-win">179.6 ms</td>
+                    </tr>
+                    <tr>
+                      <th scope="row">1,000 files bundle audit <span class="row-sub">20.2 MiB warm MCP</span></th>
+                      <td data-label="Python 3.11">52.2 ms</td>
+                      <td data-label="boiler cold">31.7 ms <span class="row-sub">cached CLI</span></td>
+                      <td data-label="boiler cached or warm" class="num-win">11.1 ms</td>
+                    </tr>
+                    <tr>
+                      <th scope="row">59 KB asset check <span class="row-sub">0.20 ms worker exec</span></th>
+                      <td data-label="Python 3.11">20.6 ms</td>
+                      <td data-label="boiler cold">137.1 ms <span class="row-sub">cold JIT</span></td>
+                      <td data-label="boiler cached or warm" class="num-win">0.6 ms <span class="row-sub">2.84 ms daemon</span></td>
+                    </tr>
+                    <tr>
+                      <th scope="row">Prebuilt pack wheel <span class="row-sub">Tarball vs source compile</span></th>
+                      <td data-label="Python 3.11">173.8 ms <span class="row-sub">source</span></td>
+                      <td data-label="boiler cold" class="num-win">45.2 ms <span class="row-sub">wheel</span></td>
+                      <td data-label="boiler cached or warm">Cached locally</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div role="tabpanel" id="panel-bench-compact" aria-labelledby="tab-bench-compact" hidden="until-found">
+              <div tabindex="0" role="region" aria-labelledby="bench-compact-cap" class="table-wrapper">
+                <table class="bench-table">
+                  <caption id="bench-compact-cap">Output compaction via <code>boiler exec</code> <span class="row-sub">Exact full logs saved under <code>.boiler_cache/outputs/</code> whenever truncated or trimmed by 512 bytes or more.</span></caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">Command</th>
+                      <th scope="col">Raw stdout</th>
+                      <th scope="col">Compacted</th>
+                      <th scope="col">Saved</th>
+                      <th scope="col">Tokens saved</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <th scope="row"><code>cargo test -p boiler_cli --bin boiler</code> <span class="row-sub">42 passing unit tests</span></th>
+                      <td data-label="Raw stdout">3,029 B</td>
+                      <td data-label="Compacted" class="num-win">388 B</td>
+                      <td data-label="Saved" class="num-win">87.2%</td>
+                      <td data-label="Tokens saved">~660</td>
+                    </tr>
+                    <tr>
+                      <th scope="row"><code>pytest</code> <span class="row-sub">120 pass, 60 warn, 1 failure kept</span></th>
+                      <td data-label="Raw stdout">7,803 B</td>
+                      <td data-label="Compacted" class="num-win">256 B</td>
+                      <td data-label="Saved" class="num-win">96.7%</td>
+                      <td data-label="Tokens saved">~1,886</td>
+                    </tr>
+                    <tr>
+                      <th scope="row"><code>git log -n 40</code> <span class="row-sub">40 commit entries</span></th>
+                      <td data-label="Raw stdout">7,999 B</td>
+                      <td data-label="Compacted" class="num-fast">4,104 B</td>
+                      <td data-label="Saved" class="num-fast">48.7%</td>
+                      <td data-label="Tokens saved">~973</td>
+                    </tr>
+                    <tr>
+                      <th scope="row"><code>git diff 4a9bf99..HEAD</code> <span class="row-sub">14 changed files</span></th>
+                      <td data-label="Raw stdout">98,127 B</td>
+                      <td data-label="Compacted" class="num-fast">65,626 B</td>
+                      <td data-label="Saved" class="num-fast">33.1%</td>
+                      <td data-label="Tokens saved">~8,125</td>
+                    </tr>
+                    <tr>
+                      <th scope="row">Total via <code>boiler gain</code></th>
+                      <td data-label="Raw stdout">116,886 B</td>
+                      <td data-label="Compacted" class="num-win">70,370 B</td>
+                      <td data-label="Saved" class="num-win">39.8%</td>
+                      <td data-label="Tokens saved">~11,629</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
         </div>
 
-        <div tabindex="0" role="region" aria-labelledby="bench-batch-cap" class="table-wrapper">
-          <table class="bench-table">
-            <caption id="bench-batch-cap">Heavy batch compute and warm MCP worker runs</caption>
-            <thead>
-              <tr>
-                <th scope="col">Workload</th>
-                <th scope="col">Python 3.11</th>
-                <th scope="col">boiler cold</th>
-                <th scope="col">boiler cached or warm</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <th scope="row">300 MB Laravel log <span class="row-sub">Parallel error scan</span></th>
-                <td data-label="Python 3.11">659.7 ms</td>
-                <td data-label="boiler cold" class="num-fast">183.1 ms</td>
-                <td data-label="boiler cached or warm" class="num-win">65.7 ms</td>
-              </tr>
-              <tr>
-                <th scope="row">5,000 file i18n scan <span class="row-sub">Monorepo key audit</span></th>
-                <td data-label="Python 3.11">1,259.6 ms</td>
-                <td data-label="boiler cold" class="num-fast">235.6 ms</td>
-                <td data-label="boiler cached or warm" class="num-win">50.0 ms</td>
-              </tr>
-              <tr>
-                <th scope="row">500k JSONL anonymizer <span class="row-sub">72.7 MB PII hashing</span></th>
-                <td data-label="Python 3.11">2,625.4 ms</td>
-                <td data-label="boiler cold" class="num-fast">596.8 ms</td>
-                <td data-label="boiler cached or warm" class="num-win">179.6 ms</td>
-              </tr>
-              <tr>
-                <th scope="row">1,000 files bundle audit <span class="row-sub">20.2 MiB warm MCP</span></th>
-                <td data-label="Python 3.11">52.2 ms</td>
-                <td data-label="boiler cold">31.7 ms <span class="row-sub">cached CLI</span></td>
-                <td data-label="boiler cached or warm" class="num-win">11.1 ms</td>
-              </tr>
-              <tr>
-                <th scope="row">59 KB asset check <span class="row-sub">0.20 ms worker exec</span></th>
-                <td data-label="Python 3.11">20.6 ms</td>
-                <td data-label="boiler cold">137.1 ms <span class="row-sub">cold JIT</span></td>
-                <td data-label="boiler cached or warm" class="num-win">0.6 ms <span class="row-sub">2.84 ms daemon</span></td>
-              </tr>
-              <tr>
-                <th scope="row">Prebuilt pack wheel <span class="row-sub">Tarball vs source compile</span></th>
-                <td data-label="Python 3.11">173.8 ms <span class="row-sub">source</span></td>
-                <td data-label="boiler cold" class="num-win">45.2 ms <span class="row-sub">wheel</span></td>
-                <td data-label="boiler cached or warm">Cached locally</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+        <div class="fit-grid" aria-label="Choosing between Boiler and polyglot uv">
+          <div class="fit-pane">
+            <h3>Default to Boiler</h3>
+            <p>Use <code>boiler</code> (or <code>boil</code> and <code>bl</code>) and <code>boiler_run</code> for quick repo verification scripts, interactive agent turns (<span class="nowrap">0.20 ms</span> MCP and <span class="nowrap">2.84 ms</span> CLI daemon), multicore JSONL or log processing, Excel, PDF, HTML, SVG, SQLite, and compile time safety checks via <code>boiler check</code>.</p>
+          </div>
 
-        <div tabindex="0" role="region" aria-labelledby="bench-compact-cap" class="table-wrapper">
-          <table class="bench-table">
-            <caption id="bench-compact-cap">Output compaction via <code>boiler exec</code> <span class="row-sub">Measured on repository commands and 120 test <code>pytest</code> noise with failures kept verbatim; exact full logs saved under <code>.boiler_cache/outputs/</code> whenever truncated or trimmed by 512 bytes or more.</span></caption>
-            <thead>
-              <tr>
-                <th scope="col">Command</th>
-                <th scope="col">Raw stdout</th>
-                <th scope="col">Compacted</th>
-                <th scope="col">Saved</th>
-                <th scope="col">Tokens saved</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <th scope="row"><code>cargo test -p boiler_cli --bin boiler</code> <span class="row-sub">42 passing unit tests</span></th>
-                <td data-label="Raw stdout">3,029 B</td>
-                <td data-label="Compacted" class="num-win">388 B</td>
-                <td data-label="Saved" class="num-win">87.2%</td>
-                <td data-label="Tokens saved">~660</td>
-              </tr>
-              <tr>
-                <th scope="row"><code>pytest</code> <span class="row-sub">120 pass, 60 warn, 1 failure kept</span></th>
-                <td data-label="Raw stdout">7,803 B</td>
-                <td data-label="Compacted" class="num-win">256 B</td>
-                <td data-label="Saved" class="num-win">96.7%</td>
-                <td data-label="Tokens saved">~1,886</td>
-              </tr>
-              <tr>
-                <th scope="row"><code>git log -n 40</code> <span class="row-sub">40 commit entries</span></th>
-                <td data-label="Raw stdout">7,999 B</td>
-                <td data-label="Compacted" class="num-fast">4,104 B</td>
-                <td data-label="Saved" class="num-fast">48.7%</td>
-                <td data-label="Tokens saved">~973</td>
-              </tr>
-              <tr>
-                <th scope="row"><code>git diff 4a9bf99..HEAD</code> <span class="row-sub">14 changed files</span></th>
-                <td data-label="Raw stdout">98,127 B</td>
-                <td data-label="Compacted" class="num-fast">65,626 B</td>
-                <td data-label="Saved" class="num-fast">33.1%</td>
-                <td data-label="Tokens saved">~8,125</td>
-              </tr>
-              <tr>
-                <th scope="row">Total via <code>boiler gain</code></th>
-                <td data-label="Raw stdout">116,886 B</td>
-                <td data-label="Compacted" class="num-win">70,370 B</td>
-                <td data-label="Saved" class="num-win">39.8%</td>
-                <td data-label="Tokens saved">~11,629</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-
-        <div tabindex="0" role="region" aria-labelledby="bench-agent-cap" class="table-wrapper">
-          <table class="bench-table">
-            <caption id="bench-agent-cap">Agent tasks, vanilla versus Boiler <span class="row-sub">Headless Claude Code agent (Fable model) completing five multistep tasks from <code>agent_evals/</code>, vanilla (Python, Node, shell) versus the same agent with the Boiler skill and MCP server installed and no other instruction. Mean of 2 runs per arm; both arms passed all 36 rubric checks. In total Boiler took 11% less wall time and about 14% fewer output tokens (22,753 versus 26,572), cost stayed roughly level (4% lower), and total tokens were 8% higher because of extra cached context reads.</span></caption>
-            <thead>
-              <tr>
-                <th scope="col">Task</th>
-                <th scope="col">Vanilla wall time</th>
-                <th scope="col">Vanilla cost</th>
-                <th scope="col">With Boiler wall time</th>
-                <th scope="col">With Boiler cost</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <th scope="row">Monorepo i18n and route audit <span class="row-sub">2 turns</span></th>
-                <td data-label="Vanilla wall time">56.3 s</td>
-                <td data-label="Vanilla cost" class="num-win">$0.72</td>
-                <td data-label="With Boiler wall time" class="num-win">51.8 s</td>
-                <td data-label="With Boiler cost">$0.77</td>
-              </tr>
-              <tr>
-                <th scope="row">Incident log triage <span class="row-sub">3 turns</span></th>
-                <td data-label="Vanilla wall time">62.6 s</td>
-                <td data-label="Vanilla cost">$0.62</td>
-                <td data-label="With Boiler wall time" class="num-win">42.4 s</td>
-                <td data-label="With Boiler cost" class="num-win">$0.47</td>
-              </tr>
-              <tr>
-                <th scope="row">Excel, PDF and CSV reconciliation</th>
-                <td data-label="Vanilla wall time">52.9 s</td>
-                <td data-label="Vanilla cost">$0.54</td>
-                <td data-label="With Boiler wall time" class="num-win">36.5 s</td>
-                <td data-label="With Boiler cost" class="num-win">$0.39</td>
-              </tr>
-              <tr>
-                <th scope="row">Static site SEO and asset gate</th>
-                <td data-label="Vanilla wall time" class="num-win">28.7 s</td>
-                <td data-label="Vanilla cost" class="num-win">$0.31</td>
-                <td data-label="With Boiler wall time">39.8 s</td>
-                <td data-label="With Boiler cost">$0.40</td>
-              </tr>
-              <tr>
-                <th scope="row">Config migration and anomaly stats</th>
-                <td data-label="Vanilla wall time" class="num-win">43.7 s</td>
-                <td data-label="Vanilla cost" class="num-win">$0.44</td>
-                <td data-label="With Boiler wall time">45.9 s</td>
-                <td data-label="With Boiler cost">$0.49</td>
-              </tr>
-              <tr>
-                <th scope="row">Total</th>
-                <td data-label="Vanilla wall time">244.2 s</td>
-                <td data-label="Vanilla cost">$2.62</td>
-                <td data-label="With Boiler wall time" class="num-win">216.5 s</td>
-                <td data-label="With Boiler cost" class="num-win">$2.52</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-
-        <div tabindex="0" role="region" aria-labelledby="bench-tier-cap" class="table-wrapper">
-          <table class="bench-table">
-            <caption id="bench-tier-cap">Model tiering with Boiler on <code>agent_evals/</code> <span class="row-sub">Comparing headless Claude Code Round 4 vanilla Fable, Round 5 Fable with Boiler, and Round 6 Sonnet with Boiler across all five tasks (exact session <code>modelUsage</code> USD). All 36 numeric values matched truth on every arm (Sonnet formatted 3 Scenario 03 currency totals as quoted strings where strict verification expects unquoted floats).</span></caption>
-            <thead>
-              <tr>
-                <th scope="col">Model and arm</th>
-                <th scope="col">Wall time</th>
-                <th scope="col">Output tokens</th>
-                <th scope="col">Session cost</th>
-                <th scope="col">vs vanilla Fable</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <th scope="row">Fable, vanilla baseline <span class="row-sub">Round 4, Python and Bash</span></th>
-                <td data-label="Wall time">285.7 s</td>
-                <td data-label="Output tokens">31,297</td>
-                <td data-label="Session cost">$3.30</td>
-                <td data-label="vs vanilla Fable">baseline</td>
-              </tr>
-              <tr>
-                <th scope="row">Fable with Boiler <span class="row-sub">Round 5 unprompted, 36/36 strict</span></th>
-                <td data-label="Wall time" class="num-fast">225.8 s</td>
-                <td data-label="Output tokens" class="num-fast">23,859</td>
-                <td data-label="Session cost" class="num-fast">$2.76</td>
-                <td data-label="vs vanilla Fable" class="num-fast">16.4% cheaper</td>
-              </tr>
-              <tr>
-                <th scope="row">Sonnet with Boiler <span class="row-sub">Round 6 unprompted, zero pip installs</span></th>
-                <td data-label="Wall time" class="num-win">120.9 s</td>
-                <td data-label="Output tokens" class="num-win">16,578</td>
-                <td data-label="Session cost" class="num-win">$0.51</td>
-                <td data-label="vs vanilla Fable" class="num-win">84.5% cheaper</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      <div class="fit-grid" aria-label="Choosing between Boiler and polyglot uv">
-        <div class="fit-pane">
-          <h3>Default to Boiler</h3>
-          <p>Use <code>boiler</code> (or <code>boil</code> / <code>bl</code>) and <code>boiler_run</code> for quick repo verification scripts, interactive agent turns (<span class="nowrap">0.20 ms</span> MCP and <span class="nowrap">2.84 ms</span> CLI daemon), multicore JSONL or log processing, Excel, PDF, HTML, SVG, SQLite, and compile time safety checks via <code>boiler check</code>.</p>
-        </div>
-
-        <div class="fit-pane">
-          <h3>Reach for <code>boiler run --py --with</code></h3>
-          <p>Reserve Python execution via <a class="prose-link" href="https://docs.astral.sh/uv/" target="_blank" rel="noopener noreferrer">uv</a> for third party PyPI and machine learning ecosystems such as <a class="prose-link" href="https://numpy.org/" target="_blank" rel="noopener noreferrer">NumPy</a>, <a class="prose-link" href="https://pandas.pydata.org/" target="_blank" rel="noopener noreferrer">pandas</a>, <a class="prose-link" href="https://pytorch.org/" target="_blank" rel="noopener noreferrer">PyTorch</a>, or <a class="prose-link" href="https://scipy.org/" target="_blank" rel="noopener noreferrer">SciPy</a>, runnable directly as <code>boiler script.py</code> or called mid pipeline through <code>py_json</code>.</p>
+          <div class="fit-pane">
+            <h3>Reach for <code>boiler run --py --with</code></h3>
+            <p>Reserve Python execution via <a class="prose-link" href="https://docs.astral.sh/uv/" target="_blank" rel="noopener noreferrer">uv</a> for third party PyPI and machine learning ecosystems such as <a class="prose-link" href="https://numpy.org/" target="_blank" rel="noopener noreferrer">NumPy</a>, <a class="prose-link" href="https://pandas.pydata.org/" target="_blank" rel="noopener noreferrer">pandas</a>, <a class="prose-link" href="https://pytorch.org/" target="_blank" rel="noopener noreferrer">PyTorch</a>, or <a class="prose-link" href="https://scipy.org/" target="_blank" rel="noopener noreferrer">SciPy</a>, runnable directly as <code>boiler script.py</code> or called mid pipeline through <code>py_json</code>.</p>
+          </div>
         </div>
       </div>
     </section>
 
-    <section id="commands" class="section">
-      <h2>Build your plates and command reference</h2>
+    <!-- Band 7: Warm Stone Plates Lifecycle & Expandable Technical Reference -->
+    <section id="commands" class="band band-stone">
+      <div class="container">
+        <h2 class="band-title">Build once, reuse across your team.</h2>
+        <p class="band-lead">Turn working checks into permanent team plates, and inspect the complete command and crate catalog whenever you need it.</p>
 
-      <div class="flow-strip">
-        <div class="flow-item">
-          <h3>Preheat</h3>
-          <p>Test ad hoc parsers, HTML checks, or SQL queries inside warm worker memory against 57 precompiled crates.</p>
+        <div class="flow-strip">
+          <div class="flow-card">
+            <h3>Preheat</h3>
+            <p>Test ad hoc parsers, HTML checks, or SQL queries inside warm worker memory against 74 precompiled crates.</p>
+          </div>
+          <div class="flow-card">
+            <h3>Serve as Plates</h3>
+            <p>Save reusable project scripts cleanly with <code>--save-as</code> into <code>.boiler/plates/</code> and binary pack wheels.</p>
+          </div>
+          <div class="flow-card">
+            <h3>Reuse</h3>
+            <p>Coding assistants discover stack matched plates through <code>boiler_info</code> and call them natively as MCP tools.</p>
+          </div>
         </div>
-        <div class="flow-item">
-          <h3>Serve as Plates</h3>
-          <p>Save reusable project scripts cleanly with <code>--save-as</code> into <code>.boiler/plates/</code> and binary pack wheels.</p>
-        </div>
-        <div class="flow-item">
-          <h3>Reuse</h3>
-          <p>Coding assistants discover stack matched plates through <code>boiler_info</code> and call them natively as MCP tools.</p>
+
+        <div class="reference-drawers">
+          <details class="drawer-card">
+            <summary>
+              <span>Full CLI Command Reference (21 commands for <code>boiler</code>, <code>boil</code>, and <code>bl</code>)</span>
+              <span class="drawer-plus" aria-hidden="true">+</span>
+            </summary>
+            <div class="drawer-body">
+              <dl class="cmd-grid">
+                <div class="cmd-row">
+                  <dt><code>boiler &lt;script.rs | script.py&gt; [args...]</code></dt>
+                  <dd>Shebang or direct shorthand (also <code>boil</code> and <code>bl</code>) to execute Rust snippets or dispatch Python via uv.</dd>
+                </div>
+                <div class="cmd-row">
+                  <dt><code>boiler run &lt;file | - | -e code&gt; [--read-only] [--dry-run] [--no-net]</code></dt>
+                  <dd>Run Rust or <code>--py --with pkg,...</code> scripts with auto heal, safety rails, packs, and <code>--save-as</code>.</dd>
+                </div>
+                <div class="cmd-row">
+                  <dt><code>boiler watch &lt;script | plate&gt; [--on glob] [--once]</code></dt>
+                  <dd>Recompile and rerun scripts or saved plates automatically on file save (<code>--plate</code> or <code>--tool</code>).</dd>
+                </div>
+                <div class="cmd-row">
+                  <dt><code>boiler check &lt;file | - | -e code&gt;</code></dt>
+                  <dd>Type check and auto heal with remapped line numbers before side effects.</dd>
+                </div>
+                <div class="cmd-row">
+                  <dt><code>boiler build &lt;file&gt; [-o path]</code></dt>
+                  <dd>Emit a standalone native binary optimizing with <code>-O3</code> by default.</dd>
+                </div>
+                <div class="cmd-row">
+                  <dt><code>boiler mem [--session name] &lt;inspect | load | sql | sessions&gt;</code></dt>
+                  <dd>Run zero compile SQL in named sessions over JSONL, CSV, Excel (<code>@*</code>), PowerPoint (<code>pptx:</code>), logs (<code>logs:</code>), PDF, DOCX, and env files.</dd>
+                </div>
+                <div class="cmd-row">
+                  <dt><code>boiler exec [--raw] [--max-output N] [--] &lt;cmd&gt; [args...]</code></dt>
+                  <dd>Run shell commands with ANSI stripping, passing test suppression, diff trimming, and log archiving.</dd>
+                </div>
+                <div class="cmd-row">
+                  <dt><code>boiler gain [--since dur] [--json | --reset]</code></dt>
+                  <dd>Report bytes, tokens, and cache savings across <code>run</code>, <code>mem</code>, <code>plate</code>, and <code>exec</code>.</dd>
+                </div>
+                <div class="cmd-row">
+                  <dt><code>boiler hook &lt;status | install [--force] | uninstall | rewrite&gt;</code></dt>
+                  <dd>Opt in Claude Code Bash hook that detects and defers cleanly whenever <a class="prose-link" href="https://github.com/rtk-ai/rtk" target="_blank" rel="noopener noreferrer"><code>rtk</code></a> is installed.</dd>
+                </div>
+                <div class="cmd-row">
+                  <dt><code>boiler plate &lt;catalog | install | list | search | save | run&gt;</code></dt>
+                  <dd>Install built in starter packs (<code>starter</code>, <code>repo</code>, <code>ops</code>, <code>data</code>, <code>security</code>, <code>web</code>), local scripts, GitHub plates, or manage project plates (<code>tool</code> works as alias).</dd>
+                </div>
+                <div class="cmd-row">
+                  <dt><code>boiler pack &lt;list | show | add | build | export | install | rm&gt;</code></dt>
+                  <dd>Build custom Cargo packs or distribute prebuilt compressed binary wheels.</dd>
+                </div>
+                <div class="cmd-row">
+                  <dt><code>boiler upstream &lt;list | search | inspect | add | import | rm | test&gt;</code></dt>
+                  <dd>Register and test external stdio or HTTP MCP servers for in script calls.</dd>
+                </div>
+                <div class="cmd-row">
+                  <dt><code>boiler init [--agents] [--dry-run]</code></dt>
+                  <dd>One command agent setup for Claude Code, Cursor, Codex, Antigravity, and Gemini CLI, plus repo scaffolding.</dd>
+                </div>
+                <div class="cmd-row">
+                  <dt><code>boiler state &lt;list | get | set | rm | clear&gt;</code></dt>
+                  <dd>Inspect and mutate persistent JSON scratchpad keys stored across runs.</dd>
+                </div>
+                <div class="cmd-row">
+                  <dt><code>boiler cache &lt;status | clear [--all]&gt;</code></dt>
+                  <dd>Inspect or prune compiled binaries, dynamic libraries, source cache, and session state.</dd>
+                </div>
+                <div class="cmd-row">
+                  <dt><code>boiler mcp</code></dt>
+                  <dd>Serve JSON RPC 2.0 tools including live RAM memory, <code>boiler_plate</code>, and dynamic user plates.</dd>
+                </div>
+                <div class="cmd-row">
+                  <dt><code>boiler daemon &lt;status | start | stop&gt;</code></dt>
+                  <dd>Manage the workspace scoped warm Unix worker daemon.</dd>
+                </div>
+                <div class="cmd-row">
+                  <dt><code>boiler setup [--auto | --status | --from-file | --url]</code></dt>
+                  <dd>Auto download and SHA 256 verify the matching private Boiler toolchain bundle.</dd>
+                </div>
+                <div class="cmd-row">
+                  <dt><code>boiler docs [query]</code></dt>
+                  <dd>Search helper signatures and examples across 74 crates and 170 helpers.</dd>
+                </div>
+                <div class="cmd-row">
+                  <dt><code>boiler doctor [--json]</code></dt>
+                  <dd>Verify compiler, prelude alignment, worker binary, uv runtime, and smoke tests.</dd>
+                </div>
+                <div class="cmd-row">
+                  <dt><code>boiler info [--json]</code></dt>
+                  <dd>Show active toolchain paths, cache sizes, and available crates or helpers.</dd>
+                </div>
+              </dl>
+            </div>
+          </details>
+
+          <details id="crates" class="drawer-card">
+            <summary>
+              <span>All 74 Precompiled Crates and 170 Built in Helpers</span>
+              <span class="drawer-plus" aria-hidden="true">+</span>
+            </summary>
+            <div class="drawer-body">
+              <ul class="crates-list" aria-label="Precompiled crates included in Boiler">
+                <li><a href="https://crates.io/crates/ahash" target="_blank" rel="noopener noreferrer"><code>ahash</code></a></li>
+                <li><a href="https://crates.io/crates/aho-corasick" target="_blank" rel="noopener noreferrer"><code>aho-corasick</code></a></li>
+                <li><a href="https://crates.io/crates/anyhow" target="_blank" rel="noopener noreferrer"><code>anyhow</code></a></li>
+                <li><a href="https://crates.io/crates/base64" target="_blank" rel="noopener noreferrer"><code>base64</code></a></li>
+                <li><a href="https://crates.io/crates/blake3" target="_blank" rel="noopener noreferrer"><code>blake3</code></a></li>
+                <li><a href="https://crates.io/crates/brotli" target="_blank" rel="noopener noreferrer"><code>brotli</code></a></li>
+                <li><a href="https://crates.io/crates/bstr" target="_blank" rel="noopener noreferrer"><code>bstr</code></a></li>
+                <li><a href="https://crates.io/crates/bytes" target="_blank" rel="noopener noreferrer"><code>bytes</code></a></li>
+                <li><a href="https://crates.io/crates/calamine" target="_blank" rel="noopener noreferrer"><code>calamine</code></a></li>
+                <li><a href="https://crates.io/crates/chrono" target="_blank" rel="noopener noreferrer"><code>chrono</code></a></li>
+                <li><a href="https://crates.io/crates/chrono-tz" target="_blank" rel="noopener noreferrer"><code>chrono-tz</code></a></li>
+                <li><a href="https://crates.io/crates/crc32fast" target="_blank" rel="noopener noreferrer"><code>crc32fast</code></a></li>
+                <li><a href="https://crates.io/crates/cron" target="_blank" rel="noopener noreferrer"><code>cron</code></a></li>
+                <li><a href="https://crates.io/crates/csv" target="_blank" rel="noopener noreferrer"><code>csv</code></a></li>
+                <li><a href="https://crates.io/crates/dotenvy" target="_blank" rel="noopener noreferrer"><code>dotenvy</code></a></li>
+                <li><a href="https://crates.io/crates/encoding_rs" target="_blank" rel="noopener noreferrer"><code>encoding_rs</code></a></li>
+                <li><a href="https://crates.io/crates/fancy-regex" target="_blank" rel="noopener noreferrer"><code>fancy-regex</code></a></li>
+                <li><a href="https://crates.io/crates/flate2" target="_blank" rel="noopener noreferrer"><code>flate2</code></a></li>
+                <li><a href="https://crates.io/crates/futures-util" target="_blank" rel="noopener noreferrer"><code>futures-util</code></a></li>
+                <li><a href="https://crates.io/crates/globset" target="_blank" rel="noopener noreferrer"><code>globset</code></a></li>
+                <li><a href="https://crates.io/crates/hex" target="_blank" rel="noopener noreferrer"><code>hex</code></a></li>
+                <li><a href="https://crates.io/crates/hmac" target="_blank" rel="noopener noreferrer"><code>hmac</code></a></li>
+                <li><a href="https://crates.io/crates/humantime" target="_blank" rel="noopener noreferrer"><code>humantime</code></a></li>
+                <li><a href="https://crates.io/crates/ignore" target="_blank" rel="noopener noreferrer"><code>ignore</code></a></li>
+                <li><a href="https://crates.io/crates/image" target="_blank" rel="noopener noreferrer"><code>image</code></a></li>
+                <li><a href="https://crates.io/crates/indexmap" target="_blank" rel="noopener noreferrer"><code>indexmap</code></a></li>
+                <li><a href="https://crates.io/crates/ipnet" target="_blank" rel="noopener noreferrer"><code>ipnet</code></a></li>
+                <li><a href="https://crates.io/crates/itertools" target="_blank" rel="noopener noreferrer"><code>itertools</code></a></li>
+                <li><a href="https://crates.io/crates/json-patch" target="_blank" rel="noopener noreferrer"><code>json-patch</code></a></li>
+                <li><a href="https://crates.io/crates/json5" target="_blank" rel="noopener noreferrer"><code>json5</code></a></li>
+                <li><a href="https://crates.io/crates/jsonschema" target="_blank" rel="noopener noreferrer"><code>jsonschema</code></a></li>
+                <li><a href="https://crates.io/crates/lopdf" target="_blank" rel="noopener noreferrer"><code>lopdf</code></a></li>
+                <li><a href="https://crates.io/crates/md-5" target="_blank" rel="noopener noreferrer"><code>md-5</code></a></li>
+                <li><a href="https://crates.io/crates/memchr" target="_blank" rel="noopener noreferrer"><code>memchr</code></a></li>
+                <li><a href="https://crates.io/crates/memmap2" target="_blank" rel="noopener noreferrer"><code>memmap2</code></a></li>
+                <li><a href="https://crates.io/crates/minijinja" target="_blank" rel="noopener noreferrer"><code>minijinja</code></a></li>
+                <li><a href="https://crates.io/crates/pathdiff" target="_blank" rel="noopener noreferrer"><code>pathdiff</code></a></li>
+                <li><a href="https://crates.io/crates/pem" target="_blank" rel="noopener noreferrer"><code>pem</code></a></li>
+                <li><a href="https://crates.io/crates/percent-encoding" target="_blank" rel="noopener noreferrer"><code>percent-encoding</code></a></li>
+                <li><a href="https://crates.io/crates/petgraph" target="_blank" rel="noopener noreferrer"><code>petgraph</code></a></li>
+                <li><a href="https://crates.io/crates/pulldown-cmark" target="_blank" rel="noopener noreferrer"><code>pulldown-cmark</code></a></li>
+                <li><a href="https://crates.io/crates/qrcode" target="_blank" rel="noopener noreferrer"><code>qrcode</code></a></li>
+                <li><a href="https://crates.io/crates/quick-xml" target="_blank" rel="noopener noreferrer"><code>quick-xml</code></a></li>
+                <li><a href="https://crates.io/crates/rand" target="_blank" rel="noopener noreferrer"><code>rand</code></a></li>
+                <li><a href="https://crates.io/crates/rayon" target="_blank" rel="noopener noreferrer"><code>rayon</code></a></li>
+                <li><a href="https://crates.io/crates/regex" target="_blank" rel="noopener noreferrer"><code>regex</code></a></li>
+                <li><a href="https://crates.io/crates/reqwest" target="_blank" rel="noopener noreferrer"><code>reqwest</code></a></li>
+                <li><a href="https://crates.io/crates/roxmltree" target="_blank" rel="noopener noreferrer"><code>roxmltree</code></a></li>
+                <li><a href="https://crates.io/crates/rusqlite" target="_blank" rel="noopener noreferrer"><code>rusqlite</code></a></li>
+                <li><a href="https://crates.io/crates/rust_decimal" target="_blank" rel="noopener noreferrer"><code>rust_decimal</code></a></li>
+                <li><a href="https://crates.io/crates/rust_xlsxwriter" target="_blank" rel="noopener noreferrer"><code>rust_xlsxwriter</code></a></li>
+                <li><a href="https://crates.io/crates/scraper" target="_blank" rel="noopener noreferrer"><code>scraper</code></a></li>
+                <li><a href="https://crates.io/crates/semver" target="_blank" rel="noopener noreferrer"><code>semver</code></a></li>
+                <li><a href="https://crates.io/crates/serde" target="_blank" rel="noopener noreferrer"><code>serde</code></a></li>
+                <li><a href="https://crates.io/crates/serde_json" target="_blank" rel="noopener noreferrer"><code>serde_json</code></a></li>
+                <li><a href="https://crates.io/crates/serde_json_path" target="_blank" rel="noopener noreferrer"><code>serde_json_path</code></a></li>
+                <li><a href="https://crates.io/crates/serde_urlencoded" target="_blank" rel="noopener noreferrer"><code>serde_urlencoded</code></a></li>
+                <li><a href="https://crates.io/crates/serde_yaml_ng" target="_blank" rel="noopener noreferrer"><code>serde_yaml</code></a></li>
+                <li><a href="https://crates.io/crates/sha2" target="_blank" rel="noopener noreferrer"><code>sha2</code></a></li>
+                <li><a href="https://crates.io/crates/shell-words" target="_blank" rel="noopener noreferrer"><code>shell-words</code></a></li>
+                <li><a href="https://crates.io/crates/similar" target="_blank" rel="noopener noreferrer"><code>similar</code></a></li>
+                <li><a href="https://crates.io/crates/strsim" target="_blank" rel="noopener noreferrer"><code>strsim</code></a></li>
+                <li><a href="https://crates.io/crates/tar" target="_blank" rel="noopener noreferrer"><code>tar</code></a></li>
+                <li><a href="https://crates.io/crates/tokio" target="_blank" rel="noopener noreferrer"><code>tokio</code></a></li>
+                <li><a href="https://crates.io/crates/toml" target="_blank" rel="noopener noreferrer"><code>toml</code></a></li>
+                <li><a href="https://crates.io/crates/toml_edit" target="_blank" rel="noopener noreferrer"><code>toml_edit</code></a></li>
+                <li><a href="https://crates.io/crates/unicode-normalization" target="_blank" rel="noopener noreferrer"><code>unicode-normalization</code></a></li>
+                <li><a href="https://crates.io/crates/unicode-segmentation" target="_blank" rel="noopener noreferrer"><code>unicode-segmentation</code></a></li>
+                <li><a href="https://crates.io/crates/url" target="_blank" rel="noopener noreferrer"><code>url</code></a></li>
+                <li><a href="https://crates.io/crates/uuid" target="_blank" rel="noopener noreferrer"><code>uuid</code></a></li>
+                <li><a href="https://crates.io/crates/walkdir" target="_blank" rel="noopener noreferrer"><code>walkdir</code></a></li>
+                <li><a href="https://crates.io/crates/x509-cert" target="_blank" rel="noopener noreferrer"><code>x509-cert</code></a></li>
+                <li><a href="https://crates.io/crates/zip" target="_blank" rel="noopener noreferrer"><code>zip</code></a></li>
+                <li><a href="https://crates.io/crates/zstd" target="_blank" rel="noopener noreferrer"><code>zstd</code></a></li>
+              </ul>
+            </div>
+          </details>
         </div>
       </div>
+    </section>
 
-      <h3 class="subhead">Command reference (<code>boiler</code>, <code>boil</code>, <code>bl</code>)</h3>
-      <dl class="cmd-grid">
-        <div class="cmd-row">
-          <dt><code>boiler &lt;script.rs | script.py&gt; [args...]</code></dt>
-          <dd>Shebang or direct shorthand (also <code>boil</code> / <code>bl</code>) to execute Rust snippets or dispatch Python via uv.</dd>
+    <!-- Band 8: White Sticky FAQ (from Obsidian Bento) -->
+    <section id="faq" class="band band-white">
+      <div class="container faq-layout">
+        <div class="faq-sticky">
+          <h2 class="band-title">Common questions</h2>
+          <p class="band-lead" style="margin-bottom:0">Everything teams ask before connecting Boiler to their daily workflow.</p>
         </div>
-        <div class="cmd-row">
-          <dt><code>boiler run &lt;file | - | -e code&gt; [--read-only] [--dry-run] [--no-net]</code></dt>
-          <dd>Run Rust or <code>--py --with pkg,...</code> scripts with auto heal, safety rails, packs, and <code>--save-as</code>.</dd>
-        </div>
-        <div class="cmd-row">
-          <dt><code>boiler watch &lt;script | plate&gt; [--on glob] [--once]</code></dt>
-          <dd>Recompile and rerun scripts or saved plates automatically on file save (<code>--plate</code> or <code>--tool</code>).</dd>
-        </div>
-        <div class="cmd-row">
-          <dt><code>boiler check &lt;file | - | -e code&gt;</code></dt>
-          <dd>Type check and auto heal with remapped line numbers before side effects.</dd>
-        </div>
-        <div class="cmd-row">
-          <dt><code>boiler build &lt;file&gt; [-o path]</code></dt>
-          <dd>Emit a standalone native binary optimizing with <code>-O3</code> by default.</dd>
-        </div>
-        <div class="cmd-row">
-          <dt><code>boiler mem [--session name] &lt;inspect | load | sql | sessions&gt;</code></dt>
-          <dd>Run zero compile SQL in named sessions over JSONL, CSV, Excel (<code>@*</code>), PowerPoint (<code>pptx:</code>), logs (<code>logs:</code>), PDF, DOCX, and env files.</dd>
-        </div>
-        <div class="cmd-row">
-          <dt><code>boiler exec [--raw] [--max-output N] [--] &lt;cmd&gt; [args...]</code></dt>
-          <dd>Run shell commands with ANSI stripping, passing test suppression, diff trimming, and log archiving.</dd>
-        </div>
-        <div class="cmd-row">
-          <dt><code>boiler gain [--since dur] [--json | --reset]</code></dt>
-          <dd>Report bytes, tokens, and cache savings across <code>run</code>, <code>mem</code>, <code>plate</code>, and <code>exec</code>.</dd>
-        </div>
-        <div class="cmd-row">
-          <dt><code>boiler hook &lt;status | install [--force] | uninstall | rewrite&gt;</code></dt>
-          <dd>Opt in Claude Code Bash hook that detects and defers cleanly whenever <a class="prose-link" href="https://github.com/rtk-ai/rtk" target="_blank" rel="noopener noreferrer"><code>rtk</code></a> is installed.</dd>
-        </div>
-        <div class="cmd-row">
-          <dt><code>boiler plate &lt;catalog | install | list | search | save | run&gt;</code></dt>
-          <dd>Install built in starter packs (<code>starter</code>, <code>repo</code>, <code>ops</code>), local scripts, GitHub plates, or manage project plates (<code>tool</code> works as alias).</dd>
-        </div>
-        <div class="cmd-row">
-          <dt><code>boiler pack &lt;list | show | add | build | export | install | rm&gt;</code></dt>
-          <dd>Build custom Cargo packs or distribute prebuilt compressed binary wheels.</dd>
-        </div>
-        <div class="cmd-row">
-          <dt><code>boiler upstream &lt;list | search | inspect | add | import | rm | test&gt;</code></dt>
-          <dd>Register and test external stdio or HTTP MCP servers for in script calls.</dd>
-        </div>
-        <div class="cmd-row">
-          <dt><code>boiler init [--agents] [--dry-run]</code></dt>
-          <dd>One command agent setup for Claude Code, Cursor, Codex, Antigravity, and Gemini CLI, plus repo scaffolding.</dd>
-        </div>
-        <div class="cmd-row">
-          <dt><code>boiler state &lt;list | get | set | rm | clear&gt;</code></dt>
-          <dd>Inspect and mutate persistent JSON scratchpad keys stored across runs.</dd>
-        </div>
-        <div class="cmd-row">
-          <dt><code>boiler cache &lt;status | clear [--all]&gt;</code></dt>
-          <dd>Inspect or prune compiled binaries, dynamic libraries, source cache, and session state.</dd>
-        </div>
-        <div class="cmd-row">
-          <dt><code>boiler mcp</code></dt>
-          <dd>Serve JSON RPC 2.0 tools including live RAM memory, <code>boiler_plate</code>, and dynamic user plates.</dd>
-        </div>
-        <div class="cmd-row">
-          <dt><code>boiler daemon &lt;status | start | stop&gt;</code></dt>
-          <dd>Manage the workspace scoped warm Unix worker daemon.</dd>
-        </div>
-        <div class="cmd-row">
-          <dt><code>boiler setup [--auto | --status | --from-file | --url]</code></dt>
-          <dd>Auto download and SHA 256 verify the matching private Boiler toolchain bundle.</dd>
-        </div>
-        <div class="cmd-row">
-          <dt><code>boiler docs [query]</code></dt>
-          <dd>Search helper signatures and examples across 57 crates and 153 helpers.</dd>
-        </div>
-        <div class="cmd-row">
-          <dt><code>boiler doctor [--json]</code></dt>
-          <dd>Verify compiler, prelude alignment, worker binary, uv runtime, and smoke tests.</dd>
-        </div>
-        <div class="cmd-row">
-          <dt><code>boiler info [--json]</code></dt>
-          <dd>Show active toolchain paths, cache sizes, and available crates or helpers.</dd>
-        </div>
-      </dl>
 
-      <details id="crates" class="crates-disclosure">
-        <summary>Included precompiled crates (57)</summary>
-        <ul class="crates-list" aria-label="Precompiled crates included in Boiler">
-          <li><a href="https://crates.io/crates/ahash" target="_blank" rel="noopener noreferrer"><code>ahash</code></a></li>
-          <li><a href="https://crates.io/crates/aho-corasick" target="_blank" rel="noopener noreferrer"><code>aho-corasick</code></a></li>
-          <li><a href="https://crates.io/crates/anyhow" target="_blank" rel="noopener noreferrer"><code>anyhow</code></a></li>
-          <li><a href="https://crates.io/crates/base64" target="_blank" rel="noopener noreferrer"><code>base64</code></a></li>
-          <li><a href="https://crates.io/crates/blake3" target="_blank" rel="noopener noreferrer"><code>blake3</code></a></li>
-          <li><a href="https://crates.io/crates/bytes" target="_blank" rel="noopener noreferrer"><code>bytes</code></a></li>
-          <li><a href="https://crates.io/crates/calamine" target="_blank" rel="noopener noreferrer"><code>calamine</code></a></li>
-          <li><a href="https://crates.io/crates/chrono" target="_blank" rel="noopener noreferrer"><code>chrono</code></a></li>
-          <li><a href="https://crates.io/crates/chrono-tz" target="_blank" rel="noopener noreferrer"><code>chrono-tz</code></a></li>
-          <li><a href="https://crates.io/crates/cron" target="_blank" rel="noopener noreferrer"><code>cron</code></a></li>
-          <li><a href="https://crates.io/crates/csv" target="_blank" rel="noopener noreferrer"><code>csv</code></a></li>
-          <li><a href="https://crates.io/crates/dotenvy" target="_blank" rel="noopener noreferrer"><code>dotenvy</code></a></li>
-          <li><a href="https://crates.io/crates/encoding_rs" target="_blank" rel="noopener noreferrer"><code>encoding_rs</code></a></li>
-          <li><a href="https://crates.io/crates/flate2" target="_blank" rel="noopener noreferrer"><code>flate2</code></a></li>
-          <li><a href="https://crates.io/crates/globset" target="_blank" rel="noopener noreferrer"><code>globset</code></a></li>
-          <li><a href="https://crates.io/crates/hex" target="_blank" rel="noopener noreferrer"><code>hex</code></a></li>
-          <li><a href="https://crates.io/crates/hmac" target="_blank" rel="noopener noreferrer"><code>hmac</code></a></li>
-          <li><a href="https://crates.io/crates/humantime" target="_blank" rel="noopener noreferrer"><code>humantime</code></a></li>
-          <li><a href="https://crates.io/crates/ignore" target="_blank" rel="noopener noreferrer"><code>ignore</code></a></li>
-          <li><a href="https://crates.io/crates/image" target="_blank" rel="noopener noreferrer"><code>image</code></a></li>
-          <li><a href="https://crates.io/crates/ipnet" target="_blank" rel="noopener noreferrer"><code>ipnet</code></a></li>
-          <li><a href="https://crates.io/crates/itertools" target="_blank" rel="noopener noreferrer"><code>itertools</code></a></li>
-          <li><a href="https://crates.io/crates/json5" target="_blank" rel="noopener noreferrer"><code>json5</code></a></li>
-          <li><a href="https://crates.io/crates/lopdf" target="_blank" rel="noopener noreferrer"><code>lopdf</code></a></li>
-          <li><a href="https://crates.io/crates/memchr" target="_blank" rel="noopener noreferrer"><code>memchr</code></a></li>
-          <li><a href="https://crates.io/crates/memmap2" target="_blank" rel="noopener noreferrer"><code>memmap2</code></a></li>
-          <li><a href="https://crates.io/crates/minijinja" target="_blank" rel="noopener noreferrer"><code>minijinja</code></a></li>
-          <li><a href="https://crates.io/crates/pathdiff" target="_blank" rel="noopener noreferrer"><code>pathdiff</code></a></li>
-          <li><a href="https://crates.io/crates/pulldown-cmark" target="_blank" rel="noopener noreferrer"><code>pulldown-cmark</code></a></li>
-          <li><a href="https://crates.io/crates/qrcode" target="_blank" rel="noopener noreferrer"><code>qrcode</code></a></li>
-          <li><a href="https://crates.io/crates/quick-xml" target="_blank" rel="noopener noreferrer"><code>quick-xml</code></a></li>
-          <li><a href="https://crates.io/crates/rand" target="_blank" rel="noopener noreferrer"><code>rand</code></a></li>
-          <li><a href="https://crates.io/crates/rayon" target="_blank" rel="noopener noreferrer"><code>rayon</code></a></li>
-          <li><a href="https://crates.io/crates/regex" target="_blank" rel="noopener noreferrer"><code>regex</code></a></li>
-          <li><a href="https://crates.io/crates/reqwest" target="_blank" rel="noopener noreferrer"><code>reqwest</code></a></li>
-          <li><a href="https://crates.io/crates/roxmltree" target="_blank" rel="noopener noreferrer"><code>roxmltree</code></a></li>
-          <li><a href="https://crates.io/crates/rusqlite" target="_blank" rel="noopener noreferrer"><code>rusqlite</code></a></li>
-          <li><a href="https://crates.io/crates/rust_decimal" target="_blank" rel="noopener noreferrer"><code>rust_decimal</code></a></li>
-          <li><a href="https://crates.io/crates/rust_xlsxwriter" target="_blank" rel="noopener noreferrer"><code>rust_xlsxwriter</code></a></li>
-          <li><a href="https://crates.io/crates/scraper" target="_blank" rel="noopener noreferrer"><code>scraper</code></a></li>
-          <li><a href="https://crates.io/crates/semver" target="_blank" rel="noopener noreferrer"><code>semver</code></a></li>
-          <li><a href="https://crates.io/crates/serde" target="_blank" rel="noopener noreferrer"><code>serde</code></a></li>
-          <li><a href="https://crates.io/crates/serde_json" target="_blank" rel="noopener noreferrer"><code>serde_json</code></a></li>
-          <li><a href="https://crates.io/crates/serde_yaml_ng" target="_blank" rel="noopener noreferrer"><code>serde_yaml</code></a></li>
-          <li><a href="https://crates.io/crates/sha2" target="_blank" rel="noopener noreferrer"><code>sha2</code></a></li>
-          <li><a href="https://crates.io/crates/shell-words" target="_blank" rel="noopener noreferrer"><code>shell-words</code></a></li>
-          <li><a href="https://crates.io/crates/similar" target="_blank" rel="noopener noreferrer"><code>similar</code></a></li>
-          <li><a href="https://crates.io/crates/strsim" target="_blank" rel="noopener noreferrer"><code>strsim</code></a></li>
-          <li><a href="https://crates.io/crates/tar" target="_blank" rel="noopener noreferrer"><code>tar</code></a></li>
-          <li><a href="https://crates.io/crates/tokio" target="_blank" rel="noopener noreferrer"><code>tokio</code></a></li>
-          <li><a href="https://crates.io/crates/toml" target="_blank" rel="noopener noreferrer"><code>toml</code></a></li>
-          <li><a href="https://crates.io/crates/toml_edit" target="_blank" rel="noopener noreferrer"><code>toml_edit</code></a></li>
-          <li><a href="https://crates.io/crates/url" target="_blank" rel="noopener noreferrer"><code>url</code></a></li>
-          <li><a href="https://crates.io/crates/uuid" target="_blank" rel="noopener noreferrer"><code>uuid</code></a></li>
-          <li><a href="https://crates.io/crates/walkdir" target="_blank" rel="noopener noreferrer"><code>walkdir</code></a></li>
-          <li><a href="https://crates.io/crates/zip" target="_blank" rel="noopener noreferrer"><code>zip</code></a></li>
-          <li><a href="https://crates.io/crates/zstd" target="_blank" rel="noopener noreferrer"><code>zstd</code></a></li>
-        </ul>
-      </details>
+        <div class="faq-list">
+          <details name="faq" open>
+            <summary>Do I need to know Rust or configure anything? <span class="faq-plus" aria-hidden="true">+</span></summary>
+            <div class="faq-body">No. Your AI assistant uses Boiler behind the scenes automatically. Everyday users simply ask questions about their files, and Boiler handles reading, querying, and summarizing locally.</div>
+          </details>
+          <details name="faq">
+            <summary>Does my company data leave my computer? <span class="faq-plus" aria-hidden="true">+</span></summary>
+            <div class="faq-body">All file parsing, SQLite queries, and output compaction run locally on your machine. Only the compact answer you choose to share reaches your AI assistant, and <code>--no-net</code> blocks network access whenever required.</div>
+          </details>
+          <details name="faq">
+            <summary>How does it lower my AI bill by up to 84.5%? <span class="faq-plus" aria-hidden="true">+</span></summary>
+            <div class="faq-body">Two ways: Boiler strips up to 96.7% of repetitive log chatter before it enters chat history, and built in tools let fast, inexpensive models finish work that normally fails without flagship pricing.</div>
+          </details>
+          <details name="faq">
+            <summary>Can I still use Python or rtk alongside Boiler? <span class="faq-plus" aria-hidden="true">+</span></summary>
+            <div class="faq-body">Yes. Boiler automatically detects <code>rtk</code> and defers cleanly whenever installed, and launches Python scripts cleanly via <code>uv</code> whenever specialized machine learning packages are needed.</div>
+          </details>
+          <details name="faq">
+            <summary>Which AI assistants work with Boiler? <span class="faq-plus" aria-hidden="true">+</span></summary>
+            <div class="faq-body">Run <code>boiler init --agents</code> once to connect Claude Code, Cursor, Codex, Antigravity, and Gemini CLI.</div>
+          </details>
+          <details name="faq">
+            <summary>What happens to full command logs when output is trimmed? <span class="faq-plus" aria-hidden="true">+</span></summary>
+            <div class="faq-body">Whenever output is trimmed by 512 bytes or more, the complete unedited log is saved safely under <code>.boiler_cache/outputs/</code> so you can always inspect every line.</div>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <!-- Band 9: Deep Obsidian Closing Install Card + Oversized Wordmark Footer -->
+    <section id="install" class="band band-dark install-band">
+      <div class="container">
+        <div class="install-card">
+          <h2>Ready in one command.</h2>
+          <p class="install-lead">Install locally on macOS, Linux, or Windows, then connect your AI assistants in seconds.</p>
+
+          <div class="os-switch" role="group" aria-label="Choose operating system to install Boiler">
+            <button
+              type="button"
+              class="os-btn"
+              data-os="macos"
+              data-prompt="$"
+              data-cmd="curl -fsSL https://boiler.sh/install.sh | sh"
+              data-caption="macOS Apple Silicon and Intel, auto fetches the private toolchain bundle."
+              aria-pressed="true"
+            >macOS</button>
+            <button
+              type="button"
+              class="os-btn"
+              data-os="linux"
+              data-prompt="$"
+              data-cmd="curl -fsSL https://boiler.sh/install.sh | sh"
+              data-caption="Linux x86_64 and arm64, auto fetches the private toolchain bundle."
+              aria-pressed="false"
+            >Linux</button>
+            <button
+              type="button"
+              class="os-btn"
+              data-os="windows"
+              data-prompt="&gt;"
+              data-cmd="irm https://boiler.sh/install.ps1 | iex"
+              data-caption="Windows PowerShell x86_64, installs boiler, boil, and bl and updates User PATH."
+              aria-pressed="false"
+            >Windows</button>
+            <button
+              type="button"
+              class="os-btn"
+              data-os="source"
+              data-prompt="$"
+              data-cmd="git clone https://github.com/BALOTIAS/boiler.git &amp;&amp; cd boiler &amp;&amp; ./scripts/build.sh"
+              data-caption="Builds boiler, boil, bl, boiler_worker, and libboiler_prelude from source."
+              aria-pressed="false"
+            >Source</button>
+          </div>
+
+          <div class="cmd-bar">
+            <code class="cmd-code"><span id="install-prompt" class="cmd-prompt">$</span><span id="quickstart-cmd-display">curl -fsSL https://boiler.sh/install.sh | sh</span></code>
+            <button
+              type="button"
+              id="quickstart-copy-btn"
+              class="copy-btn btn-orange"
+              data-copy="curl -fsSL https://boiler.sh/install.sh | sh"
+              aria-label="Copy install command"
+            ><span class="copy-state" aria-live="polite">Copy</span></button>
+          </div>
+
+          <p class="install-caption" id="quickstart-caption">macOS Apple Silicon and Intel, auto fetches the private toolchain bundle.</p>
+
+          <div class="agent-followup">
+            <div class="agent-followup-label">Next, connect your AI assistants (Claude Code, Cursor, Codex, Antigravity, Gemini CLI):</div>
+            <div class="cmd-bar cmd-bar-sub">
+              <code class="cmd-code"><span class="cmd-prompt">$</span>boiler init --agents</code>
+              <button type="button" class="copy-btn copy-subtle" data-copy="boiler init --agents" aria-label="Copy agent setup command"><span class="copy-state" aria-live="polite">Copy</span></button>
+            </div>
+          </div>
+        </div>
+      </div>
     </section>
   </main>
 
   <footer class="site-footer">
-    <div class="container footer-inner">
-      <div class="footer-brand">
-        <svg class="brand-mark" viewBox="0 0 64 64" width="18" height="18" fill="none" aria-hidden="true">
-          <rect x="11" y="10" width="11" height="44" fill="currentColor"/>
-          <path d="M25 10H40A10.25 10.25 0 0 1 40 30.5H25V10Z" fill="var(--accent)"/>
-          <path d="M25 33.5H42A10.25 10.25 0 0 1 42 54H25V33.5Z" fill="currentColor"/>
-        </svg>
-        <span>boiler &copy; 2026 Matthias Balota, MIT License</span>
-      </div>
-      <div class="footer-links">
-        <a href="https://github.com/BALOTIAS/boiler" target="_blank" rel="noopener noreferrer" class="prose-link">GitHub</a>
-        <a href="https://github.com/BALOTIAS/boiler/releases/latest" target="_blank" rel="noopener noreferrer" class="prose-link">Releases</a>
-        <a href="https://github.com/BALOTIAS/boiler/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer" class="prose-link">Changelog</a>
-        <a href="#top" class="link-subtle">Back to top &uarr;</a>
+    <div class="container">
+      <div class="footer-top">
+        <div class="footer-brand">
+          <svg class="brand-mark" viewBox="0 0 64 64" width="18" height="18" fill="none" aria-hidden="true">
+            <rect x="11" y="10" width="11" height="44" fill="currentColor"/>
+            <path d="M25 10H40A10.25 10.25 0 0 1 40 30.5H25V10Z" fill="var(--accent-bright)"/>
+            <path d="M25 33.5H42A10.25 10.25 0 0 1 42 54H25V33.5Z" fill="currentColor"/>
+          </svg>
+          <span>boiler &copy; 2026 Matthias Balota, MIT License</span>
+        </div>
+        <div class="footer-links">
+          <a href="https://github.com/BALOTIAS/boiler" target="_blank" rel="noopener noreferrer">GitHub</a>
+          <a href="https://github.com/BALOTIAS/boiler/releases/latest" target="_blank" rel="noopener noreferrer">Releases</a>
+          <a href="https://github.com/BALOTIAS/boiler/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer">Changelog</a>
+          <a href="#top">Back to top &uarr;</a>
+        </div>
       </div>
     </div>
+    <div class="footer-wordmark" aria-hidden="true">boiler</div>
   </footer>
 
   <script src="app.js"></script>

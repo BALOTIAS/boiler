@@ -1,0 +1,92 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Check formatting & Clippy (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy -p boiler_cli --all-targets -- -D warnings
+
+      - name: Build boiler_prelude, boiler_cli, and boiler_worker
+        shell: bash
+        run: bash scripts/build.sh
+
+      - name: Run boiler_cli tests
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            cargo test -p boiler_cli --bin boiler
+          else
+            cargo test -p boiler_cli
+          fi
+
+      - name: Run boiler_prelude unit tests
+        shell: bash
+        run: |
+          SYSROOT_LIB="$(rustc --print target-libdir)"
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            PATH="$PWD/target/prelude/release:$SYSROOT_LIB:$PATH" \
+              CARGO_TARGET_DIR="$PWD/target/prelude" \
+              RUSTFLAGS="-C prefer-dynamic" \
+              cargo test -p boiler_prelude
+          else
+            CARGO_TARGET_DIR="$PWD/target/prelude" \
+              RUSTFLAGS="-C prefer-dynamic -C link-arg=-Wl,-rpath,$SYSROOT_LIB" \
+              cargo test -p boiler_prelude
+          fi
+
+      - name: CLI, doctor, examples & MCP smoke test
+        shell: bash
+        run: |
+          BOILER="$PWD/target/release/boiler"
+          BOIL="$PWD/target/release/boil"
+          BL="$PWD/target/release/bl"
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            BOILER="$PWD/target/release/boiler.exe"
+            BOIL="$PWD/target/release/boil.exe"
+            BL="$PWD/target/release/bl.exe"
+          fi
+          "$BOILER" --version
+          "$BOIL" --version
+          "$BL" --version
+          "$BOILER" info
+          "$BOILER" doctor
+          "$BOILER" hook status --json
+          "$BOILER" exec -- git status
+          "$BOILER" gain --json
+          "$BOILER" plate bundle-landing
+          "$BOILER" tool bundle-landing
+          "$BOILER" run -e 'println!("ok {}", sha256_hex("abc").len());'
+          "$BOILER" run -e 'let x = 0; x += 1; println!("{x}");' --no-cache --timing
+          printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n{"jsonrpc":"2.0","id":2,"method":"tools/list"}\n' | "$BOILER" mcp
+          if [ "${{ runner.os }}" != "Windows" ]; then
+            TMP_EX="$(mktemp -d)"
+            for f in "$PWD"/examples/*.rs; do
+              (cd "$TMP_EX" && "$BOILER" "$f")
+            done
+            rm -rf "$TMP_EX"
+            BOILER_BIN="$BOILER" bash examples/07_toolbelt_and_pack.sh
+          fi

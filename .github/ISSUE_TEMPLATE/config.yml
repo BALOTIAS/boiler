@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Documentation & Examples
+    url: https://github.com/BALOTIAS/boiler/blob/main/README.md
+    about: Read the Quick Start, CLI reference, and examples before opening an issue.
+  - name: Security Vulnerability (Private)
+    url: https://github.com/BALOTIAS/boiler/security/advisories/new
+    about: Please report security issues privately rather than in public issues.

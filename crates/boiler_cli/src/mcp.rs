@@ -1,0 +1,1740 @@
+use crate::packs::{
+    add_pack, build_pack, list_packs, parse_crates_map_json, remove_pack, show_pack, CrateDepSpec,
+    PackScope,
+};
+use crate::runner::{
+    collect_info_json, run_python_snippet, run_snippet, run_snippet_warm, state_delete, state_get,
+    state_list, state_set, Backend, RunOptions, DEFAULT_TIMEOUT_SECS,
+};
+use crate::tools::{
+    dynamic_mcp_tools, list_tools_detailed, mcp_dynamic_tool_name, parse_tags_csv, promote_tool,
+    remove_tool_scoped, resolve_dynamic_mcp_tool, run_tool_with_env, save_tool, search_tools,
+    show_tool, ToolMeta, ToolScope,
+};
+use crate::upstreams::{
+    has_configured_upstreams, BridgeServer, RunBridgeGuard, UpstreamManager,
+    DEFAULT_MAX_CALLS_PER_RUN,
+};
+use crate::worker::WarmWorker;
+use anyhow::Result;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::io::{self, BufRead, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+struct SessionBridge {
+    manager: Arc<Mutex<UpstreamManager>>,
+    server: Option<BridgeServer>,
+}
+
+struct SessionContext {
+    bridge: SessionBridge,
+    worker: WarmWorker,
+    runs: std::collections::HashMap<String, String>,
+    next_run_id: u64,
+}
+
+impl SessionContext {
+    fn new() -> Self {
+        Self {
+            bridge: SessionBridge::new(),
+            worker: WarmWorker::new(),
+            runs: std::collections::HashMap::new(),
+            next_run_id: 0,
+        }
+    }
+}
+
+impl SessionBridge {
+    fn new() -> Self {
+        Self {
+            manager: Arc::new(Mutex::new(UpstreamManager::from_env())),
+            server: None,
+        }
+    }
+
+    fn mint_run_guard(&mut self) -> Option<RunBridgeGuard> {
+        if !has_configured_upstreams() {
+            return None;
+        }
+        if self.server.is_none() {
+            self.server = BridgeServer::start(Arc::clone(&self.manager)).ok();
+        }
+        self.server
+            .as_ref()
+            .map(|s| s.mint_run_env(DEFAULT_MAX_CALLS_PER_RUN))
+    }
+}
+
+const DEFAULT_MCP_MAX_OUTPUT: usize = 65_536;
+
+fn tools_schema_with_dynamic(dynamic: &[ToolMeta]) -> Value {
+    let mut tools = vec![
+        json!({
+            "name": "boiler_run",
+            "_meta": { "anthropic/alwaysLoad": true },
+            "description": "Run a Rust script instead of python3/node/bash: boiler_prelude in scope, no fn main, paths relative to the session dir. Fallible helpers return Result: `read(p)?`, `glob_files(pat)?`.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "code": { "type": "string", "description": "Snippet or fn main(). Required unless run_id." },
+                    "run_id": { "type": "string", "description": "Prior run ID (run_id=rN ending each result, errors too) to rerun/patch." },
+                    "patch": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "old": { "type": "string" },
+                                "new": { "type": "string" }
+                            },
+                            "required": ["old", "new"]
+                        },
+                        "description": "Edits applied to run_id."
+                    },
+                    "release": { "type": "boolean", "description": "-O3 for >50MB (default: false)." },
+                    "save_as": { "type": "string" },
+                    "save_scope": { "type": "string", "enum": ["local", "project", "global"] },
+                    "save_description": { "type": "string" },
+                    "save_tags": { "type": "array", "items": { "type": "string" } },
+                    "save_usage": { "type": "string" },
+                    "timeout_secs": { "type": "integer" },
+                    "max_output": { "type": "integer" },
+                    "compact": { "type": "boolean", "description": "Compact noisy output (default: true)." },
+                    "stdin": { "type": "string" },
+                    "args": { "type": "array", "items": { "type": "string" } },
+                    "packs": { "type": "array", "items": { "type": "string" } },
+                    "lang": { "type": "string", "enum": ["rust", "python"], "description": "python only for PyPI/ML." },
+                    "py_packages": { "type": "array", "items": { "type": "string" } },
+                    "read_only": { "type": "boolean" },
+                    "no_net": { "type": "boolean" },
+                    "dry_run": { "type": "boolean" }
+                }
+            }
+        }),
+        json!({
+            "name": "boiler_plate",
+            "description": "Run or manage saved plates (.boiler/plates, global, local; alias: boiler_tool).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["run", "list", "search", "show", "save", "promote", "rm"]
+                    },
+                    "name": { "type": "string" },
+                    "scope": {
+                        "type": "string",
+                        "enum": ["all", "local", "project", "global"]
+                    },
+                    "to": {
+                        "type": "string",
+                        "enum": ["project", "global"]
+                    },
+                    "query": { "type": "string" },
+                    "tag": { "type": "string" },
+                    "code": { "type": "string" },
+                    "description": { "type": "string" },
+                    "tags": { "type": "array", "items": { "type": "string" } },
+                    "usage": { "type": "string" },
+                    "release": { "type": "boolean" },
+                    "args": { "type": "array", "items": { "type": "string" } },
+                    "stdin": { "type": "string" },
+                    "timeout_secs": { "type": "integer" },
+                    "max_output": { "type": "integer" },
+                    "compact": { "type": "boolean", "description": "Compact noisy output (default: true)." }
+                }
+            }
+        }),
+        json!({
+            "name": "boiler_pack",
+            "description": "Manage helper/crate packs (pure helpers/path crates allowed; crates.io needs BOILER_ALLOW_MCP_PACK_ADD=1).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["list", "show", "build", "add", "rm"]
+                    },
+                    "name": { "type": "string" },
+                    "scope": {
+                        "type": "string",
+                        "enum": ["all", "project", "global"]
+                    },
+                    "description": { "type": "string" },
+                    "tags": { "type": "array", "items": { "type": "string" } },
+                    "crates": { "type": "object" },
+                    "helpers_code": { "type": "string" },
+                    "offline": { "type": "boolean" }
+                },
+                "required": ["action"]
+            }
+        }),
+        json!({
+            "name": "boiler_upstream",
+            "description": "List/search/inspect configured upstream MCP tools for mcp_call() inside boiler_run.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["list", "search", "inspect"]
+                    },
+                    "server": { "type": "string" },
+                    "query": { "type": "string" },
+                    "tool": { "type": "string" }
+                },
+                "required": ["action"]
+            }
+        }),
+        json!({
+            "name": "boiler_state",
+            "description": "Persistent JSON KV in .boiler_cache/state (shared with store()/load()).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["list", "get", "set", "delete"]
+                    },
+                    "key": { "type": "string" },
+                    "value": {}
+                },
+                "required": ["action"]
+            }
+        }),
+        json!({
+            "name": "boiler_mem",
+            "_meta": { "anthropic/alwaysLoad": true },
+            "description": "Zero-compile SQLite & inspector over jsonl/csv/tsv/xlsx(@*)/json/fs:/text:/pdf:/docx:/env:. Built-in percentile, median, stddev, REGEXP, sha256, html_select/attr/count, multi-query JSON & .svg out.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["sql", "load", "tables", "inspect", "list", "get", "set", "rm", "clear"] },
+                    "key": { "type": "string" },
+                    "value": {},
+                    "sql": { "type": "string" },
+                    "queries": { "type": "object", "additionalProperties": { "type": "string" }, "description": "{k: SELECT...} -> one JSON out." },
+                    "flatten": { "type": "boolean", "description": "Flatten 1-col queries (default: true)." },
+                    "path": { "type": "string", "description": "File/dir/glob or fs:|text:|pdf:|docx:|env: (xlsx@*=all sheets)." },
+                    "table": { "type": "string" },
+                    "sheet": { "type": "string" },
+                    "filter_regex": { "type": "string", "description": "Parallel regex pre-filter." },
+                    "index": { "type": "array", "items": { "type": "string" } },
+                    "load": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "path": { "type": "string" },
+                                "table": { "type": "string" },
+                                "sheet": { "type": "string" },
+                                "filter_regex": { "type": "string" },
+                                "index": { "type": "array", "items": { "type": "string" } }
+                            },
+                            "required": ["path"]
+                        }
+                    },
+                    "out": { "type": "string", "description": "Write .json/.jsonl/.csv or 2-col .svg chart." },
+                    "title": { "type": "string" },
+                    "max_rows": { "type": "integer", "description": "Row cap (default: 200; 0=all)." }
+                },
+                "required": ["action"]
+            }
+        }),
+        json!({
+            "name": "boiler_info",
+            "description": "With query: one-line signatures. Without: toolchain, stack, saved tools, cache stats (JSON).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Search signatures: helpers, SQL functions, loaders, crates." }
+                }
+            }
+        }),
+    ];
+
+    for t in dynamic {
+        let mut desc = if t.description.is_empty() {
+            format!("Saved {} tool `{}`.", t.scope.as_str(), t.name)
+        } else {
+            format!("[{}] {}", t.scope.as_str(), t.description)
+        };
+        if !t.usage.is_empty() {
+            desc.push_str(&format!(" Usage: {}", t.usage));
+        }
+        tools.push(json!({
+            "name": mcp_dynamic_tool_name(&t.name),
+            "description": desc,
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "args": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "CLI arguments forwarded to this tool."
+                    },
+                    "stdin": {
+                        "type": "string",
+                        "description": "Optional UTF-8 stdin passed to this tool."
+                    },
+                    "timeout_secs": {
+                        "type": "integer",
+                        "description": "Timeout in seconds (default: 30)."
+                    },
+                    "max_output": {
+                        "type": "integer",
+                        "description": "Max output bytes per stream (default: 65536)."
+                    }
+                }
+            }
+        }));
+    }
+
+    Value::Array(tools)
+}
+
+fn tools_schema() -> Value {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let dyn_tools = dynamic_mcp_tools(&cwd);
+    tools_schema_with_dynamic(&dyn_tools)
+}
+
+fn tool_text_result(text: String, is_error: bool) -> Value {
+    json!({
+        "content": [{ "type": "text", "text": text }],
+        "isError": is_error
+    })
+}
+
+fn extract_str_array(val: Option<&Value>) -> Vec<String> {
+    match val {
+        Some(Value::Array(arr)) => arr
+            .iter()
+            .filter_map(|v| v.as_str().map(str::trim))
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect(),
+        Some(Value::String(s)) => parse_tags_csv(s),
+        _ => Vec::new(),
+    }
+}
+
+fn format_tool_exec_result(
+    name: &str,
+    code: i32,
+    out: String,
+    err: String,
+    compact: bool,
+    max_output: usize,
+) -> Value {
+    let label = format!("boiler_plate:{name}");
+    let (out, err) = if compact {
+        let co = crate::compact::compact_generic_output(
+            &out,
+            max_output,
+            Some(Path::new(".boiler_cache")),
+            &label,
+        );
+        let ce = crate::compact::compact_generic_output(
+            &err,
+            max_output,
+            Some(Path::new(".boiler_cache")),
+            &label,
+        );
+        (co.text, ce.text)
+    } else {
+        (out, err)
+    };
+    let mut text = out;
+    if !err.is_empty() {
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str("[stderr]\n");
+        text.push_str(&err);
+    }
+    if text.is_empty() {
+        text = format!("[boiler tool `{name}` exited {code}]");
+    }
+    tool_text_result(text, code != 0)
+}
+
+fn apply_run_patches(mut src: String, patches: &[Value]) -> Result<String, String> {
+    for p in patches {
+        let old = p
+            .get("old")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "each patch entry requires non-empty `old` string".to_string())?;
+        let new = p
+            .get("new")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| "each patch entry requires `new` string".to_string())?;
+        if !src.contains(old) {
+            return Err(format!(
+                "patch `old` text not found in saved run: {:?}",
+                old
+            ));
+        }
+        src = src.replacen(old, new, 1);
+    }
+    Ok(src)
+}
+
+fn handle_boiler_run(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Value, bool) {
+    let explicit_code = args.get("code").and_then(|v| v.as_str());
+    let req_run_id = args
+        .get("run_id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let patches = args.get("patch").and_then(|v| v.as_array());
+
+    let (code, active_run_id) = match (req_run_id, explicit_code) {
+        (Some(rid), code_opt) => {
+            let base = if let Some(c) = code_opt {
+                c.to_string()
+            } else if let Some(saved) = ctx.as_ref().and_then(|c| c.runs.get(rid)) {
+                saved.clone()
+            } else {
+                let mut ids: Vec<&String> = ctx
+                    .as_ref()
+                    .map(|c| c.runs.keys().collect())
+                    .unwrap_or_default();
+                ids.sort_by_key(|id| (id.len(), id.as_str()));
+                let valid = if ids.is_empty() {
+                    "none yet".to_string()
+                } else {
+                    ids.iter()
+                        .map(|s| s.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                return (
+                    tool_text_result(
+                        format!("unknown `run_id` `{rid}` in current MCP session; valid run ids: {valid}"),
+                        true,
+                    ),
+                    false,
+                );
+            };
+            let patched = if let Some(p_arr) = patches {
+                match apply_run_patches(base, p_arr) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        return (
+                            tool_text_result(format!("{e}\n[boiler run_id={rid}]"), true),
+                            false,
+                        )
+                    }
+                }
+            } else {
+                base
+            };
+            if let Some(c) = ctx.as_deref_mut() {
+                c.runs.insert(rid.to_string(), patched.clone());
+            }
+            (patched, Some(rid.to_string()))
+        }
+        (None, Some(c_str)) => {
+            let mut src = c_str.to_string();
+            if let Some(p_arr) = patches {
+                match apply_run_patches(src, p_arr) {
+                    Ok(s) => src = s,
+                    Err(e) => return (tool_text_result(e, true), false),
+                }
+            }
+            let rid = if let Some(c) = ctx.as_deref_mut() {
+                c.next_run_id += 1;
+                let id = format!("r{}", c.next_run_id);
+                c.runs.insert(id.clone(), src.clone());
+                Some(id)
+            } else {
+                None
+            };
+            (src, rid)
+        }
+        (None, None) => {
+            return (
+                tool_text_result(
+                    "missing required argument `code` (or existing `run_id`)".to_string(),
+                    true,
+                ),
+                false,
+            );
+        }
+    };
+    let rid_tag = active_run_id
+        .as_deref()
+        .map(|id| format!(" run_id={id}"))
+        .unwrap_or_default();
+    // Every patchable failure ends with its id so the agent can `run_id`+`patch` instead of resending.
+    let err_result = |e: String| {
+        let text = if rid_tag.is_empty() {
+            e
+        } else {
+            format!("{e}\n[boiler{rid_tag}]")
+        };
+        (tool_text_result(text, true), false)
+    };
+    let release = args
+        .get("release")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let save_as = args
+        .get("save_as")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let save_scope = match args.get("save_scope").and_then(|v| v.as_str()) {
+        Some(s) => match ToolScope::from_str(s) {
+            Ok(sc) => Some(sc),
+            Err(e) => return (tool_text_result(format!("{e}"), true), false),
+        },
+        None => None,
+    };
+    let save_desc = args
+        .get("save_description")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let save_tags = extract_str_array(args.get("save_tags"));
+    let save_usage = args
+        .get("save_usage")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+
+    let timeout_secs = args
+        .get("timeout_secs")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(DEFAULT_TIMEOUT_SECS);
+    let max_output = args
+        .get("max_output")
+        .and_then(|v| v.as_u64())
+        .map(|v| v as usize)
+        .unwrap_or(DEFAULT_MCP_MAX_OUTPUT);
+    let compact = args
+        .get("compact")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let capture_limit = if compact {
+        max_output.max(4 * 1024 * 1024)
+    } else {
+        max_output
+    };
+    let stdin_data = args
+        .get("stdin")
+        .and_then(|v| v.as_str())
+        .map(|s| s.as_bytes().to_vec());
+    let pass_args = extract_str_array(args.get("args"));
+    let packs = extract_str_array(args.get("packs"));
+    let lang = args
+        .get("lang")
+        .and_then(|v| v.as_str())
+        .unwrap_or("rust")
+        .trim()
+        .to_ascii_lowercase();
+    let py_packages = extract_str_array(args.get("py_packages"));
+
+    if lang == "python" || lang == "py" {
+        match run_python_snippet(
+            &code,
+            true,
+            &py_packages,
+            &pass_args,
+            timeout_secs,
+            capture_limit,
+            stdin_data,
+            true,
+        ) {
+            Ok(res) => {
+                let (stdout, stderr) = if compact {
+                    (
+                        crate::compact::compact_generic_output(
+                            &res.stdout,
+                            max_output,
+                            Some(Path::new(".boiler_cache")),
+                            "boiler_run:python",
+                        )
+                        .text,
+                        crate::compact::compact_generic_output(
+                            &res.stderr,
+                            max_output,
+                            Some(Path::new(".boiler_cache")),
+                            "boiler_run:python",
+                        )
+                        .text,
+                    )
+                } else {
+                    (res.stdout, res.stderr)
+                };
+                let mut text = stdout;
+                if !stderr.is_empty() {
+                    if !text.is_empty() && !text.ends_with('\n') {
+                        text.push('\n');
+                    }
+                    text.push_str("[stderr]\n");
+                    text.push_str(&stderr);
+                }
+                if !text.is_empty() && !text.ends_with('\n') {
+                    text.push('\n');
+                }
+                text.push_str(&format!(
+                    "[boiler lang=python exit={} exec_ms={:.1} total_ms={:.1}{rid_tag}]",
+                    res.exit_code, res.exec_ms, res.total_ms
+                ));
+                return (tool_text_result(text, res.exit_code != 0), false);
+            }
+            Err(e) => return err_result(format!("{e}")),
+        }
+    } else if lang != "rust" {
+        return (
+            tool_text_result(
+                format!("unknown lang `{lang}`; expected `rust` or `python`"),
+                true,
+            ),
+            false,
+        );
+    }
+
+    let read_only = args
+        .get("read_only")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let no_net = args
+        .get("no_net")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let dry_run = args
+        .get("dry_run")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let (bridge_opt, worker_opt) = match ctx {
+        Some(c) => (Some(&mut c.bridge), Some(&mut c.worker)),
+        None => (None, None),
+    };
+    let _guard = bridge_opt.and_then(SessionBridge::mint_run_guard);
+    let extra_env = _guard.as_ref().map(|g| g.env_vars()).unwrap_or_default();
+
+    let saved_name = save_as.clone();
+    let opts = RunOptions {
+        code: code.to_string(),
+        display_name: "<mcp>".to_string(),
+        release,
+        no_cache: false,
+        auto_heal: true,
+        timeout_secs,
+        max_output: capture_limit,
+        save_as,
+        save_scope,
+        save_desc,
+        save_tags,
+        save_usage,
+        stdin_data,
+        capture_output: true,
+        args: pass_args,
+        packs,
+        extra_env,
+        backend: Backend::from_env_or_str(None).unwrap_or(Backend::Auto),
+        read_only,
+        no_net,
+        dry_run,
+    };
+
+    let res = match worker_opt {
+        Some(worker) => run_snippet_warm(opts, worker),
+        None => run_snippet(opts),
+    };
+    match res {
+        Ok(res) => {
+            let (stdout, stderr) = if compact {
+                (
+                    crate::compact::compact_generic_output(
+                        &res.stdout,
+                        max_output,
+                        Some(Path::new(".boiler_cache")),
+                        "boiler_run",
+                    )
+                    .text,
+                    crate::compact::compact_generic_output(
+                        &res.stderr,
+                        max_output,
+                        Some(Path::new(".boiler_cache")),
+                        "boiler_run",
+                    )
+                    .text,
+                )
+            } else {
+                (res.stdout, res.stderr)
+            };
+            let mut text = String::new();
+            if !stdout.is_empty() {
+                text.push_str(&stdout);
+            }
+            if !stderr.is_empty() {
+                if !text.is_empty() && !text.ends_with('\n') {
+                    text.push('\n');
+                }
+                text.push_str("[stderr]\n");
+                text.push_str(&stderr);
+            }
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str(&format!(
+                "[boiler exit={} cache_hit={} healed={} compile_ms={:.1} heal_ms={:.1} exec_ms={:.1} total_ms={:.1}{rid_tag}]",
+                res.exit_code,
+                res.cache_hit,
+                res.healed,
+                res.compile_ms,
+                res.heal_ms,
+                res.exec_ms,
+                res.total_ms,
+            ));
+            if let Some(name) = &saved_name {
+                text.push_str(&format!("\n{}", crate::tools::rerun_hint(name)));
+            }
+            (
+                tool_text_result(text, res.exit_code != 0),
+                saved_name.is_some(),
+            )
+        }
+        Err(e) => err_result(format!("{e}")),
+    }
+}
+
+fn parse_optional_scope(val: Option<&Value>) -> Result<Option<ToolScope>> {
+    match val.and_then(|v| v.as_str()) {
+        None | Some("all") | Some("") => Ok(None),
+        Some(s) => Ok(Some(ToolScope::from_str(s)?)),
+    }
+}
+
+fn handle_boiler_plate(args: &Value, bridge: Option<&mut SessionBridge>) -> (Value, bool) {
+    let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("run");
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+
+    match action {
+        "list" => {
+            let scope = match parse_optional_scope(args.get("scope")) {
+                Ok(s) => s,
+                Err(e) => return (tool_text_result(format!("{e}"), true), false),
+            };
+            match list_tools_detailed(scope, &cwd) {
+                Ok(items) if items.is_empty() => (
+                    tool_text_result("(no saved tools)".to_string(), false),
+                    false,
+                ),
+                Ok(items) => {
+                    let vals: Vec<Value> = items.iter().map(ToolMeta::to_json_value).collect();
+                    (
+                        tool_text_result(serde_json::to_string_pretty(&vals).unwrap(), false),
+                        false,
+                    )
+                }
+                Err(e) => (tool_text_result(format!("{e}"), true), false),
+            }
+        }
+        "search" => {
+            let query = args.get("query").and_then(|v| v.as_str());
+            let tag = args.get("tag").and_then(|v| v.as_str());
+            match search_tools(query, tag, &cwd) {
+                Ok(items) => {
+                    let vals: Vec<Value> = items.iter().map(ToolMeta::to_json_value).collect();
+                    (
+                        tool_text_result(serde_json::to_string_pretty(&vals).unwrap(), false),
+                        false,
+                    )
+                }
+                Err(e) => (tool_text_result(format!("{e}"), true), false),
+            }
+        }
+        "show" => {
+            let Some(name) = args.get("name").and_then(|v| v.as_str()) else {
+                return (
+                    tool_text_result("missing `name` for show".to_string(), true),
+                    false,
+                );
+            };
+            let scope = match parse_optional_scope(args.get("scope")) {
+                Ok(s) => s,
+                Err(e) => return (tool_text_result(format!("{e}"), true), false),
+            };
+            match show_tool(name, scope) {
+                Ok((meta, src)) => {
+                    let mut out = meta.to_json_value();
+                    out["source"] = Value::String(src.unwrap_or_default());
+                    (
+                        tool_text_result(serde_json::to_string_pretty(&out).unwrap(), false),
+                        false,
+                    )
+                }
+                Err(e) => (tool_text_result(format!("{e}"), true), false),
+            }
+        }
+        "save" => {
+            let Some(name) = args.get("name").and_then(|v| v.as_str()) else {
+                return (
+                    tool_text_result("missing `name` for save".to_string(), true),
+                    false,
+                );
+            };
+            let Some(code) = args.get("code").and_then(|v| v.as_str()) else {
+                return (
+                    tool_text_result("missing `code` for save".to_string(), true),
+                    false,
+                );
+            };
+            let scope = match parse_optional_scope(args.get("scope")) {
+                Ok(Some(s)) => s,
+                Ok(None) => ToolScope::Project,
+                Err(e) => return (tool_text_result(format!("{e}"), true), false),
+            };
+            let desc = args.get("description").and_then(|v| v.as_str());
+            let tags = extract_str_array(args.get("tags"));
+            let usage = args.get("usage").and_then(|v| v.as_str());
+            let release = args
+                .get("release")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            match save_tool(name, scope, Some(code), desc, &tags, usage, release, None) {
+                Ok(meta) => (
+                    tool_text_result(
+                        format!(
+                            "{}\n{}",
+                            serde_json::to_string_pretty(&meta.to_json_value()).unwrap(),
+                            crate::tools::rerun_hint(&meta.name)
+                        ),
+                        false,
+                    ),
+                    true,
+                ),
+                Err(e) => (tool_text_result(format!("{e}"), true), false),
+            }
+        }
+        "promote" => {
+            let Some(name) = args.get("name").and_then(|v| v.as_str()) else {
+                return (
+                    tool_text_result("missing `name` for promote".to_string(), true),
+                    false,
+                );
+            };
+            let to = match args.get("to").and_then(|v| v.as_str()) {
+                Some(s) => match ToolScope::from_str(s) {
+                    Ok(sc) => sc,
+                    Err(e) => return (tool_text_result(format!("{e}"), true), false),
+                },
+                None => ToolScope::Global,
+            };
+            let desc = args.get("description").and_then(|v| v.as_str());
+            let tags = extract_str_array(args.get("tags"));
+            let usage = args.get("usage").and_then(|v| v.as_str());
+            match promote_tool(name, to, desc, &tags, usage) {
+                Ok(meta) => (
+                    tool_text_result(
+                        serde_json::to_string_pretty(&meta.to_json_value()).unwrap(),
+                        false,
+                    ),
+                    true,
+                ),
+                Err(e) => (tool_text_result(format!("{e}"), true), false),
+            }
+        }
+        "rm" => {
+            let Some(name) = args.get("name").and_then(|v| v.as_str()) else {
+                return (
+                    tool_text_result("missing `name` for rm".to_string(), true),
+                    false,
+                );
+            };
+            let scope = match parse_optional_scope(args.get("scope")) {
+                Ok(s) => s,
+                Err(e) => return (tool_text_result(format!("{e}"), true), false),
+            };
+            match remove_tool_scoped(name, scope) {
+                Ok(removed_from) => (
+                    tool_text_result(
+                        format!("removed {name} from {} scope", removed_from.as_str()),
+                        false,
+                    ),
+                    true,
+                ),
+                Err(e) => (tool_text_result(format!("{e}"), true), false),
+            }
+        }
+        "run" => {
+            let Some(name) = args.get("name").and_then(|v| v.as_str()) else {
+                return (
+                    tool_text_result("missing `name` for run".to_string(), true),
+                    false,
+                );
+            };
+            let scope = match parse_optional_scope(args.get("scope")) {
+                Ok(s) => s,
+                Err(e) => return (tool_text_result(format!("{e}"), true), false),
+            };
+            let pass_args = extract_str_array(args.get("args"));
+            let timeout_secs = args
+                .get("timeout_secs")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(DEFAULT_TIMEOUT_SECS);
+            let max_output = args
+                .get("max_output")
+                .and_then(|v| v.as_u64())
+                .map(|v| v as usize)
+                .unwrap_or(DEFAULT_MCP_MAX_OUTPUT);
+            let compact = args
+                .get("compact")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            let capture_limit = if compact {
+                max_output.max(4 * 1024 * 1024)
+            } else {
+                max_output
+            };
+            let stdin_data = args
+                .get("stdin")
+                .and_then(|v| v.as_str())
+                .map(|s| s.as_bytes().to_vec());
+
+            let _guard = bridge.and_then(SessionBridge::mint_run_guard);
+            let extra_env = _guard.as_ref().map(|g| g.env_vars()).unwrap_or_default();
+
+            match run_tool_with_env(
+                name,
+                scope,
+                &pass_args,
+                timeout_secs,
+                capture_limit,
+                stdin_data,
+                true,
+                &extra_env,
+            ) {
+                Ok((code, _timed_out, out, err)) => (
+                    format_tool_exec_result(name, code, out, err, compact, max_output),
+                    false,
+                ),
+                Err(e) => (tool_text_result(format!("{e}"), true), false),
+            }
+        }
+        other => (
+            tool_text_result(format!("unknown boiler_plate action `{other}`"), true),
+            false,
+        ),
+    }
+}
+
+fn parse_optional_pack_scope(val: Option<&Value>) -> Result<Option<PackScope>> {
+    match val.and_then(|v| v.as_str()) {
+        None | Some("all") | Some("") => Ok(None),
+        Some(s) => Ok(Some(PackScope::from_str(s)?)),
+    }
+}
+
+fn handle_boiler_pack(args: &Value) -> Value {
+    let action = args
+        .get("action")
+        .and_then(|v| v.as_str())
+        .unwrap_or("list");
+    let offline = args
+        .get("offline")
+        .and_then(|v| v.as_bool())
+        .unwrap_or_else(|| std::env::var("BOILER_OFFLINE").ok().as_deref() == Some("1"));
+
+    match action {
+        "list" => {
+            let scope = match parse_optional_pack_scope(args.get("scope")) {
+                Ok(s) => s,
+                Err(e) => return tool_text_result(format!("{e}"), true),
+            };
+            match list_packs(scope) {
+                Ok(items) => {
+                    let vals: Vec<Value> = items
+                        .iter()
+                        .map(|(m, built)| m.to_json_value(*built))
+                        .collect();
+                    tool_text_result(serde_json::to_string_pretty(&vals).unwrap(), false)
+                }
+                Err(e) => tool_text_result(format!("{e}"), true),
+            }
+        }
+        "show" => {
+            let Some(name) = args.get("name").and_then(|v| v.as_str()) else {
+                return tool_text_result("missing `name` for boiler_pack show".to_string(), true);
+            };
+            let scope = match parse_optional_pack_scope(args.get("scope")) {
+                Ok(s) => s,
+                Err(e) => return tool_text_result(format!("{e}"), true),
+            };
+            match show_pack(name, scope) {
+                Ok((meta, built, helpers)) => {
+                    let mut out = meta.to_json_value(built);
+                    out["helpers_source"] = Value::String(helpers.unwrap_or_default());
+                    tool_text_result(serde_json::to_string_pretty(&out).unwrap(), false)
+                }
+                Err(e) => tool_text_result(format!("{e}"), true),
+            }
+        }
+        "build" => {
+            let Some(name) = args.get("name").and_then(|v| v.as_str()) else {
+                return tool_text_result("missing `name` for boiler_pack build".to_string(), true);
+            };
+            let scope = match parse_optional_pack_scope(args.get("scope")) {
+                Ok(s) => s,
+                Err(e) => return tool_text_result(format!("{e}"), true),
+            };
+            match build_pack(name, scope, offline) {
+                Ok(rp) => tool_text_result(
+                    serde_json::to_string_pretty(&json!({
+                        "name": rp.name,
+                        "crate_ident": rp.crate_ident,
+                        "dylib_path": rp.dylib_path,
+                        "fingerprint": rp.fingerprint,
+                    }))
+                    .unwrap(),
+                    false,
+                ),
+                Err(e) => tool_text_result(format!("{e}"), true),
+            }
+        }
+        "add" => {
+            let Some(name) = args.get("name").and_then(|v| v.as_str()) else {
+                return tool_text_result("missing `name` for boiler_pack add".to_string(), true);
+            };
+            let scope = match parse_optional_pack_scope(args.get("scope")) {
+                Ok(Some(s)) => s,
+                Ok(None) => PackScope::Project,
+                Err(e) => return tool_text_result(format!("{e}"), true),
+            };
+            let desc = args
+                .get("description")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let tags = extract_str_array(args.get("tags"));
+            let crates = match args.get("crates") {
+                Some(v) => match parse_crates_map_json(v) {
+                    Ok(m) => m,
+                    Err(e) => return tool_text_result(format!("{e}"), true),
+                },
+                None => BTreeMap::new(),
+            };
+            let helpers_code = args.get("helpers_code").and_then(|v| v.as_str());
+
+            let has_external = crates.values().any(CrateDepSpec::is_external);
+            let allow_ext = std::env::var("BOILER_ALLOW_MCP_PACK_ADD").ok().as_deref() == Some("1");
+            if has_external && !allow_ext {
+                let specs: Vec<String> = crates
+                    .iter()
+                    .map(|(k, v)| match v {
+                        CrateDepSpec::Registry {
+                            version, features, ..
+                        } => {
+                            if features.is_empty() {
+                                format!("{k}={version}")
+                            } else {
+                                format!("{k}={version}[{}]", features.join(","))
+                            }
+                        }
+                        CrateDepSpec::Path { path, .. } => format!("{k}=path:{path}"),
+                    })
+                    .collect();
+                return tool_text_result(
+                    format!(
+                        "Adding external crates.io dependencies via MCP is gated for safety. Ask the user to approve and run:\n  boiler pack add {name} --scope {} --crates \"{}\"\n(Or set BOILER_ALLOW_MCP_PACK_ADD=1 if pre-approved; pure helper packs without external registry crates are allowed directly.)",
+                        scope.as_str(),
+                        specs.join(",")
+                    ),
+                    true,
+                );
+            }
+
+            match add_pack(name, scope, desc, tags, crates, helpers_code, true, offline) {
+                Ok((meta, rp)) => {
+                    let mut out = meta.to_json_value(rp.is_some());
+                    if let Some(built) = rp {
+                        out["dylib_path"] = Value::String(built.dylib_path.display().to_string());
+                    }
+                    tool_text_result(serde_json::to_string_pretty(&out).unwrap(), false)
+                }
+                Err(e) => tool_text_result(format!("{e}"), true),
+            }
+        }
+        "rm" => {
+            let Some(name) = args.get("name").and_then(|v| v.as_str()) else {
+                return tool_text_result("missing `name` for boiler_pack rm".to_string(), true);
+            };
+            let scope = match parse_optional_pack_scope(args.get("scope")) {
+                Ok(s) => s,
+                Err(e) => return tool_text_result(format!("{e}"), true),
+            };
+            match remove_pack(name, scope) {
+                Ok(removed_from) => tool_text_result(
+                    format!("removed pack `{name}` from {} scope", removed_from.as_str()),
+                    false,
+                ),
+                Err(e) => tool_text_result(format!("{e}"), true),
+            }
+        }
+        other => tool_text_result(format!("unknown boiler_pack action `{other}`"), true),
+    }
+}
+
+fn handle_boiler_upstream(args: &Value, bridge: Option<&mut SessionBridge>) -> Value {
+    let action = args
+        .get("action")
+        .and_then(|v| v.as_str())
+        .unwrap_or("list");
+    let local_mgr;
+    let mgr_arc = match bridge {
+        Some(b) => Arc::clone(&b.manager),
+        None => {
+            local_mgr = Arc::new(Mutex::new(UpstreamManager::from_env()));
+            local_mgr
+        }
+    };
+    let mut mgr = mgr_arc.lock().unwrap();
+    mgr.reload_configs();
+
+    match action {
+        "list" => {
+            let items: Vec<Value> = mgr
+                .configs()
+                .values()
+                .map(|c| c.to_summary_json())
+                .collect();
+            tool_text_result(serde_json::to_string_pretty(&items).unwrap(), false)
+        }
+        "search" => {
+            let server = args.get("server").and_then(|v| v.as_str());
+            let query = args.get("query").and_then(|v| v.as_str());
+            match mgr.search_tools(server, query) {
+                Ok(items) => tool_text_result(serde_json::to_string_pretty(&items).unwrap(), false),
+                Err(e) => tool_text_result(format!("{e}"), true),
+            }
+        }
+        "inspect" => {
+            let Some(server) = args.get("server").and_then(|v| v.as_str()) else {
+                return tool_text_result(
+                    "missing `server` for boiler_upstream inspect".to_string(),
+                    true,
+                );
+            };
+            let Some(tool) = args.get("tool").and_then(|v| v.as_str()) else {
+                return tool_text_result(
+                    "missing `tool` for boiler_upstream inspect".to_string(),
+                    true,
+                );
+            };
+            match mgr.inspect_tool(server, tool) {
+                Ok(v) => tool_text_result(serde_json::to_string_pretty(&v).unwrap(), false),
+                Err(e) => tool_text_result(format!("{e}"), true),
+            }
+        }
+        other => tool_text_result(format!("unknown boiler_upstream action `{other}`"), true),
+    }
+}
+
+fn handle_boiler_state(args: &Value) -> Value {
+    let Some(action) = args.get("action").and_then(|v| v.as_str()) else {
+        return tool_text_result("missing `action`".to_string(), true);
+    };
+    match action {
+        "list" => match state_list() {
+            Ok(keys) if keys.is_empty() => tool_text_result("(empty)".to_string(), false),
+            Ok(keys) => tool_text_result(keys.join("\n"), false),
+            Err(e) => tool_text_result(format!("{e}"), true),
+        },
+        "get" => {
+            let Some(key) = args.get("key").and_then(|v| v.as_str()) else {
+                return tool_text_result("missing `key`".to_string(), true);
+            };
+            match state_get(key) {
+                Ok(txt) => tool_text_result(txt, false),
+                Err(e) => tool_text_result(format!("{e}"), true),
+            }
+        }
+        "set" => {
+            let Some(key) = args.get("key").and_then(|v| v.as_str()) else {
+                return tool_text_result("missing `key`".to_string(), true);
+            };
+            let Some(val) = args.get("value") else {
+                return tool_text_result("missing `value`".to_string(), true);
+            };
+            match state_set(key, val) {
+                Ok(k) => tool_text_result(format!("stored `{k}`"), false),
+                Err(e) => tool_text_result(format!("{e}"), true),
+            }
+        }
+        "delete" => {
+            let Some(key) = args.get("key").and_then(|v| v.as_str()) else {
+                return tool_text_result("missing `key`".to_string(), true);
+            };
+            match state_delete(key) {
+                Ok(k) => tool_text_result(format!("deleted `{k}`"), false),
+                Err(e) => tool_text_result(format!("{e}"), true),
+            }
+        }
+        other => tool_text_result(format!("unknown boiler_state action `{other}`"), true),
+    }
+}
+
+fn collect_mem_load_specs(args: &Value) -> Vec<Value> {
+    let mut specs = Vec::new();
+    match args.get("load") {
+        Some(Value::Array(arr)) => {
+            for item in arr {
+                match item {
+                    Value::Object(_) => specs.push(item.clone()),
+                    Value::String(s) if !s.trim().is_empty() => {
+                        specs.push(json!({ "path": s }));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Some(Value::Object(_)) => {
+            specs.push(args["load"].clone());
+        }
+        Some(Value::String(s)) if !s.trim().is_empty() => {
+            specs.push(json!({ "path": s }));
+        }
+        _ => {}
+    }
+    if let Some(path) = args
+        .get("path")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let mut obj = serde_json::Map::new();
+        obj.insert("path".to_string(), json!(path));
+        if let Some(table) = args
+            .get("table")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            obj.insert("table".to_string(), json!(table));
+        }
+        if let Some(sheet) = args
+            .get("sheet")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            obj.insert("sheet".to_string(), json!(sheet));
+        }
+        if let Some(fr) = args
+            .get("filter_regex")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            obj.insert("filter_regex".to_string(), json!(fr));
+        }
+        if let Some(idx) = args.get("index").filter(|v| !v.is_null()) {
+            obj.insert("index".to_string(), idx.clone());
+        }
+        specs.push(Value::Object(obj));
+    }
+    specs
+}
+
+fn handle_boiler_mem(args: &Value, ctx: Option<&mut SessionContext>) -> Value {
+    let Some(action) = args.get("action").and_then(|v| v.as_str()) else {
+        return tool_text_result("missing `action` for boiler_mem".to_string(), true);
+    };
+    let key = args.get("key").and_then(|v| v.as_str());
+    let value = args.get("value");
+    let sql = args.get("sql").and_then(|v| v.as_str());
+    let load_specs = if action == "inspect" {
+        Vec::new()
+    } else {
+        collect_mem_load_specs(args)
+    };
+    let out = args.get("out").and_then(|v| v.as_str());
+    let mut extra = serde_json::Map::new();
+    if action == "inspect" {
+        let inspect_path = args
+            .get("path")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(".");
+        extra.insert("path".to_string(), json!(inspect_path));
+    }
+    if let Some(queries) = args.get("queries").filter(|v| v.is_object()) {
+        extra.insert("queries".to_string(), queries.clone());
+    }
+    if let Some(flatten) = args.get("flatten").and_then(|v| v.as_bool()) {
+        extra.insert("flatten".to_string(), json!(flatten));
+    }
+    if let Some(title) = args
+        .get("title")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        extra.insert("title".to_string(), json!(title));
+    }
+    if let Some(max_rows) = args.get("max_rows").and_then(|v| v.as_u64()) {
+        extra.insert("max_rows".to_string(), json!(max_rows));
+    }
+
+    if let Some(c) = ctx {
+        if c.worker.is_available() {
+            return match c.worker.call_mem_req_ext(
+                action,
+                key,
+                value,
+                sql,
+                Some(&load_specs),
+                out,
+                (!extra.is_empty()).then_some(&extra),
+            ) {
+                Ok(v) => {
+                    let raw = serde_json::to_string(&v).unwrap();
+                    if raw.len() > DEFAULT_MCP_MAX_OUTPUT {
+                        let trunc = crate::runner::truncate_head_tail(
+                            raw.as_bytes(),
+                            DEFAULT_MCP_MAX_OUTPUT,
+                        );
+                        let mut text = String::from_utf8_lossy(&trunc).into_owned();
+                        text.push_str(
+                            "\n[truncated; use LIMIT or pass out=\"file.jsonl\" to export all rows]",
+                        );
+                        tool_text_result(text, false)
+                    } else {
+                        tool_text_result(raw, false)
+                    }
+                }
+                Err(e) => tool_text_result(format!("{e:#}"), true),
+            };
+        }
+    }
+
+    // Fallback when running without an active boiler_worker binary (e.g. unit dispatch tests)
+    let kv_dir = std::env::var("BOILER_SESSION_DIR")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(".boiler_cache/session"))
+        .join("kv");
+    let valid_key = |k: &str| -> Result<String> {
+        if k.is_empty()
+            || k.contains("..")
+            || !k
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+        {
+            anyhow::bail!("invalid session key `{k}`");
+        }
+        Ok(k.to_string())
+    };
+    match action {
+        "list" => {
+            let mut keys = Vec::new();
+            if let Ok(rd) = std::fs::read_dir(&kv_dir) {
+                for e in rd.flatten() {
+                    let p = e.path();
+                    if p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("bin") {
+                        if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                            keys.push(stem.to_string());
+                        }
+                    }
+                }
+            }
+            keys.sort();
+            tool_text_result(serde_json::to_string_pretty(&keys).unwrap(), false)
+        }
+        "get" => match key.ok_or_else(|| anyhow::anyhow!("missing `key`")).and_then(valid_key) {
+            Ok(k) => match std::fs::read_to_string(kv_dir.join(format!("{k}.bin"))) {
+                Ok(txt) => tool_text_result(txt, false),
+                Err(e) => tool_text_result(format!("failed to read `{k}`: {e}"), true),
+            },
+            Err(e) => tool_text_result(format!("{e}"), true),
+        },
+        "set" => match key.ok_or_else(|| anyhow::anyhow!("missing `key`")).and_then(valid_key) {
+            Ok(k) => {
+                let val = value.cloned().unwrap_or(Value::Null);
+                if let Err(e) = std::fs::create_dir_all(&kv_dir) {
+                    return tool_text_result(format!("{e}"), true);
+                }
+                match std::fs::write(kv_dir.join(format!("{k}.bin")), serde_json::to_vec(&val).unwrap()) {
+                    Ok(()) => tool_text_result("null".to_string(), false),
+                    Err(e) => tool_text_result(format!("{e}"), true),
+                }
+            }
+            Err(e) => tool_text_result(format!("{e}"), true),
+        },
+        "rm" => match key.ok_or_else(|| anyhow::anyhow!("missing `key`")).and_then(valid_key) {
+            Ok(k) => {
+                let p = kv_dir.join(format!("{k}.bin"));
+                let existed = if p.exists() {
+                    let _ = std::fs::remove_file(p);
+                    true
+                } else {
+                    false
+                };
+                tool_text_result(existed.to_string(), false)
+            }
+            Err(e) => tool_text_result(format!("{e}"), true),
+        },
+        "clear" => {
+            if kv_dir.exists() {
+                let _ = std::fs::remove_dir_all(&kv_dir);
+            }
+            tool_text_result("null".to_string(), false)
+        }
+        "sql" | "load" | "tables" | "inspect" => tool_text_result(
+            "boiler_mem SQL/load/tables/inspect actions require the warm `boiler_worker` binary (run scripts/build.sh)"
+                .to_string(),
+            true,
+        ),
+        other => tool_text_result(format!("unknown boiler_mem action `{other}`"), true),
+    }
+}
+
+fn handle_boiler_info(args: &Value) -> Value {
+    if let Some(q) = args
+        .get("query")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return tool_text_result(crate::docs::format_docs_brief(q), false);
+    }
+    match collect_info_json(&PathBuf::from(".boiler_cache")) {
+        Ok(info) => tool_text_result(serde_json::to_string(&info).unwrap(), false),
+        Err(e) => tool_text_result(format!("{e}"), true),
+    }
+}
+
+fn handle_dynamic_tool(
+    mcp_name: &str,
+    args: &Value,
+    bridge: Option<&mut SessionBridge>,
+) -> Option<Value> {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let meta = resolve_dynamic_mcp_tool(mcp_name, &cwd)?;
+    let pass_args = extract_str_array(args.get("args"));
+    let timeout_secs = args
+        .get("timeout_secs")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(DEFAULT_TIMEOUT_SECS);
+    let max_output = args
+        .get("max_output")
+        .and_then(|v| v.as_u64())
+        .map(|v| v as usize)
+        .unwrap_or(DEFAULT_MCP_MAX_OUTPUT);
+    let compact = args
+        .get("compact")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let capture_limit = if compact {
+        max_output.max(4 * 1024 * 1024)
+    } else {
+        max_output
+    };
+    let stdin_data = args
+        .get("stdin")
+        .and_then(|v| v.as_str())
+        .map(|s| s.as_bytes().to_vec());
+
+    let _guard = bridge.and_then(SessionBridge::mint_run_guard);
+    let extra_env = _guard.as_ref().map(|g| g.env_vars()).unwrap_or_default();
+
+    match run_tool_with_env(
+        &meta.name,
+        Some(meta.scope),
+        &pass_args,
+        timeout_secs,
+        capture_limit,
+        stdin_data,
+        true,
+        &extra_env,
+    ) {
+        Ok((code, _timed_out, out, err)) => Some(format_tool_exec_result(
+            &meta.name, code, out, err, compact, max_output,
+        )),
+        Err(e) => Some(tool_text_result(format!("{e}"), true)),
+    }
+}
+
+/// Injected into the client's system prompt via the `initialize` result.
+const MCP_INSTRUCTIONS: &str = "Use boiler instead of python3/node/bash scripts for file processing, repo audits, codemods, configs, JSON/CSV/YAML/TOML/HTML/XLSX/PDF, logs, stats, reports. Python (`lang=\"python\"`) only for PyPI/ML.\n\
+Stay cheap: survey once, then ONE `boiler_run` or ONE `boiler_mem` call. boiler output is authoritative. Relative paths resolve from the session working dir (workspace root).\n\
+`boiler_run`: Rust statements, no `fn main`, `?` works. In scope: json!, Value, Regex, Result, anyhow!, bail!, BTreeMap, HashMap, HashSet, Decimal, Serialize/Deserialize, Itertools, rayon `.par_iter()`, all bundled crates by path. Fallible helpers need `?` (&str or PathBuf): read(p)?->String, read_lines(p)?, write(p, s)?, write_json(p, &v)?, glob_files(\"src/**/*.rs\")?->Vec<PathBuf>, walk_repo(dir, &[\".rs\"]), json_file(p)?, jsonl_file(p)?->Vec<Value>, json5_file(p)?, yaml_to_json(&s)?, toml_file(p)?, toml_set(&mut doc, \"a.b\", val, None)? (keeps comments), v.str_at(\"k\")/i64_at/f64_at/arr_at, regex_cached(pat)?, counter(iter), top_n(map, n), mean_std(&xs, ddof), percentile(&xs, 99.0), html_select(&html, css)?, html_select_attr(..)?, csv_records(&s), xlsx_rows(p, sheet)?, pdf_text(p)?, gzip_compress(b)?, sha256_hex(b), sh(cmd)?. Fix errors via `run_id`+`patch`. More: `boiler_info(query=...)` or `boiler` skill.\n\
+`boiler_mem(action=\"sql\")`: `path` loads jsonl/csv/tsv/json/xlsx(@Sheet, @* all), fs:<dir>, text:<glob>, pdf:, docx:, env: as table named after file stem (`table` overrides; multi: `load=[{path, table}]`). SQL adds percentile(x, p), median, stddev, REGEXP, sha256, html_select/html_attr_all/html_count. `queries={k: \"SELECT ...\"}` + `out=\"report.json\"` writes a multi-query report (1-col->array; 1x1 JSON->parsed). `action=\"inspect\"` surveys a dir.";
+
+fn dispatch_with_context(
+    req: &Value,
+    mut ctx: Option<&mut SessionContext>,
+) -> (Option<Value>, bool) {
+    let id = req.get("id").cloned();
+    let method = req.get("method").and_then(|m| m.as_str()).unwrap_or("");
+
+    // Notifications have no id; never send a response for them.
+    if id.is_none() || method == "notifications/initialized" {
+        return (None, false);
+    }
+    let id = id.unwrap();
+
+    let mut tools_changed = false;
+    let resp = match method {
+        "initialize" => {
+            if let Some(c) = ctx {
+                c.worker.prewarm();
+            }
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": { "tools": { "listChanged": true } },
+                    "serverInfo": { "name": "boiler", "version": crate::docs::VERSION },
+                    "instructions": MCP_INSTRUCTIONS
+                }
+            })
+        }
+        "ping" => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+        "tools/list" => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": { "tools": tools_schema() }
+        }),
+        "tools/call" => {
+            let params = req.get("params").cloned().unwrap_or(json!({}));
+            let tool_name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let args = params.get("arguments").cloned().unwrap_or(json!({}));
+            let result = match tool_name {
+                "boiler_run" => {
+                    let (r, changed) = handle_boiler_run(&args, ctx.as_deref_mut());
+                    tools_changed = changed;
+                    r
+                }
+                "boiler_plate" | "boiler_tool" => {
+                    let (r, changed) =
+                        handle_boiler_plate(&args, ctx.as_deref_mut().map(|c| &mut c.bridge));
+                    tools_changed = changed;
+                    r
+                }
+                "boiler_pack" => handle_boiler_pack(&args),
+                "boiler_upstream" => {
+                    handle_boiler_upstream(&args, ctx.as_deref_mut().map(|c| &mut c.bridge))
+                }
+                "boiler_state" => handle_boiler_state(&args),
+                "boiler_mem" => handle_boiler_mem(&args, ctx.as_deref_mut()),
+                "boiler_info" => handle_boiler_info(&args),
+                other => handle_dynamic_tool(other, &args, ctx.map(|c| &mut c.bridge))
+                    .unwrap_or_else(|| tool_text_result(format!("unknown tool `{other}`"), true)),
+            };
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": result
+            })
+        }
+        other => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": { "code": -32601, "message": format!("Method not found: {other}") }
+        }),
+    };
+    (Some(resp), tools_changed)
+}
+
+pub fn dispatch_with_notify(req: &Value) -> (Option<Value>, bool) {
+    dispatch_with_context(req, None)
+}
+
+#[allow(dead_code)]
+pub fn dispatch_message(req: &Value) -> Option<Value> {
+    dispatch_with_notify(req).0
+}
+
+pub fn run_stdio_loop<R: BufRead, W: Write>(reader: R, mut writer: W) -> Result<()> {
+    let mut ctx = SessionContext::new();
+    for line in reader.lines() {
+        let line = line?;
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let (resp, tools_changed) = match serde_json::from_str::<Value>(trimmed) {
+            Ok(req) => dispatch_with_context(&req, Some(&mut ctx)),
+            Err(e) => (
+                Some(json!({
+                    "jsonrpc": "2.0",
+                    "id": Value::Null,
+                    "error": { "code": -32700, "message": format!("Parse error: {e}") }
+                })),
+                false,
+            ),
+        };
+        if let Some(val) = resp {
+            serde_json::to_writer(&mut writer, &val)?;
+            writer.write_all(b"\n")?;
+            if tools_changed {
+                let note = json!({
+                    "jsonrpc": "2.0",
+                    "method": "notifications/tools/list_changed"
+                });
+                serde_json::to_writer(&mut writer, &note)?;
+                writer.write_all(b"\n")?;
+            }
+            writer.flush()?;
+        }
+    }
+    Ok(())
+}
+
+pub fn cmd_mcp() -> Result<()> {
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    run_stdio_loop(stdin.lock(), stdout.lock())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn test_mcp_initialize_and_tools_list() {
+        let input = "\
+{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n\
+{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n\
+{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}\n";
+        let mut out = Vec::new();
+        run_stdio_loop(Cursor::new(input), &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let lines: Vec<Value> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["id"], 1);
+        assert_eq!(lines[0]["result"]["protocolVersion"], "2024-11-05");
+        assert!(!lines[0]["result"]["instructions"]
+            .as_str()
+            .unwrap()
+            .trim()
+            .is_empty());
+        assert_eq!(lines[1]["id"], 3);
+
+        let schema = tools_schema_with_dynamic(&[]);
+        assert_eq!(schema.as_array().unwrap().len(), 7);
+        // Only the two core tools skip Claude Code's deferred ToolSearch round trip.
+        let eager: Vec<&str> = schema
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| t["_meta"]["anthropic/alwaysLoad"] == true)
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert_eq!(eager, ["boiler_run", "boiler_mem"]);
+        assert!(
+            lines[0]["result"]["instructions"]
+                .as_str()
+                .unwrap()
+                .chars()
+                .count()
+                <= 2000
+        );
+        // Agents copy helper calls literally: fallible ones must carry their `?`.
+        assert!(
+            MCP_INSTRUCTIONS.contains("read(p)?")
+                && MCP_INSTRUCTIONS.contains("glob_files(\"src/**/*.rs\")?")
+        );
+
+        let with_dyn = tools_schema_with_dynamic(&[ToolMeta {
+            name: "check-routes".into(),
+            scope: ToolScope::Project,
+            description: "Check routes".into(),
+            tags: vec!["laravel".into()],
+            usage: "boiler tool check-routes".into(),
+            release: true,
+            run_count: 1,
+            created_at_unix: 0,
+            last_used_unix: 0,
+            source_path: None,
+            bin_path: None,
+        }]);
+        let arr = with_dyn.as_array().unwrap();
+        assert_eq!(arr.len(), 8);
+        assert_eq!(arr[7]["name"], "boiler_user_check_routes");
+    }
+
+    #[test]
+    fn test_mcp_state_roundtrip() {
+        let key = "mcp_unit_test_key";
+        let set_req = json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/call",
+            "params": {
+                "name": "boiler_state",
+                "arguments": { "action": "set", "key": key, "value": { "ok": 123 } }
+            }
+        });
+        let r1 = dispatch_message(&set_req).unwrap();
+        assert_eq!(r1["result"]["isError"], false);
+
+        let get_req = json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": {
+                "name": "boiler_state",
+                "arguments": { "action": "get", "key": key }
+            }
+        });
+        let r2 = dispatch_message(&get_req).unwrap();
+        assert!(r2["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("123"));
+
+        let del_req = json!({
+            "jsonrpc": "2.0",
+            "id": 12,
+            "method": "tools/call",
+            "params": {
+                "name": "boiler_state",
+                "arguments": { "action": "delete", "key": key }
+            }
+        });
+        let r3 = dispatch_message(&del_req).unwrap();
+        assert_eq!(r3["result"]["isError"], false);
+    }
+
+    #[test]
+    fn test_mcp_error_handling() {
+        let unknown_method = json!({ "jsonrpc": "2.0", "id": 99, "method": "nope/method" });
+        let r_method = dispatch_message(&unknown_method).unwrap();
+        assert_eq!(r_method["error"]["code"], -32601);
+
+        let unknown_tool = json!({
+            "jsonrpc": "2.0",
+            "id": 100,
+            "method": "tools/call",
+            "params": { "name": "nonexistent_tool", "arguments": {} }
+        });
+        let r_tool = dispatch_message(&unknown_tool).unwrap();
+        assert_eq!(r_tool["result"]["isError"], true);
+
+        let missing_code = json!({
+            "jsonrpc": "2.0",
+            "id": 101,
+            "method": "tools/call",
+            "params": { "name": "boiler_run", "arguments": {} }
+        });
+        let r_arg = dispatch_message(&missing_code).unwrap();
+        assert_eq!(r_arg["result"]["isError"], true);
+
+        let mut out = Vec::new();
+        run_stdio_loop(Cursor::new("{not json\n"), &mut out).unwrap();
+        let err_line: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(err_line["error"]["code"], -32700);
+    }
+}

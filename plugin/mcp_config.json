@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "boiler_mcp": {
+      "command": "boiler",
+      "args": ["mcp"]
+    }
+  }
+}

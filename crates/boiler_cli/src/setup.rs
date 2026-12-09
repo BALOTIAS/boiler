@@ -1,0 +1,827 @@
+use anyhow::{anyhow, bail, Context, Result};
+use serde_json::Value;
+use std::env;
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn create_dir_symlink(src: &Path, dst: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(src, dst)
+    }
+    #[cfg(windows)]
+    {
+        std::os::windows::fs::symlink_dir(src, dst)
+    }
+}
+
+pub const PRELUDE_LIB_NAME: &str = if cfg!(target_os = "macos") {
+    "libboiler_prelude.dylib"
+} else if cfg!(target_os = "windows") {
+    "boiler_prelude.dll"
+} else {
+    "libboiler_prelude.so"
+};
+
+#[derive(Clone, Debug)]
+pub struct ToolchainInfo {
+    pub source: String,
+    pub root_dir: Option<PathBuf>,
+    pub rustc_bin: PathBuf,
+    pub prelude_dir: PathBuf,
+    pub sysroot_lib_dir: PathBuf,
+    pub linker_bin: Option<PathBuf>,
+    pub manifest_version: Option<String>,
+    pub manifest_linker: Option<String>,
+}
+
+pub fn default_setup_dest() -> Result<PathBuf> {
+    if let Ok(p) = env::var("BOILER_HOME") {
+        if !p.trim().is_empty() {
+            return Ok(PathBuf::from(p));
+        }
+    }
+    let home = env::var("HOME")
+        .or_else(|_| env::var("USERPROFILE"))
+        .context("HOME/USERPROFILE environment variable not set")?;
+    Ok(PathBuf::from(home).join(".cache/boiler"))
+}
+
+#[cfg(any(windows, test))]
+fn strip_windows_verbatim_str(s: &str) -> String {
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        s.to_string()
+    }
+}
+
+/// Strip Windows `\\?\` verbatim UNC prefixes that break `PATH` DLL loading and tooling.
+pub fn strip_windows_verbatim(p: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        PathBuf::from(strip_windows_verbatim_str(&p.to_string_lossy()))
+    }
+    #[cfg(not(windows))]
+    {
+        p
+    }
+}
+
+fn find_libstd_dir(rustlib_dir: &Path) -> Option<PathBuf> {
+    let entries = fs::read_dir(rustlib_dir).ok()?;
+    let mut candidates: Vec<(String, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let lib_dir = entry.path().join("lib");
+        if let Ok(libs) = fs::read_dir(&lib_dir) {
+            if libs.flatten().any(|f| {
+                let n = f.file_name();
+                let s = n.to_string_lossy();
+                (s.starts_with("libstd-") || (cfg!(windows) && s.starts_with("std-")))
+                    && (s.ends_with(".dylib") || s.ends_with(".so") || s.ends_with(".dll"))
+            }) {
+                let triple = entry.file_name().to_string_lossy().into_owned();
+                candidates.push((triple, strip_windows_verbatim(lib_dir)));
+            }
+        }
+    }
+    if let Some((_, matched)) = candidates
+        .iter()
+        .find(|(triple, _)| triple.starts_with(env::consts::ARCH))
+    {
+        return Some(matched.clone());
+    }
+    candidates.into_iter().next().map(|(_, dir)| dir)
+}
+
+fn system_cc_exists() -> bool {
+    Command::new("sh")
+        .arg("-c")
+        .arg("command -v cc >/dev/null 2>&1 || command -v clang >/dev/null 2>&1")
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+fn load_toolchain_from_root(root: &Path, source: &str) -> Result<ToolchainInfo> {
+    let rustc_bin = root.join(if cfg!(windows) {
+        "bin/rustc.exe"
+    } else {
+        "bin/rustc"
+    });
+    let prelude_dir = strip_windows_verbatim(root.join("prelude"));
+    let rustlib_dir = root.join("lib/rustlib");
+
+    if !rustc_bin.is_file() {
+        bail!("missing rustc binary at {}", rustc_bin.display());
+    }
+    if !prelude_dir.join(PRELUDE_LIB_NAME).is_file() {
+        bail!("missing {} at {}", PRELUDE_LIB_NAME, prelude_dir.display());
+    }
+    let sysroot_lib_dir = find_libstd_dir(&rustlib_dir).ok_or_else(|| {
+        anyhow!(
+            "missing libstd shared library under {}",
+            rustlib_dir.display()
+        )
+    })?;
+
+    let mut manifest_version = None;
+    let mut manifest_linker = None;
+    let manifest_path = root.join("manifest.json");
+    if let Ok(txt) = fs::read_to_string(&manifest_path) {
+        if let Ok(val) = serde_json::from_str::<Value>(&txt) {
+            manifest_version = val
+                .get("version")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            manifest_linker = val
+                .get("linker")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+        }
+    }
+
+    let force_bundled = env::var("BOILER_USE_BUNDLED_LINKER")
+        .map(|v| v == "1" || v == "true")
+        .unwrap_or(false);
+
+    let mut linker_bin = None;
+    if let Some(ref l) = manifest_linker {
+        let candidate = root.join("bin").join(l);
+        if candidate.is_file() && (force_bundled || l == "rust-lld" || !system_cc_exists()) {
+            linker_bin = Some(candidate);
+        }
+    }
+    if linker_bin.is_none() && (force_bundled || !system_cc_exists()) {
+        for cand in ["zig-cc", "rust-lld"] {
+            let p = root.join("bin").join(cand);
+            if p.is_file() {
+                linker_bin = Some(p);
+                break;
+            }
+        }
+    }
+
+    Ok(ToolchainInfo {
+        source: source.to_string(),
+        root_dir: Some(root.to_path_buf()),
+        rustc_bin,
+        prelude_dir,
+        sysroot_lib_dir,
+        linker_bin,
+        manifest_version,
+        manifest_linker,
+    })
+}
+
+fn resolve_repo_prelude_dir() -> Result<PathBuf> {
+    if let Ok(p) = env::var("BOILER_PRELUDE_DIR") {
+        let pb = strip_windows_verbatim(PathBuf::from(p));
+        if pb.join(PRELUDE_LIB_NAME).exists() {
+            return Ok(pb);
+        }
+    }
+    if let Ok(exe) = env::current_exe() {
+        let exe = strip_windows_verbatim(fs::canonicalize(&exe).unwrap_or(exe));
+        if let Some(exe_dir) = exe.parent() {
+            if let Some(target_dir) = exe_dir.parent() {
+                let candidate = strip_windows_verbatim(target_dir.join("prelude/release"));
+                if candidate.join(PRELUDE_LIB_NAME).exists() {
+                    return Ok(candidate);
+                }
+            }
+            let same_dir = strip_windows_verbatim(exe_dir.to_path_buf());
+            if same_dir.join(PRELUDE_LIB_NAME).exists() {
+                return Ok(same_dir);
+            }
+        }
+    }
+    let cwd_candidate = strip_windows_verbatim(env::current_dir()?.join("target/prelude/release"));
+    if cwd_candidate.join(PRELUDE_LIB_NAME).exists() {
+        return Ok(cwd_candidate);
+    }
+    bail!(
+        "Could not locate {PRELUDE_LIB_NAME}; run `scripts/build.sh`, `boiler setup`, or set BOILER_PRELUDE_DIR"
+    );
+}
+
+fn is_arch_compatible_sysroot_libdir(dir: &Path) -> bool {
+    if !cfg!(windows) {
+        return true;
+    }
+    dir.parent()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        .map(|triple| triple.starts_with(env::consts::ARCH))
+        .unwrap_or(true)
+}
+
+fn resolve_system_sysroot_lib_dir(cache_root: &Path) -> Result<PathBuf> {
+    if let Ok(p) = env::var("BOILER_SYSROOT_LIB_DIR") {
+        let pb = strip_windows_verbatim(PathBuf::from(p));
+        if pb.is_dir() {
+            return Ok(pb);
+        }
+    }
+    let cache_file = cache_root.join("sysroot_lib_dir");
+    if let Ok(cached) = fs::read_to_string(&cache_file) {
+        let pb = strip_windows_verbatim(PathBuf::from(cached.trim()));
+        if pb.is_dir() && is_arch_compatible_sysroot_libdir(&pb) {
+            return Ok(pb);
+        }
+    }
+
+    let resolved = if let Ok(out) = Command::new("rustc")
+        .arg("--print")
+        .arg("target-libdir")
+        .output()
+    {
+        if out.status.success() {
+            let pb =
+                strip_windows_verbatim(PathBuf::from(String::from_utf8_lossy(&out.stdout).trim()));
+            if pb.is_dir() {
+                Some(pb)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let dir = match resolved {
+        Some(pb) => pb,
+        None => {
+            let out = Command::new("rustc")
+                .arg("--print")
+                .arg("sysroot")
+                .output()
+                .context("failed to run `rustc --print sysroot`")?;
+            if !out.status.success() {
+                bail!("rustc --print sysroot failed");
+            }
+            let sysroot = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+            let rustlib = sysroot.join("lib/rustlib");
+            find_libstd_dir(&rustlib).ok_or_else(|| {
+                anyhow!(
+                    "could not find libstd shared library in {}",
+                    rustlib.display()
+                )
+            })?
+        }
+    };
+
+    fs::create_dir_all(cache_root)?;
+    let _ = fs::write(&cache_file, dir.to_string_lossy().as_bytes());
+    Ok(dir)
+}
+
+pub fn resolve_toolchain(cache_root: &Path) -> Result<ToolchainInfo> {
+    if let Ok(dir) = env::var("BOILER_TOOLCHAIN_DIR") {
+        if !dir.trim().is_empty() {
+            return load_toolchain_from_root(Path::new(&dir), "BOILER_TOOLCHAIN_DIR");
+        }
+    }
+
+    if let Ok(dest) = default_setup_dest() {
+        let current = dest.join("current");
+        if current.exists() {
+            if let Ok(tc) = load_toolchain_from_root(&current, "private_cache") {
+                return Ok(tc);
+            }
+        }
+    }
+
+    let prelude_dir = resolve_repo_prelude_dir()?;
+    let sysroot_lib_dir = resolve_system_sysroot_lib_dir(cache_root)?;
+    Ok(ToolchainInfo {
+        source: "system_rustc".to_string(),
+        root_dir: None,
+        rustc_bin: PathBuf::from("rustc"),
+        prelude_dir,
+        sysroot_lib_dir,
+        linker_bin: None,
+        manifest_version: None,
+        manifest_linker: None,
+    })
+}
+
+/// Pure-Rust SHA-256 implementation so `boiler setup` verifies tarballs with zero external tools.
+pub fn sha256_bytes(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+
+    let bit_len = (data.len() as u64) * 8;
+    let mut msg = data.to_vec();
+    msg.push(0x80);
+    while (msg.len() % 64) != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+
+    for chunk in msg.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                chunk[i * 4],
+                chunk[i * 4 + 1],
+                chunk[i * 4 + 2],
+                chunk[i * 4 + 3],
+            ]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+        let vals = [a, b, c, d, e, f, g, hh];
+        for (idx, v) in vals.into_iter().enumerate() {
+            h[idx] = h[idx].wrapping_add(v);
+        }
+    }
+
+    let mut out = String::with_capacity(64);
+    for word in h {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{word:08x}");
+    }
+    out
+}
+
+pub fn sha256_file(path: &Path) -> Result<String> {
+    let mut f =
+        fs::File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
+    let mut buf = Vec::new();
+    f.read_to_end(&mut buf)?;
+    Ok(sha256_bytes(&buf))
+}
+
+fn install_bundle_from_tarball(
+    tarball: &Path,
+    expected_sha256: Option<&str>,
+    dest: &Path,
+) -> Result<ToolchainInfo> {
+    if !tarball.is_file() {
+        bail!("bundle file not found: {}", tarball.display());
+    }
+    if let Some(expected) = expected_sha256 {
+        let actual = sha256_file(tarball)?;
+        if !actual.eq_ignore_ascii_case(expected.trim()) {
+            bail!(
+                "SHA-256 mismatch for {}: expected {expected}, got {actual}",
+                tarball.display()
+            );
+        }
+    }
+
+    let versions_dir = dest.join("versions");
+    fs::create_dir_all(&versions_dir)?;
+    let staging = versions_dir.join(format!(".tmp_{}", std::process::id()));
+    if staging.exists() {
+        fs::remove_dir_all(&staging)?;
+    }
+    fs::create_dir_all(&staging)?;
+
+    let status = Command::new("tar")
+        .arg("-xzf")
+        .arg(tarball)
+        .arg("-C")
+        .arg(&staging)
+        .status()
+        .context("failed to run tar -xzf")?;
+    if !status.success() {
+        let _ = fs::remove_dir_all(&staging);
+        bail!("tar extraction failed for {}", tarball.display());
+    }
+
+    // Handle tarballs that either unpack directly or wrap in a single top-level directory.
+    let unpacked_root =
+        if staging.join("manifest.json").is_file() || staging.join("bin/rustc").is_file() {
+            staging.clone()
+        } else {
+            let mut subdirs = Vec::new();
+            for entry in fs::read_dir(&staging)? {
+                let p = entry?.path();
+                if p.is_dir() {
+                    subdirs.push(p);
+                }
+            }
+            if subdirs.len() == 1 {
+                subdirs.remove(0)
+            } else {
+                let _ = fs::remove_dir_all(&staging);
+                bail!(
+                    "invalid bundle layout in {}: missing manifest.json / bin/rustc",
+                    tarball.display()
+                );
+            }
+        };
+
+    let mut version = "local".to_string();
+    if let Ok(txt) = fs::read_to_string(unpacked_root.join("manifest.json")) {
+        if let Ok(val) = serde_json::from_str::<Value>(&txt) {
+            if let Some(v) = val.get("version").and_then(|v| v.as_str()) {
+                let sanitized: String = v
+                    .chars()
+                    .map(|c| {
+                        if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' {
+                            c
+                        } else {
+                            '_'
+                        }
+                    })
+                    .collect();
+                if !sanitized.is_empty() {
+                    version = sanitized;
+                }
+            }
+        }
+    }
+
+    let final_dir = versions_dir.join(&version);
+    if final_dir.exists() {
+        fs::remove_dir_all(&final_dir)?;
+    }
+    fs::rename(&unpacked_root, &final_dir)?;
+    if staging.exists() && staging != unpacked_root {
+        let _ = fs::remove_dir_all(&staging);
+    }
+
+    let tc = load_toolchain_from_root(&final_dir, "private_cache")?;
+
+    let current_link = dest.join("current");
+    let tmp_link = dest.join(format!(".current_tmp_{}", std::process::id()));
+    if tmp_link.exists() {
+        let _ = fs::remove_file(&tmp_link);
+    }
+    create_dir_symlink(&final_dir, &tmp_link)
+        .context("failed to create toolchain current symlink")?;
+    fs::rename(&tmp_link, &current_link).context("failed to update current symlink")?;
+
+    Ok(tc)
+}
+
+pub fn host_toolchain_triple() -> Result<&'static str> {
+    match (env::consts::OS, env::consts::ARCH) {
+        ("macos", "aarch64") => Ok("aarch64-apple-darwin"),
+        ("macos", "x86_64") => Ok("x86_64-apple-darwin"),
+        ("linux", "x86_64") => Ok("x86_64-unknown-linux-gnu"),
+        ("linux", "aarch64") => Ok("aarch64-unknown-linux-gnu"),
+        ("windows", _) => bail!(
+            "Windows release archives bundle `boiler_prelude.dll` alongside `boiler.exe`; system `rustc` (msvc) is used automatically."
+        ),
+        (os, arch) => bail!("no prebuilt toolchain bundle for {os}/{arch}; install rustc via rustup"),
+    }
+}
+
+pub fn select_toolchain_release_assets(
+    release_json: &Value,
+    triple: &str,
+) -> Result<(String, Option<String>)> {
+    let assets = release_json
+        .get("assets")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| anyhow!("GitHub Release JSON missing `assets` array"))?;
+    let tar_suffix = format!("-{triple}.tar.gz");
+    let sha_suffix = format!("-{triple}.tar.gz.sha256");
+
+    let mut tar_url: Option<String> = None;
+    let mut sha_url: Option<String> = None;
+    for a in assets {
+        let Some(name) = a.get("name").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Some(dl) = a.get("browser_download_url").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if name.starts_with("boiler-toolchain-") && name.ends_with(&tar_suffix) {
+            tar_url = Some(dl.to_string());
+        } else if name.starts_with("boiler-toolchain-") && name.ends_with(&sha_suffix) {
+            sha_url = Some(dl.to_string());
+        }
+    }
+    let tar = tar_url
+        .ok_or_else(|| anyhow!("no `boiler-toolchain-*{tar_suffix}` asset found in release"))?;
+    Ok((tar, sha_url))
+}
+
+fn fetch_curl_text(url: &str, github_headers: bool) -> Result<String> {
+    let mut cmd = Command::new("curl");
+    cmd.args(["-fsSL"]);
+    if github_headers {
+        cmd.args(["-H", "Accept: application/vnd.github+json"]);
+        cmd.args(["-H", "User-Agent: boiler-cli"]);
+        if let Ok(tok) = env::var("GITHUB_TOKEN").or_else(|_| env::var("GH_TOKEN")) {
+            let trimmed = tok.trim();
+            if !trimmed.is_empty() {
+                cmd.args(["-H", &format!("Authorization: Bearer {trimmed}")]);
+            }
+        }
+    }
+    cmd.arg(url);
+    let out = cmd.output().context("failed to run curl")?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        bail!("curl {url} failed: {}", stderr.trim());
+    }
+    String::from_utf8(out.stdout).context("non-UTF8 response from URL")
+}
+
+pub fn cmd_setup(args: &[String], cache_root: &Path) -> Result<()> {
+    let mut status_only = false;
+    let mut auto_fetch = false;
+    let mut repo = env::var("BOILER_REPO")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "BALOTIAS/boiler".to_string());
+    let mut version = "latest".to_string();
+    let mut from_file: Option<PathBuf> = None;
+    let mut url: Option<String> = None;
+    let mut sha256: Option<String> = None;
+    let mut dest: Option<PathBuf> = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        match a.as_str() {
+            "--status" => status_only = true,
+            "--auto" => auto_fetch = true,
+            "--repo" => {
+                i += 1;
+                repo = args
+                    .get(i)
+                    .ok_or_else(|| anyhow!("missing owner/repo after --repo"))?
+                    .clone();
+            }
+            "--version" => {
+                i += 1;
+                version = args
+                    .get(i)
+                    .ok_or_else(|| anyhow!("missing tag or `latest` after --version"))?
+                    .clone();
+            }
+            "--from-file" => {
+                i += 1;
+                from_file = Some(PathBuf::from(
+                    args.get(i)
+                        .ok_or_else(|| anyhow!("missing path after --from-file"))?,
+                ));
+            }
+            "--url" => {
+                i += 1;
+                url = Some(
+                    args.get(i)
+                        .ok_or_else(|| anyhow!("missing URL after --url"))?
+                        .clone(),
+                );
+            }
+            "--sha256" => {
+                i += 1;
+                sha256 = Some(
+                    args.get(i)
+                        .ok_or_else(|| anyhow!("missing hex digest after --sha256"))?
+                        .clone(),
+                );
+            }
+            "--dest" => {
+                i += 1;
+                dest = Some(PathBuf::from(
+                    args.get(i)
+                        .ok_or_else(|| anyhow!("missing path after --dest"))?,
+                ));
+            }
+            other => bail!("Unknown flag for `boiler setup`: {other}"),
+        }
+        i += 1;
+    }
+
+    if !auto_fetch && (status_only || (from_file.is_none() && url.is_none())) {
+        let tc = resolve_toolchain(cache_root)?;
+        println!("source: {}", tc.source);
+        println!(
+            "root_dir: {}",
+            tc.root_dir
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "<system>".to_string())
+        );
+        println!("rustc: {}", tc.rustc_bin.display());
+        println!("prelude_dir: {}", tc.prelude_dir.display());
+        println!("sysroot_lib_dir: {}", tc.sysroot_lib_dir.display());
+        if let Some(v) = &tc.manifest_version {
+            println!("manifest_version: {v}");
+        }
+        if let Some(l) = &tc.linker_bin {
+            println!("linker_bin: {}", l.display());
+        }
+        if let Some(ml) = &tc.manifest_linker {
+            println!("manifest_linker: {ml}");
+        }
+        return Ok(());
+    }
+
+    let target_dest = match dest {
+        Some(d) => d,
+        None => default_setup_dest()?,
+    };
+
+    if let Some(path) = from_file {
+        let tc = install_bundle_from_tarball(&path, sha256.as_deref(), &target_dest)?;
+        println!(
+            "installed private Boiler toolchain to {} (current -> {})",
+            target_dest.display(),
+            tc.root_dir.unwrap_or_default().display()
+        );
+        return Ok(());
+    }
+
+    if auto_fetch && url.is_none() && from_file.is_none() {
+        let triple = host_toolchain_triple()?;
+        let api_url = if version == "latest" {
+            format!("https://api.github.com/repos/{repo}/releases/latest")
+        } else {
+            let tag = if version.starts_with('v') {
+                version.clone()
+            } else {
+                format!("v{version}")
+            };
+            format!("https://api.github.com/repos/{repo}/releases/tags/{tag}")
+        };
+        let body = fetch_curl_text(&api_url, true)?;
+        let rel_json: Value =
+            serde_json::from_str(&body).with_context(|| format!("invalid JSON from {api_url}"))?;
+        let (tar_url, sha_url_opt) = select_toolchain_release_assets(&rel_json, triple)?;
+        if sha256.is_none() {
+            if let Some(sha_url) = sha_url_opt {
+                if let Ok(raw_sha) = fetch_curl_text(&sha_url, false) {
+                    if let Some(first_tok) = raw_sha.split_whitespace().next() {
+                        if first_tok.len() == 64 && first_tok.chars().all(|c| c.is_ascii_hexdigit())
+                        {
+                            sha256 = Some(first_tok.to_ascii_lowercase());
+                        }
+                    }
+                }
+            }
+        }
+        url = Some(tar_url);
+    }
+
+    if let Some(dl_url) = url {
+        fs::create_dir_all(&target_dest)?;
+        let tmp_tar = target_dest.join(format!(".download_{}.tar.gz", std::process::id()));
+        let status = Command::new("curl")
+            .arg("-fsSL")
+            .arg("-o")
+            .arg(&tmp_tar)
+            .arg(&dl_url)
+            .status()
+            .context("failed to run curl")?;
+        if !status.success() {
+            let _ = fs::remove_file(&tmp_tar);
+            bail!("failed to download toolchain bundle from {dl_url}");
+        }
+        let res = install_bundle_from_tarball(&tmp_tar, sha256.as_deref(), &target_dest);
+        let _ = fs::remove_file(&tmp_tar);
+        let tc = res?;
+        println!(
+            "installed private Boiler toolchain to {} (current -> {})",
+            target_dest.display(),
+            tc.root_dir.unwrap_or_default().display()
+        );
+        return Ok(());
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_sha256_bytes() {
+        assert_eq!(
+            sha256_bytes(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            sha256_bytes(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+    }
+
+    #[test]
+    fn test_load_toolchain_rejects_missing_dir() {
+        let missing = Path::new("/tmp/boiler_nonexistent_toolchain_dir_12345");
+        assert!(load_toolchain_from_root(missing, "test").is_err());
+    }
+
+    #[test]
+    fn test_strip_windows_verbatim_str() {
+        assert_eq!(
+            strip_windows_verbatim_str(r"\\?\D:\a\boiler\target"),
+            r"D:\a\boiler\target"
+        );
+        assert_eq!(
+            strip_windows_verbatim_str(r"\\?\UNC\server\share\dir"),
+            r"\\server\share\dir"
+        );
+        assert_eq!(
+            strip_windows_verbatim_str("/usr/local/lib"),
+            "/usr/local/lib"
+        );
+    }
+
+    #[test]
+    fn test_find_libstd_dir_prefers_host_arch() {
+        let uniq = format!(
+            "boiler_find_libstd_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let root = std::env::temp_dir().join(uniq);
+        let wrong_lib = root.join("i686-pc-windows-msvc").join("lib");
+        let host_triple = format!("{}-unknown-test", std::env::consts::ARCH);
+        let host_lib = root.join(&host_triple).join("lib");
+        fs::create_dir_all(&wrong_lib).unwrap();
+        fs::create_dir_all(&host_lib).unwrap();
+        fs::write(wrong_lib.join("libstd-1.so"), b"").unwrap();
+        fs::write(host_lib.join("libstd-2.so"), b"").unwrap();
+
+        let picked = find_libstd_dir(&root).unwrap();
+        assert_eq!(picked, host_lib);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_select_toolchain_release_assets() {
+        let rel = serde_json::json!({
+            "assets": [
+                {
+                    "name": "boiler-aarch64-apple-darwin.tar.gz",
+                    "browser_download_url": "https://example.com/cli.tar.gz"
+                },
+                {
+                    "name": "boiler-toolchain-1.96.0-aarch64-apple-darwin.tar.gz",
+                    "browser_download_url": "https://example.com/tc.tar.gz"
+                },
+                {
+                    "name": "boiler-toolchain-1.96.0-aarch64-apple-darwin.tar.gz.sha256",
+                    "browser_download_url": "https://example.com/tc.tar.gz.sha256"
+                }
+            ]
+        });
+        let (tar, sha) = select_toolchain_release_assets(&rel, "aarch64-apple-darwin").unwrap();
+        assert_eq!(tar, "https://example.com/tc.tar.gz");
+        assert_eq!(sha.as_deref(), Some("https://example.com/tc.tar.gz.sha256"));
+        assert!(select_toolchain_release_assets(&rel, "riscv64-unknown-linux-gnu").is_err());
+    }
+}

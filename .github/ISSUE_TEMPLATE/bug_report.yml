@@ -1,0 +1,47 @@
+name: Bug Report
+description: Report a crash, build issue, or unexpected behavior in Boiler (boiler / boil / bl)
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected to happen.
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Linux (x86_64)
+        - Linux (arm64)
+        - Windows (x86_64)
+    validations:
+      required: true
+  - type: textarea
+    id: env
+    attributes:
+      label: Environment (`boiler --version` & `boiler doctor`)
+      description: Paste output from `boiler --version` and `boiler doctor` (if available).
+      render: text
+    validations:
+      required: false
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      description: Minimal command, snippet, or MCP call that triggers the issue.
+      render: bash
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Error Output
+      render: text
+    validations:
+      required: false

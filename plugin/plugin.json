@@ -1,0 +1,15 @@
+{
+  "name": "boiler",
+  "displayName": "Boiler",
+  "version": "0.1.0",
+  "description": "Preheated single-file multi-core Rust script runner with Mach-O MAP_JIT execution, warm sub-ms cdylib/daemon worker, zero-compile SQLite analytics over JSONL/CSV/Excel, automatic output compaction (RTK-compatible), Local Code Mode MCP bridge, and compounding project plates with 57 precompiled crates and 153 helpers.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Parse this large log file in parallel with Boiler and summarize the top errors",
+    "Read this Excel invoice sheet with boiler_run and verify totals using exact Decimal math",
+    "Audit this repository for unused keys or files and save the check as a project plate",
+    "Generate config files using minijinja templates and update Cargo.toml with toml_edit",
+    "Create a shared project helper pack via boiler_pack and wire a saved plate to use it",
+    "Anonymize PII fields in this JSONL export using Boiler release mode"
+  ]
+}

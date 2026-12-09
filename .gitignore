@@ -1,0 +1,10 @@
+target/
+.boiler_cache/
+.cargo_home/
+bench/fixtures/
+bench/results.json
+bench/phase3_results.json
+dist/
+agent_evals/
+.DS_Store
+tmp/

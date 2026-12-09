@@ -1,0 +1,26 @@
+name: Feature Request
+description: Suggest a helper, plate, CLI improvement, or integration for Boiler
+title: "[Feat]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Use Case
+      description: What workflow is slow, noisy, or missing today?
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed Solution
+      description: How should `boiler`, `boiler_mem`, `boiler plate`, or `boiler_prelude` solve it?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: Workarounds, companion packs, or upstream tools you currently use.
+    validations:
+      required: false

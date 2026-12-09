@@ -1,0 +1,87 @@
+---
+name: boiler
+description: Use `boiler` (`boil` / `bl`) instead of writing python3/node/bash scripts for any scripting task, not just big data: file processing, repo audits, codemods and config migrations, HTML/JSON/CSV/TOML/YAML/XLSX/PDF handling, log analytics, stats and reports. `boiler_run` runs short Rust scripts with batteries-included helpers; `boiler_mem` answers data questions in SQL with no compile. Python (`boiler --py --with`) only for PyPI/ML packages.
+---
+
+# Boiler (`boiler` / `boil` / `bl`)
+
+## Stay cheap
+
+- Survey once (`boiler_mem(action="inspect", path=".")` or one `ls`), then write ONE `boiler_run` script or ONE `boiler_mem` call with `queries` + `out`.
+- Relative paths resolve from the session's working directory (the workspace root): `read("config/app.toml")?`, no absolute paths.
+- Everything on this page is in scope; no `boiler_info` lookup needed. For anything else, `boiler_info(query="xlsx")` returns one-line signatures.
+- `boiler` output is authoritative (gzip sizes, hashes, stats): no cross-checks with python, gzip or jq.
+- Fix a failing script with `boiler_run(run_id="rN", patch=[{old, new}])` instead of resending it; every result, compile errors included, ends with its `run_id=rN`.
+
+## Rust scripts (`boiler_run` / `boiler`)
+
+Statements only: no `fn main`, `?` and `.await` work, `println!` is the output. Helpers shown with `?` return `Result`: keep the `?` (`read(p)?`, not `read(p)`). Paths may be `&str` or `PathBuf` (`read(&p)?` for a `glob_files` entry). Keep `release: false` (default) unless input is over 50 MB.
+
+In scope without paths: `json!`, `Value`, `Regex`, `Result`, `anyhow!`, `bail!`, `ensure!`, `Context`, `Decimal`, `BTreeMap`, `BTreeSet`, `HashMap`, `HashSet`, `VecDeque`, `Path`, `PathBuf`, `fs`, `Serialize`, `Deserialize`, `Utc`, `DateTime`, `Url`, `Itertools`, rayon (`par_iter`, `par_lines`), `AHashMap`. Every bundled crate by path (`toml_edit::`, `csv::`, `chrono::`, `serde_json::`).
+
+```rust
+// files and processes
+read(p)? -> String | read_lines(p)? -> Vec<String> | read_bytes(p)? -> Vec<u8>
+write(p, s)? / write_text(p, s)? | write_lines(p, &lines)? | write_json(p, &v)? (pretty)
+files("src/**/*.ts")? -> Vec<PathBuf> (gitignore-aware) | walk_repo(".", &[".rs"])
+walk_files(dir, &[".log"]) | par_read_files(&paths) -> Vec<(PathBuf, String)>
+sh("...")? -> String | cmd("git", &["log", "-1"])? -> String | cmd_compact(...)? | args()
+// structured data & web
+json_file(p)? / json_str(s)? / summarize_json(&v) -> Value | jsonl_file(p)? -> Vec<Value>
+yaml_to_json(&read(p)?)? -> Value | toml_file(p)? -> toml::Value (as_integer / as_float)
+v.str_at("k") / i64_at / f64_at / bool_at / arr_at   (missing -> "" / 0 / false / [])
+let mut doc: toml_edit::DocumentMut = read(p)?.parse()?;
+toml_set(&mut doc, "server.port", 8081, None)?;   // keeps comments; new key after Some("sibling")
+write(p, doc.to_string())?;
+csv_records(&text) -> Vec<HashMap<String, String>> | csv_rows(&text) -> Vec<Vec<String>>
+#[derive(Deserialize)] struct Row { .. }   csv::Reader::from_path(p)?.deserialize()
+xlsx_rows(p, "")? -> Vec<Vec<String>> | xlsx_write(p, "Sheet", &rows)? | pdf_text(p)? | docx_text(p)? | pptx_text(p)? / pptx_slides(p)?
+fetch_md("https://...")? -> String | html_to_md(&html) -> String | html_tables(&html) -> Vec<Vec<Vec<String>>>
+parse_log_line(&line) -> Value | scan_secrets(p)? | redact_secrets(&s) | redact_pii(&s)
+http_bench(url, reqs, conc)? -> Value | port_open(host, port, ms)? | dns_lookup(host)?
+// code structure & read-only git (comment/string-aware)
+code_symbols(p)? | code_imports(p)? | code_outline(dir, &[])? | code_find_refs(dir, sym, &[])?
+git_status()? | git_diff_files(None)? | git_log(10, None)? | git_blame_lines(p)? | git_hot_files(30, 10)?
+// text, stats, html, hashing
+regex_cached(r"(\w+)=(\d+)")? -> Regex | grep(r"pat", p)? -> Vec<(usize, String)> | diff(a, b)
+counter(iter) -> HashMap<T, usize> | top_n(map, 10) -> Vec<(K, usize)>
+mean_std(&xs, 1) -> (mean, std)   // ddof 1 = pandas, 0 = np.std
+percentile(&xs, 99.0) -> f64      // numpy linear; percentile_nearest for nearest rank
+html_select(&html, "h1")? -> Vec<String> | html_select_attr(&html, "a[href]", "href")?
+gzip_compress(bytes)? -> Vec<u8> | par_gzip_sizes(&paths)? -> Vec<(PathBuf, raw, gz, sha256)>
+sha256_hex(bytes) -> String | dec("19.99")? -> Decimal | table(&["k", "n"], &rows)
+lines.par_iter() | iter.unique() / .sorted() / .join(",") | format_table(&hdrs, &rows) -> String
+```
+
+## SQL with no compile (`boiler_mem` / `boiler mem sql`)
+
+- `boiler_mem(action="sql", path="logs/app.jsonl", sql="SELECT ...")`. A single `path` load names the table after the file stem (`app`); pass `table` to choose. Several files: `load=[{path, table}]`.
+- Loaders: `.jsonl`, `.csv`, `.tsv`, `.json`, `.xlsx@Sheet` or `@*` (all sheets plus `_sheet`), and
+  - `fs:<dir|glob>` -> `(path, name, ext, raw_bytes, gzip_bytes, sha256, img_width, img_height)`
+  - `text:<dir|glob>` -> `(path, name, ext, bytes, lines, content)`
+  - `pdf:<file|glob>` -> `(path, name, pages, bytes, content)` | `docx:` / `pptx:` -> slides/text | `logs:` -> parsed Nginx/JSON/Syslog | `env:` -> `(path, name, key, value)`
+  - `filter_regex` pre-filters lines in parallel; `index=["col"]` adds indexes.
+- Functions: `percentile(x, p)`, `percentile_nearest`, `median`, `stddev`, `stddev_pop`, `x REGEXP 'pat'`, `sha256(x)`, `html_select(html, css)`, `html_select_all`, `html_attr(html, css, attr)`, `html_attr_all` (JSON arrays: iterate with `json_each`), `html_count(html, css)`.
+- Reports: `queries={"by_svc": "SELECT ...", "slow": "SELECT ..."}` + `out="report.json"` writes one JSON object keyed by query; 1-column results become arrays and a 1-row 1-column JSON object/array (e.g. `json_group_object`) is emitted parsed. `out` also takes `.jsonl`, `.csv`, or `.svg` (+ `title`) for a 2-column bar chart.
+- Inline rows cap at 200 (`max_rows=0` = all). Errors carry the SQLite reason plus the loaded tables and columns. Tables persist for the session.
+
+## Shell only (no MCP)
+
+```bash
+boiler run - <<'EOF'
+let evs = jsonl_file("logs/app.jsonl")?;
+println!("{}", evs.len());
+EOF
+boiler run -e 'println!("{}", read_lines("README.md")?.len())'
+boiler mem sql --load logs/app.jsonl --out out.csv "SELECT level, COUNT(*) AS n FROM app GROUP BY level"
+boiler scripts/audit.rs a b   # re-runnable saved script (same snippet rules); args() == ["a", "b"]
+boiler exec -- cargo test      # compact noisy CLI output when rtk is not installed (if rtk is active, run plain shell cmds)
+```
+
+## More
+
+- Safety modes: pass `read_only: true`, `dry_run: true`, or `no_net: true` on `boiler_run` (or `--read-only` / `--dry-run` / `--no-net` on `boiler run`).
+- Saved plates & starter bundles (`plate` primary, `tool` alias): `boiler_plate(action="search", query=...)`; `boiler_run(save_as="name")` saves one; `boiler plate install starter` installs `repo-health`, `log-triage`, `dep-audit`, `json-diff`, and `env-check`.
+- Named memory sessions: `boiler mem --session <name> ...` isolates SQLite/KV state across workflows (`boiler mem sessions` lists them).
+- Python only for PyPI/ML: `boiler_run(lang="python", py_packages=["numpy"])` or `boiler --py --with numpy`.
+- Full list (57 crates, 153 helpers), packs, and `mcp_call`: [references/helpers.md](references/helpers.md).

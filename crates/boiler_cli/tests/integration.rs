@@ -1,0 +1,3569 @@
+use serde_json::Value;
+use std::fs;
+use std::io::Write;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+struct TempDir {
+    dir: PathBuf,
+    sock: PathBuf,
+}
+
+impl TempDir {
+    fn new(prefix: &str) -> Self {
+        let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("boiler_it_{prefix}_{}_{}", std::process::id(), id));
+        let sock = PathBuf::from(format!("/tmp/boiler_it_{}_{}.sock", std::process::id(), id));
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_file(&sock);
+        let _ = fs::remove_file(sock.with_extension("pid"));
+        fs::create_dir_all(&dir).unwrap();
+        Self { dir, sock }
+    }
+
+    fn path(&self) -> &PathBuf {
+        &self.dir
+    }
+
+    fn sock(&self) -> &PathBuf {
+        &self.sock
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = Command::new(boiler_bin())
+            .env("BOILER_PRELUDE_DIR", prelude_dir())
+            .env("BOILER_DAEMON_SOCK", &self.sock)
+            .args(["daemon", "stop"])
+            .output();
+        let _ = fs::remove_file(&self.sock);
+        let _ = fs::remove_file(self.sock.with_extension("pid"));
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn boiler_bin() -> &'static str {
+    env!("CARGO_BIN_EXE_boiler")
+}
+
+fn prelude_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/prelude/release")
+}
+
+fn boiler_cmd(dir: &TempDir) -> Command {
+    let mut cmd = Command::new(boiler_bin());
+    cmd.current_dir(dir.path())
+        .env("BOILER_PRELUDE_DIR", prelude_dir())
+        .env("BOILER_DAEMON_SOCK", dir.sock())
+        .env("BOILER_GLOBAL_PLATES_DIR", dir.path().join(".global_tools"))
+        .env("BOILER_GLOBAL_PACKS_DIR", dir.path().join(".global_packs"))
+        .env(
+            "BOILER_GLOBAL_UPSTREAMS_FILE",
+            dir.path().join(".global_upstreams.json"),
+        )
+        .env("BOILER_OFFLINE", "1");
+    cmd
+}
+
+#[test]
+fn test_cli_eval_and_prelude_helpers() {
+    let dir = TempDir::new("eval");
+    let out = boiler_cmd(&dir)
+        .args([
+            "run",
+            "-e",
+            r#"
+            let recs = csv_records("k,v\nalpha,99\n");
+            let v = json!({"name": "ada"});
+            println!("{} {} {} {}", &sha256_hex("abc")[..8], b64_encode("hi"), recs[0]["v"], v.str_at("name"));
+            "#,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "ba7816bf aGk= 99 ada"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn test_cli_shebang_and_args() {
+    let dir = TempDir::new("shebang");
+    let script = dir.path().join("greet.rs");
+    let body = format!("#!{}\nprintln!(\"args={{:?}}\", args());\n", boiler_bin());
+    fs::write(&script, body).unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let out = Command::new(&script)
+        .args(["one", "two"])
+        .current_dir(dir.path())
+        .env("BOILER_PRELUDE_DIR", prelude_dir())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        r#"args=["one", "two"]"#
+    );
+}
+
+/// `boiler run script.rs a --flag` must behave like `python3 script.py a --flag`.
+#[test]
+fn test_cli_run_passes_unknown_args_to_script() {
+    let dir = TempDir::new("passargs");
+    fs::write(
+        dir.path().join("s.rs"),
+        "println!(\"args={:?}\", args());\n",
+    )
+    .unwrap();
+    let run = |extra: &[&str]| {
+        let out = boiler_cmd(&dir).args(extra).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{extra:?} stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        (
+            String::from_utf8_lossy(&out.stdout).trim().to_string(),
+            String::from_utf8_lossy(&out.stderr).to_string(),
+        )
+    };
+
+    // positional after the script
+    assert_eq!(
+        run(&["run", "s.rs", "logs/a.jsonl"]).0,
+        r#"args=["logs/a.jsonl"]"#
+    );
+    // unknown flag after the script
+    assert_eq!(
+        run(&["run", "s.rs", "--dry-run"]).0,
+        r#"args=["--dry-run"]"#
+    );
+    // mixed with recognised boiler flags: boiler keeps `--timing`, the script gets the rest in order
+    let (stdout, stderr) = run(&["run", "s.rs", "a", "--timing", "--dry-run", "-n", "3"]);
+    assert_eq!(stdout, r#"args=["a", "--dry-run", "-n", "3"]"#);
+    assert!(
+        stderr.contains("\"total_ms\""),
+        "timing not applied: {stderr}"
+    );
+    // `--` still forces everything after it to the script, including boiler flag names
+    assert_eq!(
+        run(&["run", "s.rs", "x", "--", "--timing", "--release"]).0,
+        r#"args=["x", "--timing", "--release"]"#
+    );
+    // inline code takes the same pass-through
+    assert_eq!(
+        run(&["run", "-e", "println!(\"{:?}\", args());", "p", "--q"]).0,
+        r#"["p", "--q"]"#
+    );
+    // shorthand form forwards everything
+    assert_eq!(run(&["s.rs", "a", "--flag"]).0, r#"args=["a", "--flag"]"#);
+
+    // unknown flags before any script are still rejected
+    let bad = boiler_cmd(&dir)
+        .args(["run", "--bogus", "s.rs"])
+        .output()
+        .unwrap();
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("Unknown flag: --bogus"));
+}
+
+/// `boiler --py ...` / `boiler --with pkg ...` are `boiler run ...`; `boiler script.py ...` (shebang form)
+/// hands everything after the path to the script.
+#[cfg(unix)]
+#[test]
+fn test_cli_top_level_python_flags_route_to_run() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new("toppy");
+    // stand-in for `uv` that echoes how boiler invoked it
+    let uv = dir.path().join("fake-uv");
+    fs::write(&uv, "#!/bin/sh\necho \"uv $*\"\n").unwrap();
+    fs::set_permissions(&uv, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(dir.path().join("s.py"), "import sys; print(sys.argv[1:])\n").unwrap();
+    let run = |a: &[&str]| {
+        let out = boiler_cmd(&dir)
+            .env("BOILER_UV_BIN", &uv)
+            .args(a)
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr).to_string();
+        assert!(out.status.success(), "{a:?} stderr: {err}");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+
+    assert_eq!(run(&["--py", "-e", "print(1)"]), "1");
+    assert_eq!(
+        run(&["--py", "-e", "import sys; print(sys.argv[1:])", "a", "--b"]),
+        "['a', '--b']"
+    );
+    assert_eq!(run(&["--python", "s.py", "x"]), "['x']");
+    assert_eq!(
+        run(&["--with", "numpy,pandas", "s.py", "x", "--flag"]),
+        "uv run --no-project --with numpy --with pandas python s.py x --flag"
+    );
+    assert_eq!(
+        run(&["--with", "numpy", "--py", "-e", "print(2)"]),
+        "uv run --no-project --with numpy python -c print(2)"
+    );
+    // after the path the shorthand is a shebang call: `--with` is the script's own argument
+    assert_eq!(run(&["s.py", "--with", "numpy"]), "['--with', 'numpy']");
+}
+
+/// One run's result: exit code, stdout, stderr. For MCP, stdout and stderr both hold the
+/// tool-result text and the code comes from its `[boiler exit=N ...]` footer.
+type RunOut = (i32, String, String);
+
+/// Run `code` (saved as `<tool>.rs`) with `args` twice through every execution path — warm daemon
+/// (Mach-O JIT on macOS arm64), daemon dylib, plain binary, `--save-as` + saved tool, and MCP
+/// `boiler_run` (both runs in one session) — returning `(label, is_warm_worker, [run1, run2])`.
+fn every_path_outputs(
+    dir: &TempDir,
+    tool: &str,
+    code: &str,
+    args: &[&str],
+) -> Vec<(&'static str, bool, [RunOut; 2])> {
+    let file = format!("{tool}.rs");
+    fs::write(dir.path().join(&file), code).unwrap();
+    let out = |cmd: &mut Command| -> RunOut {
+        let o = cmd.output().unwrap();
+        (
+            o.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&o.stdout).to_string(),
+            String::from_utf8_lossy(&o.stderr).to_string(),
+        )
+    };
+    let run_args: Vec<&str> = ["run", file.as_str()].iter().chain(args).copied().collect();
+    let mut save_args = run_args.clone();
+    save_args.extend(["--save-as", tool]);
+    let tool_args: Vec<&str> = ["tool", tool].iter().chain(args).copied().collect();
+    let twice = |f: &dyn Fn() -> RunOut| [f(), f()];
+    let mut results = vec![
+        (
+            "daemon",
+            true,
+            twice(&|| out(boiler_cmd(dir).args(&run_args))),
+        ),
+        (
+            "daemon-dylib",
+            true,
+            twice(&|| out(boiler_cmd(dir).env("BOILER_NO_JIT", "1").args(&run_args))),
+        ),
+        (
+            "no-daemon",
+            false,
+            twice(&|| out(boiler_cmd(dir).env("BOILER_NO_DAEMON", "1").args(&run_args))),
+        ),
+        (
+            "save-as",
+            false,
+            twice(&|| out(boiler_cmd(dir).args(&save_args))),
+        ),
+        (
+            "tool",
+            false,
+            twice(&|| out(boiler_cmd(dir).args(&tool_args))),
+        ),
+    ];
+
+    let call = |id: u32| {
+        json_line(&serde_json::json!({
+            "jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": {"name": "boiler_run", "arguments": {"code": code, "args": args}}
+        }))
+    };
+    let mut child = boiler_cmd(dir)
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(
+            format!(
+                "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{{}}}}\n{}{}",
+                call(2),
+                call(3)
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&child.wait_with_output().unwrap().stdout).to_string();
+    let mcp = |id: u32| -> RunOut {
+        let resp: Value = stdout
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .find(|v| v["id"] == id)
+            .unwrap();
+        let text = resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let code = text
+            .rsplit_once("[boiler exit=")
+            .and_then(|(_, t)| t.split(' ').next()?.parse().ok())
+            .unwrap_or(-1);
+        (code, text.clone(), text)
+    };
+    results.push(("mcp", true, [mcp(2), mcp(3)]));
+    results
+}
+
+/// Assert every execution path succeeds and prints `want` (MCP: result text contains it).
+fn assert_every_path(dir: &TempDir, tool: &str, code: &str, args: &[&str], want: &str) {
+    for (label, _, runs) in every_path_outputs(dir, tool, code, args) {
+        for (exit, stdout, stderr) in runs {
+            assert_eq!(exit, 0, "{label} stderr: {stderr}");
+            if label == "mcp" {
+                assert!(stdout.contains(want), "mcp: {stdout}");
+            } else {
+                assert_eq!(stdout.trim(), want, "{label}");
+            }
+        }
+    }
+}
+
+/// A panicking snippet behaves like a Rust binary in every path: message with location on
+/// stderr, exit 101, earlier output kept. Warm paths keep the same worker for the next run and
+/// point the location at the snippet line.
+#[test]
+fn test_panic_reports_message_and_keeps_worker_alive() {
+    let dir = TempDir::new("panic");
+    let code = "print!(\"before panic pid={} \", std::process::id());\n\
+                let v: Vec<i32> = Vec::new();\n\
+                let _x = v[3];\n";
+    for (label, warm, runs) in every_path_outputs(&dir, "panictool", code, &[]) {
+        for (exit, stdout, stderr) in &runs {
+            assert_eq!(*exit, 101, "{label}: {stdout} {stderr}");
+            assert!(stdout.contains("before panic pid="), "{label}: {stdout}");
+            assert!(
+                stderr.contains("index out of bounds: the len is 0 but the index is 3"),
+                "{label}: {stderr}"
+            );
+            assert!(!stderr.contains("closed connection"), "{label}: {stderr}");
+            if warm {
+                let at = if label == "mcp" {
+                    "<mcp>:3:"
+                } else {
+                    "panictool.rs:3:"
+                };
+                assert!(
+                    stderr.contains(&format!("panicked at {at}")),
+                    "{label}: {stderr}"
+                );
+            }
+        }
+        if warm {
+            // same worker process served both runs
+            let pid = |s: &str| {
+                s.split("pid=")
+                    .nth(1)
+                    .map(|t| t.split(' ').next().unwrap().to_string())
+            };
+            assert_eq!(
+                pid(&runs[0].1),
+                pid(&runs[1].1),
+                "{label}: worker restarted"
+            );
+        }
+    }
+}
+
+/// `std::env::args().nth(1)` (the Rust `sys.argv[1]`) must see the script's first argument in
+/// every execution path, not the warm worker's own argv.
+#[test]
+fn test_std_env_args_sees_script_args_in_every_path() {
+    let dir = TempDir::new("stdargs");
+    let code = "let first = std::env::args().nth(1).unwrap();\n\
+                let rest: Vec<String> = env::args().skip(1).collect();\n\
+                println!(\"{first} {rest:?} {}\", std::env::args().len());";
+    assert_every_path(
+        &dir,
+        "argtool",
+        code,
+        &["one", "--two"],
+        r#"one ["one", "--two"] 3"#,
+    );
+}
+
+/// `#[derive(Serialize, Deserialize)]` must compile with no extra attribute in every backend.
+#[test]
+fn test_serde_derive_in_every_path() {
+    let dir = TempDir::new("serde_derive");
+    let code = r#"
+#[derive(Debug, Serialize, Deserialize, PartialEq)]
+struct Row { name: String, n: i64, #[serde(default)] tag: Option<String> }
+let r = Row { name: "a".into(), n: 3, tag: None };
+let s = serde_json::to_string(&r)?;
+let back: Row = serde_json::from_str(&s)?;
+assert_eq!(back, r);
+let mut rdr = csv::Reader::from_reader("name,n,tag\nx,1,t\ny,2,\n".as_bytes());
+let rows: Vec<Row> = rdr.deserialize().collect::<std::result::Result<_, _>>()?;
+let v: Value = serde_json::to_value(&rows[0])?;
+println!("{s} {} {} {}", rows.len(), rows[1].n, v["tag"]);
+"#;
+    assert_every_path(
+        &dir,
+        "serdetool",
+        code,
+        &[],
+        r#"{"name":"a","n":3,"tag":null} 2 2 "t""#,
+    );
+}
+
+fn json_line(v: &Value) -> String {
+    format!("{}\n", serde_json::to_string(v).unwrap())
+}
+
+#[test]
+fn test_cli_async_auto_wrap() {
+    let dir = TempDir::new("async");
+    let out = boiler_cmd(&dir)
+        .args([
+            "run",
+            "-e",
+            "tokio::time::sleep(Duration::from_millis(10)).await; println!(\"async_ok\");",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "async_ok");
+}
+
+#[test]
+fn test_cli_stdin_piping_and_dash_script() {
+    let dir = TempDir::new("stdin");
+
+    // 1. Piping stdin into `-e` snippet via read_stdin()
+    let mut child = boiler_cmd(&dir)
+        .args(["run", "-e", "println!(\"got={}\", read_stdin()?.trim());"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"hello_from_pipe\n")
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "got=hello_from_pipe"
+    );
+
+    // 2. Reading script code itself from `-`
+    let mut child2 = boiler_cmd(&dir)
+        .args(["run", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child2
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"println!(\"dash_ok\");\n")
+        .unwrap();
+    let out2 = child2.wait_with_output().unwrap();
+    assert!(out2.status.success());
+    assert_eq!(String::from_utf8_lossy(&out2.stdout).trim(), "dash_ok");
+}
+
+/// Agent shells often hand commands a non-TTY stdin that stays open and never reaches EOF.
+/// A snippet that never reads stdin must not wait on it.
+#[test]
+fn test_cli_run_does_not_block_on_idle_open_stdin() {
+    let dir = TempDir::new("idle_stdin");
+    let mut child = boiler_cmd(&dir)
+        .args(["run", "-e", "println!(\"idle_pipe_ok\");"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let held_open = child.stdin.take().unwrap(); // never written, never closed
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut exited = false;
+    while std::time::Instant::now() < deadline {
+        if child.try_wait().unwrap().is_some() {
+            exited = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    if !exited {
+        let _ = child.kill();
+    }
+    let out = child.wait_with_output().unwrap();
+    drop(held_open);
+    assert!(
+        exited,
+        "boiler run blocked on an idle, still-open stdin pipe"
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "idle_pipe_ok");
+}
+
+#[test]
+fn test_cli_auto_heal_and_no_heal() {
+    let dir = TempDir::new("heal");
+    let code = "let count = 0;\nfor i in 0..10 { count += i; }\nprintln!(\"{count}\");";
+
+    // Default heals automatically
+    let ok_out = boiler_cmd(&dir)
+        .args(["run", "-e", code, "--no-cache", "--timing"])
+        .output()
+        .unwrap();
+    assert!(ok_out.status.success());
+    assert_eq!(String::from_utf8_lossy(&ok_out.stdout).trim(), "45");
+    assert!(String::from_utf8_lossy(&ok_out.stderr).contains("\"healed\":true"));
+
+    // --no-heal fails
+    let fail_out = boiler_cmd(&dir)
+        .args(["run", "-e", code, "--no-cache", "--no-heal"])
+        .output()
+        .unwrap();
+    assert!(!fail_out.status.success());
+    assert!(String::from_utf8_lossy(&fail_out.stderr).contains("E0384"));
+}
+
+/// Fallible helpers called without `?` heal on the MCP `boiler_run` path (the agent path).
+#[test]
+fn test_mcp_heals_missing_try_on_helpers() {
+    let dir = TempDir::new("heal_try");
+    fs::create_dir_all(dir.path().join("src/ui")).unwrap();
+    fs::write(dir.path().join("src/ui/a.tsx"), "one\ntwo\n").unwrap();
+    fs::write(dir.path().join("src/b.tsx"), "three\n").unwrap();
+    let code = r#"let mut tsx = glob_files("src/**/*.tsx"); tsx.sort();
+let mut n = 0;
+for p in &tsx { let s = read(p.to_str().unwrap()); n += s.lines().count(); }
+println!("lines={n}");"#;
+    let req = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "boiler_run", "arguments": {"code": code}}});
+    let mut child = boiler_cmd(&dir)
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(format!("{req}\n").as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    let resp: Value =
+        serde_json::from_str(String::from_utf8_lossy(&out.stdout).lines().next().unwrap()).unwrap();
+    let text = resp["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("lines=3") && text.contains("healed=true"),
+        "got: {text}"
+    );
+}
+
+/// `String`/`&str` used as the snippet error is the most common habit from other languages.
+#[test]
+fn test_cli_heals_string_used_as_error() {
+    let dir = TempDir::new("heal_str_err");
+    let code = r#"
+fn parse(l: &str) -> std::result::Result<i64, String> { l.parse::<i64>().map_err(|e| e.to_string()) }
+let l = args()[0].clone();
+if l == "a" { return Err(format!("unexpected line format: {l}").into()); }
+if l == "b" { return Err("bad".into()); }
+if l == "c" { return Err(format!("plain {l}")); }
+let n = parse(&l)?;
+println!("n={n}");
+"#;
+    fs::write(dir.path().join("e.rs"), code).unwrap();
+    for (arg, want_ok, want) in [
+        ("7", true, "n=7"),
+        ("a", false, "unexpected line format: a"),
+        ("b", false, "bad"),
+        ("c", false, "plain c"),
+        ("zz", false, "invalid digit"),
+    ] {
+        let out = boiler_cmd(&dir)
+            .args(["run", "e.rs", arg])
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.success(), want_ok, "{arg}: {stdout} {stderr}");
+        assert!(
+            stdout.contains(want) || stderr.contains(want),
+            "{arg}: {stdout} {stderr}"
+        );
+        assert!(
+            !stderr.contains("E0277") && !stderr.contains("E0308"),
+            "{arg}: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn test_cli_remapped_error_line_numbers() {
+    let dir = TempDir::new("remap");
+    let script = dir.path().join("bad.rs");
+    fs::write(
+        &script,
+        "let x = 1;\nlet y: i32 = \"bad\";\nprintln!(\"{x} {y}\");\n",
+    )
+    .unwrap();
+
+    let out = boiler_cmd(&dir)
+        .args(["run", script.to_str().unwrap(), "--no-cache"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains(":2:"), "expected remapped line 2 in:\n{err}");
+    assert!(err.contains("E0308"), "expected E0308 in:\n{err}");
+}
+
+#[test]
+fn test_cli_timeout_kills_process() {
+    let dir = TempDir::new("timeout");
+    let out = boiler_cmd(&dir)
+        .args([
+            "run",
+            "-e",
+            "std::thread::sleep(Duration::from_secs(5));",
+            "--timeout",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(124));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("timed out after 1s"));
+}
+
+#[test]
+fn test_cli_max_output_truncation() {
+    let dir = TempDir::new("maxout");
+    let out = boiler_cmd(&dir)
+        .args([
+            "run",
+            "-e",
+            "for i in 0..100 { println!(\"line_{i:03}_payload_data\"); }",
+            "--max-output",
+            "200",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("line_000_payload_data"));
+    assert!(stdout.contains("... [truncated "));
+    assert!(stdout.contains("line_099_payload_data"));
+}
+
+#[test]
+fn test_cli_save_as_tool_and_cache_commands() {
+    let dir = TempDir::new("tools");
+    let save_out = boiler_cmd(&dir)
+        .args([
+            "run",
+            "-e",
+            "println!(\"tool_args={:?}\", args());",
+            "--save-as",
+            "hello-tool",
+            "--",
+            "a1",
+        ])
+        .output()
+        .unwrap();
+    assert!(save_out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&save_out.stdout).trim(),
+        "tool_args=[\"a1\"]"
+    );
+
+    let list_out = boiler_cmd(&dir).args(["tool", "list"]).output().unwrap();
+    assert!(list_out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&list_out.stdout).trim(),
+        "hello-tool"
+    );
+
+    let run_tool = boiler_cmd(&dir)
+        .args(["tool", "hello-tool", "a2"])
+        .output()
+        .unwrap();
+    assert!(run_tool.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&run_tool.stdout).trim(),
+        "tool_args=[\"a2\"]"
+    );
+
+    let rm_out = boiler_cmd(&dir)
+        .args(["tool", "rm", "hello-tool"])
+        .output()
+        .unwrap();
+    assert!(rm_out.status.success());
+
+    let info_out = boiler_cmd(&dir).arg("info").output().unwrap();
+    assert!(info_out.status.success());
+    assert!(String::from_utf8_lossy(&info_out.stdout)
+        .contains(&format!("boiler: {}", env!("CARGO_PKG_VERSION"))));
+
+    let status_out = boiler_cmd(&dir).args(["cache", "status"]).output().unwrap();
+    assert!(status_out.status.success());
+    assert!(String::from_utf8_lossy(&status_out.stdout).contains("bins: 1"));
+
+    let clear_out = boiler_cmd(&dir).args(["cache", "clear"]).output().unwrap();
+    assert!(clear_out.status.success());
+    let status_after = boiler_cmd(&dir).args(["cache", "status"]).output().unwrap();
+    assert!(String::from_utf8_lossy(&status_after.stdout).contains("bins: 0"));
+}
+
+#[test]
+fn test_mcp_end_to_end_session() {
+    let dir = TempDir::new("mcp");
+    let requests = [
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"boiler_info","arguments":{}}}"#,
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"boiler_run","arguments":{"code":"let sum = 0; for i in 0..10 { sum += i; } println!(\"{sum} {} {:?}\", read_stdin()?.trim(), args());","save_as":"mcp-tool","stdin":"piped","args":["argx"]}}}"#,
+        r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"boiler_plate","arguments":{"action":"run","name":"mcp-tool","stdin":"piped2","args":["argy"]}}}"#,
+        r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"boiler_plate","arguments":{"action":"rm","name":"mcp-tool"}}}"#,
+        r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"boiler_state","arguments":{"action":"set","key":"k1","value":{"v":9}}}}"#,
+        r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"boiler_state","arguments":{"action":"get","key":"k1"}}}"#,
+        r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"boiler_state","arguments":{"action":"delete","key":"k1"}}}"#,
+        r#"{"jsonrpc":"2.0","id":10,"method":"no/such/method"}"#,
+        r#"{bad json"#,
+    ]
+    .join("\n")
+        + "\n";
+
+    let mut child = boiler_cmd(&dir)
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(requests.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let messages: Vec<Value> = stdout
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let list_changed_count = messages
+        .iter()
+        .filter(|v| {
+            v.get("method").and_then(|m| m.as_str()) == Some("notifications/tools/list_changed")
+        })
+        .count();
+    assert_eq!(
+        list_changed_count, 2,
+        "expected list_changed on save_as & rm: {messages:?}"
+    );
+    let responses: Vec<Value> = messages
+        .into_iter()
+        .filter(|v| v.get("id").is_some())
+        .collect();
+    // 12 lines sent, 1 incoming notification -> 11 JSON-RPC responses
+    assert_eq!(responses.len(), 11);
+    assert_eq!(responses[0]["result"]["protocolVersion"], "2024-11-05");
+    assert_eq!(responses[1]["result"]["tools"].as_array().unwrap().len(), 7);
+    assert!(responses[1]["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|t| t["name"] == "boiler_mem"));
+    assert_eq!(responses[2]["result"]["isError"], false);
+
+    let run_text = responses[3]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(run_text.contains("45 piped [\"argx\"]"), "got: {run_text}");
+    assert!(run_text.contains("healed=true"), "got: {run_text}");
+    assert!(
+        run_text.contains("re-run from a shell: boiler plate run mcp-tool"),
+        "got: {run_text}"
+    );
+
+    let tool_text = responses[4]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(
+        tool_text.contains("45 piped2 [\"argy\"]"),
+        "got: {tool_text}"
+    );
+
+    assert_eq!(responses[5]["result"]["isError"], false);
+    assert_eq!(responses[6]["result"]["isError"], false);
+    assert!(responses[7]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("9"));
+    assert_eq!(responses[8]["result"]["isError"], false);
+    assert_eq!(responses[9]["error"]["code"], -32601);
+    assert_eq!(responses[10]["error"]["code"], -32700);
+}
+
+#[test]
+fn test_setup_status_and_bad_sha256_rejection() {
+    let dir = TempDir::new("setup");
+    let status_out = boiler_cmd(&dir)
+        .args(["setup", "--status"])
+        .output()
+        .unwrap();
+    assert!(status_out.status.success());
+    assert!(String::from_utf8_lossy(&status_out.stdout).contains("rustc:"));
+
+    let fake_tar = dir.path().join("fake.tar.gz");
+    fs::write(&fake_tar, b"not a real tarball").unwrap();
+    let bad_out = boiler_cmd(&dir)
+        .args([
+            "setup",
+            "--from-file",
+            fake_tar.to_str().unwrap(),
+            "--sha256",
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            "--dest",
+            dir.path().join("dest").to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!bad_out.status.success());
+    assert!(String::from_utf8_lossy(&bad_out.stderr).contains("SHA-256 mismatch"));
+}
+
+#[test]
+fn test_cli_expanded_prelude_crates() {
+    let dir = TempDir::new("expanded_crates");
+    let snippet = r#"
+        let y = yaml_to_json("name: boiler\nversion: 1.2.3\n")?;
+        let titles = html_select("<div><h2>Hello</h2></div>", "h2")?;
+        let conn = sqlite_memory()?;
+        conn.execute("CREATE TABLE t (x TEXT)", [])?;
+        conn.execute("INSERT INTO t VALUES ('ok')", [])?;
+        let db_val: String = conn.query_row("SELECT x FROM t", [], |r| r.get(0))?;
+        let d = diff_text("a\nold\n", "a\nnew\n");
+        let b3 = blake3_hex(b"boiler");
+        let mac = hmac_sha256_hex(b"k", b"msg")?;
+        let z = zstd_decompress(&zstd_compress(b"zstd_ok")?)?;
+        let uniq: String = ["x", "y", "x"].into_iter().unique().join(",");
+        let mut amap = AHashMap::new();
+        amap.insert("hit", 1);
+        let ver = semver::Version::parse(y.str_at("version"))?;
+        let mut xr = quick_xml::Reader::from_str("<ping/>");
+        let ev = format!("{:?}", xr.read_event()?);
+        let _http = reqwest::Client::builder().build()?;
+        println!(
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            y.str_at("name"),
+            titles[0],
+            db_val,
+            d.contains("+new"),
+            b3.len(),
+            mac.len(),
+            String::from_utf8(z)?,
+            uniq,
+            amap["hit"],
+            ver.major,
+            ev.contains("Empty"),
+            true
+        );
+    "#;
+    let out = boiler_cmd(&dir)
+        .args(["run", "-e", snippet])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "boiler|Hello|ok|true|64|64|zstd_ok|x,y|1|1|true|true"
+    );
+}
+
+#[test]
+fn test_cli_version_info_json_and_docs() {
+    let dir = TempDir::new("meta_docs");
+
+    let v_long = boiler_cmd(&dir).arg("--version").output().unwrap();
+    assert!(v_long.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&v_long.stdout).trim(),
+        format!("boiler {}", env!("CARGO_PKG_VERSION"))
+    );
+
+    let v_short = boiler_cmd(&dir).arg("-V").output().unwrap();
+    assert!(v_short.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&v_short.stdout).trim(),
+        format!("boiler {}", env!("CARGO_PKG_VERSION"))
+    );
+
+    let info_json = boiler_cmd(&dir).args(["info", "--json"]).output().unwrap();
+    assert!(info_json.status.success());
+    let parsed: Value = serde_json::from_slice(&info_json.stdout).unwrap();
+    assert_eq!(parsed["boiler_version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(parsed["crates"].as_array().unwrap().len(), 57);
+    assert_eq!(parsed["helpers"].as_array().unwrap().len(), 153);
+
+    let docs_all = boiler_cmd(&dir).arg("docs").output().unwrap();
+    assert!(docs_all.status.success());
+    let docs_text = String::from_utf8_lossy(&docs_all.stdout);
+    assert!(docs_text.contains("Structured Data"));
+    assert!(docs_text.contains("Office, PDF & Docs"));
+    assert!(docs_text.contains("Bundled crates (57)"));
+
+    let docs_yaml = boiler_cmd(&dir).args(["docs", "yaml"]).output().unwrap();
+    assert!(docs_yaml.status.success());
+    let yaml_text = String::from_utf8_lossy(&docs_yaml.stdout);
+    assert!(yaml_text.contains("yaml_to_json"));
+    assert!(yaml_text.contains("example:"));
+
+    let docs_json5 = boiler_cmd(&dir).args(["docs", "json5"]).output().unwrap();
+    assert!(docs_json5.status.success());
+    assert!(String::from_utf8_lossy(&docs_json5.stdout).contains("json5_file"));
+
+    let docs_minijinja = boiler_cmd(&dir)
+        .args(["docs", "minijinja"])
+        .output()
+        .unwrap();
+    assert!(docs_minijinja.status.success());
+    assert!(String::from_utf8_lossy(&docs_minijinja.stdout).contains("render_template"));
+
+    let docs_mcp = boiler_cmd(&dir)
+        .args(["docs", "mcp_call"])
+        .output()
+        .unwrap();
+    assert!(docs_mcp.status.success());
+    assert!(String::from_utf8_lossy(&docs_mcp.stdout).contains("mcp_call("));
+
+    let docs_mem = boiler_cmd(&dir)
+        .args(["docs", "mem_sql_query"])
+        .output()
+        .unwrap();
+    assert!(docs_mem.status.success());
+    assert!(String::from_utf8_lossy(&docs_mem.stdout).contains("mem_sql_query("));
+
+    let docs_svg = boiler_cmd(&dir)
+        .args(["docs", "svg_bar_chart"])
+        .output()
+        .unwrap();
+    assert!(docs_svg.status.success());
+    assert!(String::from_utf8_lossy(&docs_svg.stdout).contains("svg_bar_chart("));
+
+    let docs_pct = boiler_cmd(&dir)
+        .args(["docs", "percentile"])
+        .output()
+        .unwrap();
+    let pct_text = String::from_utf8_lossy(&docs_pct.stdout);
+    assert!(pct_text.contains("percentile_nearest(") && pct_text.contains("numpy"));
+    let docs_gz = boiler_cmd(&dir)
+        .args(["docs", "gzip_compress"])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&docs_gz.stdout).contains("zlib-rs backend, level 6"));
+}
+
+/// The new data helpers work end to end from a snippet (warm worker path).
+#[test]
+fn test_cli_jsonl_stats_and_toml_set_helpers() {
+    let dir = TempDir::new("data_helpers");
+    fs::write(
+        dir.path().join("r.jsonl"),
+        "{\"v\":1}\n\n{\"v\":3}\n{\"v\":2}\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("s.toml"),
+        "[tls]\nlegacy_tls = true # deprecated in v4\n",
+    )
+    .unwrap();
+    let out = boiler_cmd(&dir)
+        .args([
+            "run",
+            "-e",
+            r#"
+let xs: Vec<f64> = jsonl_file("r.jsonl")?.iter().map(|r| r.f64_at("v")).collect();
+let (m, s) = mean_std(&xs, 1);
+let mut doc: toml_edit::DocumentMut = read("s.toml")?.parse()?;
+toml_set(&mut doc, "tls.legacy_tls", false, None)?;
+toml_set(&mut doc, "tls.min_tls_version", "1.3", Some("legacy_tls"))?;
+print!("{m} {s} {} {} {doc}", percentile(&xs, 50.0), percentile_nearest(&xs, 34.0));
+"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "2 1 2 2 [tls]\nlegacy_tls = false # deprecated in v4\nmin_tls_version = \"1.3\"\n"
+    );
+}
+
+#[test]
+fn test_cli_every_documented_crate_is_nameable_by_path() {
+    let dir = TempDir::new("crate_paths");
+    let info = boiler_cmd(&dir).args(["info", "--json"]).output().unwrap();
+    assert!(info.status.success());
+    let parsed: Value = serde_json::from_slice(&info.stdout).unwrap();
+    let snippet: String = parsed["crates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| format!("use {} as _;\n", c.as_str().unwrap().replace('-', "_")))
+        .collect();
+    let out = boiler_cmd(&dir)
+        .args(["check", "-e", &snippet])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "documented bundled crates not nameable by path:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn test_cli_office_media_and_util_crates() {
+    let dir = TempDir::new("office_media");
+    let snippet = r##"
+        let rows = vec![vec!["Col".into(), "Val".into()], vec!["x".into(), "7".into()]];
+        xlsx_write("out.xlsx", "Data", &rows)?;
+        let read_back = xlsx_rows("out.xlsx", "Data")?;
+        let html = md_to_html("# Heading");
+        let sim = fuzzy_score("boiler", "bolier") > 0.85;
+        let qr = qr_svg("boiler")?.contains("<svg");
+        let cr = cron_next("*/10 * * * *", 2)?.len();
+        let (_hdr, claims) = jwt_decode("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhZGEifQ.sig")?;
+        let tbl = format_table(&["K"], &[vec!["ok".into()]]);
+        let img = image::RgbaImage::new(4, 4);
+        let j5 = json5_str("{ count: 9, /* c */ }")?;
+        let rp = rel_path("a/b/c.rs", "a/d");
+        let sq = shell_quote("hello world");
+        let dur = humantime::parse_duration("2m 5s")?.as_secs();
+        let tpl = render_template("hi {{ w }}", &json!({"w": "boiler"}))?;
+        let sum_dec = dec("0.1")? + dec("0.2")?;
+        let xt = xml_texts("<r><n>z</n></r>", "n")?;
+        let cidr = ip_in_cidr("10.1.2.3", "10.0.0.0/8")?;
+        let mc = multi_match_counts("ab ab", &["ab"])?;
+        let tz = parse_tz("Europe/Berlin")?;
+        let db = decode_bytes(&[0xE9], "windows-1252")?;
+        let mm = memchr::memmem::find(b"foobar", b"bar").unwrap();
+        let mut tdoc = "# keep\n[p]\nv = \"1\"\n".parse::<toml_edit::DocumentMut>()?;
+        tdoc["p"]["v"] = toml_edit::value("2");
+        println!(
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            read_back[1][1],
+            html.contains("<h1>Heading</h1>"),
+            sim,
+            qr,
+            cr,
+            claims.str_at("sub"),
+            tbl.contains("| K  |"),
+            img.width(),
+            j5.i64_at("count"),
+            rp.display(),
+            sq,
+            dur,
+            tpl,
+            sum_dec,
+            xt[0],
+            cidr,
+            mc.get("ab").copied().unwrap_or(0),
+            tz.name(),
+            db,
+            mm,
+            tdoc.to_string().contains("# keep") && tdoc.to_string().contains("v = \"2\"")
+        );
+    "##;
+    let out = boiler_cmd(&dir)
+        .args(["run", "-e", snippet])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "7|true|true|true|2|ada|true|4|9|../b/c.rs|'hello world'|125|hi boiler|0.3|z|true|2|Europe/Berlin|é|3|true"
+    );
+}
+
+#[test]
+fn test_cli_doctor() {
+    let dir = TempDir::new("doctor");
+
+    let out = boiler_cmd(&dir).arg("doctor").output().unwrap();
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("[ok  ] toolchain"));
+    assert!(stdout.contains("[ok  ] worker"));
+    assert!(stdout.contains("[ok  ] smoke_run"));
+    assert!(stdout.contains("doctor: 10/10 checks passed"));
+
+    let out_json = boiler_cmd(&dir)
+        .args(["doctor", "--json"])
+        .output()
+        .unwrap();
+    assert!(out_json.status.success());
+    let report: Value = serde_json::from_slice(&out_json.stdout).unwrap();
+    assert_eq!(report["ok"], true);
+    assert_eq!(report["passed"], 10);
+    assert_eq!(report["total"], 10);
+    assert_eq!(report["checks"].as_array().unwrap().len(), 10);
+}
+
+#[test]
+fn test_cli_check_does_not_execute() {
+    let dir = TempDir::new("check");
+    let marker = dir.path().join("should_not_exist.txt");
+    let ok_script = dir.path().join("ok_script.rs");
+    fs::write(
+        &ok_script,
+        format!(
+            "write({:?}, \"ran\")?; println!(\"ok\");\n",
+            marker.to_string_lossy()
+        ),
+    )
+    .unwrap();
+
+    let ok_out = boiler_cmd(&dir)
+        .args(["check", ok_script.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        ok_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&ok_out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&ok_out.stdout).starts_with("ok: "));
+    assert!(!marker.exists(), "boiler check must not execute the script");
+
+    let mut_bug = dir.path().join("mut_bug.rs");
+    fs::write(&mut_bug, "let x = 1;\nx += 1;\nprintln!(\"{x}\");\n").unwrap();
+    let fail_out = boiler_cmd(&dir)
+        .args(["check", mut_bug.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        !fail_out.status.success(),
+        "boiler check defaults auto_heal=false and should report missing mut"
+    );
+    let err = String::from_utf8_lossy(&fail_out.stderr);
+    assert!(err.contains(":2:"), "expected remapped line 2 in:\n{err}");
+    assert!(err.contains("E0384"), "expected E0384 in:\n{err}");
+}
+
+#[test]
+fn test_cli_build_and_run_binary() {
+    let dir = TempDir::new("build_src");
+    let run_dir = TempDir::new("build_run");
+    let script = dir.path().join("mycli.rs");
+    fs::write(
+        &script,
+        "println!(\"built_bin:{}|{}\", args().join(\",\"), &sha256_hex(\"ok\")[..6]);\n",
+    )
+    .unwrap();
+    let out_bin = dir.path().join("bin/mycli_out");
+
+    let build_out = boiler_cmd(&dir)
+        .args([
+            "build",
+            script.to_str().unwrap(),
+            "-o",
+            out_bin.to_str().unwrap(),
+            "--dev",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        build_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&build_out.stderr)
+    );
+    assert!(out_bin.is_file());
+
+    // Invoke built binary from an unrelated working directory with clean environment.
+    let exec_out = Command::new(&out_bin)
+        .args(["alpha", "beta"])
+        .current_dir(run_dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        exec_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&exec_out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&exec_out.stdout).trim(),
+        "built_bin:alpha,beta|268936"
+    );
+}
+
+#[test]
+fn test_cli_state_crud() {
+    let dir = TempDir::new("state_cli");
+
+    let empty = boiler_cmd(&dir).args(["state", "list"]).output().unwrap();
+    assert!(empty.status.success());
+    assert!(String::from_utf8_lossy(&empty.stdout).trim().is_empty());
+
+    let bad_json = boiler_cmd(&dir)
+        .args(["state", "set", "k1", "{not_json"])
+        .output()
+        .unwrap();
+    assert!(!bad_json.status.success());
+
+    let set_out = boiler_cmd(&dir)
+        .args(["state", "set", "k1", r#"{"count":42,"ok":true}"#])
+        .output()
+        .unwrap();
+    assert!(set_out.status.success());
+
+    let list_out = boiler_cmd(&dir).args(["state", "list"]).output().unwrap();
+    assert!(list_out.status.success());
+    assert_eq!(String::from_utf8_lossy(&list_out.stdout).trim(), "k1");
+
+    let get_out = boiler_cmd(&dir)
+        .args(["state", "get", "k1"])
+        .output()
+        .unwrap();
+    assert!(get_out.status.success());
+    let val: Value = serde_json::from_slice(&get_out.stdout).unwrap();
+    assert_eq!(val["count"], 42);
+    assert_eq!(val["ok"], true);
+
+    let rm_out = boiler_cmd(&dir)
+        .args(["state", "rm", "k1"])
+        .output()
+        .unwrap();
+    assert!(rm_out.status.success());
+
+    boiler_cmd(&dir)
+        .args(["state", "set", "a", "1"])
+        .output()
+        .unwrap();
+    boiler_cmd(&dir)
+        .args(["state", "set", "b", "2"])
+        .output()
+        .unwrap();
+    let clear_out = boiler_cmd(&dir).args(["state", "clear"]).output().unwrap();
+    assert!(clear_out.status.success());
+    assert!(String::from_utf8_lossy(&clear_out.stdout).contains("cleared 2"));
+}
+
+#[test]
+fn test_cli_toolbelt_v2_project_global_and_promote() {
+    let dir = TempDir::new("toolbelt_v2");
+    fs::write(
+        dir.path().join("Cargo.toml"),
+        "[package]\nname = \"demo\"\n",
+    )
+    .unwrap();
+
+    // Save project-scoped tool with metadata & run it immediately
+    let run_save = boiler_cmd(&dir)
+        .args([
+            "run",
+            "--save-as",
+            "audit-routes",
+            "--scope",
+            "project",
+            "--desc",
+            "Audit Rust & Laravel routes cleanly",
+            "--tags",
+            "routes,audit",
+            "--usage",
+            "audit-routes <pattern>",
+            "-e",
+            r#"println!("audit:{:?}", args());"#,
+            "--",
+            "api/*",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        run_save.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&run_save.stderr)
+    );
+    assert!(dir.path().join(".boiler/plates/audit-routes.rs").exists());
+    assert!(dir.path().join(".boiler/plates/audit-routes.json").exists());
+
+    // Verify boiler tool search / show / list
+    let search = boiler_cmd(&dir)
+        .args(["tool", "search", "route audit"])
+        .output()
+        .unwrap();
+    assert!(search.status.success());
+    assert!(String::from_utf8_lossy(&search.stdout).contains("audit-routes"));
+
+    let show = boiler_cmd(&dir)
+        .args(["tool", "show", "audit-routes"])
+        .output()
+        .unwrap();
+    assert!(show.status.success());
+    let show_s = String::from_utf8_lossy(&show.stdout);
+    assert!(show_s.contains("Audit Rust & Laravel routes cleanly"));
+    assert!(show_s.contains("println!(\"audit:{:?}\", args());"));
+
+    // Promote from project to global, verify binary builds lazily if bin removed
+    let promote = boiler_cmd(&dir)
+        .args(["tool", "promote", "audit-routes", "--to", "global"])
+        .output()
+        .unwrap();
+    assert!(
+        promote.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&promote.stderr)
+    );
+    assert!(dir.path().join(".global_tools/audit-routes.rs").exists());
+
+    // Delete compiled project binary to force lazy rebuild from source on next run
+    let proj_bin = dir.path().join(".boiler_cache/tools/project/audit-routes");
+    if proj_bin.exists() {
+        fs::remove_file(&proj_bin).unwrap();
+    }
+    let rerun = boiler_cmd(&dir)
+        .args(["tool", "run", "audit-routes", "--", "v2"])
+        .output()
+        .unwrap();
+    assert!(
+        rerun.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&rerun.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&rerun.stdout).trim(),
+        "audit:[\"v2\"]"
+    );
+}
+
+#[test]
+fn test_mcp_toolbelt_v2_dynamic_tools() {
+    let dir = TempDir::new("mcp_toolbelt");
+    fs::write(dir.path().join("composer.json"), "{}").unwrap();
+    fs::write(dir.path().join("artisan"), "#!/usr/bin/env php\n").unwrap();
+
+    // Pre-save a project tool with hyphenated name so MCP exposes boiler_user_count_routes
+    let pre_save = boiler_cmd(&dir)
+        .args([
+            "tool",
+            "save",
+            "count-routes",
+            "--scope",
+            "project",
+            "--desc",
+            "Count routes in laravel repo",
+            "--tags",
+            "laravel,php",
+            "--usage",
+            "count-routes <dir>",
+            "-e",
+            r#"println!("counted:{}:{:?}", args().len(), args());"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        pre_save.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&pre_save.stderr)
+    );
+
+    let requests = [
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"boiler_info","arguments":{}}}"#,
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"boiler_plate","arguments":{"action":"search","query":"laravel route"}}}"#,
+        r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"boiler_user_count_routes","arguments":{"args":["app/Http"]}}}"#,
+    ]
+    .join("\n")
+        + "\n";
+
+    let mut child = boiler_cmd(&dir)
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(requests.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let responses: Vec<Value> = stdout
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .filter(|v: &Value| v.get("id").is_some())
+        .collect();
+    assert_eq!(responses.len(), 5);
+
+    let tools = responses[1]["result"]["tools"].as_array().unwrap();
+    assert!(
+        tools
+            .iter()
+            .any(|t| t["name"] == "boiler_user_count_routes"),
+        "missing dynamic boiler_user_count_routes in {tools:?}"
+    );
+
+    let info_text = responses[2]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(
+        info_text.contains("\"php\"") && info_text.contains("\"laravel\""),
+        "info missing stack: {info_text}"
+    );
+    assert!(
+        info_text.contains("count-routes"),
+        "info missing relevant tool: {info_text}"
+    );
+
+    let search_text = responses[3]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(search_text.contains("count-routes"));
+
+    let dyn_text = responses[4]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(
+        dyn_text.contains("counted:1:[\"app/Http\"]"),
+        "got: {dyn_text}"
+    );
+}
+
+#[test]
+fn test_cli_packs_local_crate_helpers_and_saved_tool() {
+    let dir = TempDir::new("packs_cli");
+
+    let crate_dir = dir.path().join("my_math");
+    fs::create_dir_all(crate_dir.join("src")).unwrap();
+    fs::write(
+        crate_dir.join("Cargo.toml"),
+        "[package]\nname = \"my_math\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    fs::write(
+        crate_dir.join("src/lib.rs"),
+        "pub fn add(a: i32, b: i32) -> i32 { a + b }\n",
+    )
+    .unwrap();
+
+    let add_out = boiler_cmd(&dir)
+        .args([
+            "pack",
+            "add",
+            "mathmod",
+            "--scope",
+            "project",
+            "--crates",
+            "my_math=path:my_math",
+            "--helpers-code",
+            "pub fn add_twice(a: i32, b: i32) -> i32 { my_math::add(a, b) * 2 }",
+            "--desc",
+            "Math pack",
+            "--tags",
+            "math",
+            "--offline",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        add_out.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&add_out.stdout),
+        String::from_utf8_lossy(&add_out.stderr)
+    );
+    assert!(dir.path().join(".boiler/packs/mathmod.json").is_file());
+    assert!(dir.path().join(".boiler/packs/mathmod.rs").is_file());
+
+    let list_out = boiler_cmd(&dir)
+        .args(["pack", "list", "--json"])
+        .output()
+        .unwrap();
+    assert!(list_out.status.success());
+    let listed: Value = serde_json::from_slice(&list_out.stdout).unwrap();
+    assert_eq!(listed[0]["name"], "mathmod");
+    assert_eq!(listed[0]["built"], true);
+
+    let run1 = boiler_cmd(&dir)
+        .args([
+            "run",
+            "--pack",
+            "mathmod",
+            "-e",
+            r#"println!("{}", add_twice(3, 4));"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        run1.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&run1.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run1.stdout).trim(), "14");
+
+    let run2 = boiler_cmd(&dir)
+        .args([
+            "run",
+            "--pack",
+            "mathmod",
+            "--timing",
+            "-e",
+            r#"println!("{}", add_twice(3, 4));"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(run2.status.success());
+    assert!(String::from_utf8_lossy(&run2.stderr).contains("\"cache_hit\":true"));
+
+    let dir_run = boiler_cmd(&dir)
+        .args([
+            "run",
+            "-e",
+            "// boiler:pack mathmod\nprintln!(\"{}\", my_math::add(10, 5));",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        dir_run.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&dir_run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&dir_run.stdout).trim(), "15");
+
+    let chk = boiler_cmd(&dir)
+        .args([
+            "check",
+            "--pack",
+            "mathmod",
+            "-e",
+            r#"println!("{}", add_twice(1, 2));"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        chk.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&chk.stderr)
+    );
+
+    let bld = boiler_cmd(&dir)
+        .args([
+            "build",
+            "--pack",
+            "mathmod",
+            "-o",
+            "math_bin",
+            "-e",
+            r#"println!("{}", add_twice(3, 4));"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        bld.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&bld.stderr)
+    );
+    let bin_run = Command::new(dir.path().join("math_bin")).output().unwrap();
+    assert!(bin_run.status.success());
+    assert_eq!(String::from_utf8_lossy(&bin_run.stdout).trim(), "14");
+
+    let save_tool = boiler_cmd(&dir)
+        .args([
+            "tool",
+            "save",
+            "math-tool",
+            "--scope",
+            "project",
+            "-e",
+            "// boiler:pack mathmod\nprintln!(\"{}\", add_twice(2, 5));",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        save_tool.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&save_tool.stderr)
+    );
+    let cached_tool_bin = dir.path().join(".boiler_cache/tools/project/math-tool");
+    if cached_tool_bin.exists() {
+        fs::remove_file(&cached_tool_bin).unwrap();
+    }
+    let tool_run = boiler_cmd(&dir)
+        .args(["tool", "run", "math-tool"])
+        .output()
+        .unwrap();
+    assert!(
+        tool_run.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&tool_run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&tool_run.stdout).trim(), "14");
+
+    let rm_out = boiler_cmd(&dir)
+        .args(["pack", "rm", "mathmod"])
+        .output()
+        .unwrap();
+    assert!(rm_out.status.success());
+    assert!(!dir.path().join(".boiler/packs/mathmod.json").exists());
+}
+
+#[test]
+fn test_mcp_pack_pure_helpers_and_external_guardrail() {
+    let dir = TempDir::new("packs_mcp");
+    let requests = [
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"boiler_pack","arguments":{"action":"add","name":"greeter","scope":"project","description":"Pure helper pack","helpers_code":"pub fn hi(s: &str) -> String { format!(\"hi:{s}\") }","offline":true}}}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"boiler_info","arguments":{}}}"#,
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"boiler_run","arguments":{"packs":["greeter"],"code":"println!(\"{}\", hi(\"pack\"));"}}}"#,
+        r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"boiler_pack","arguments":{"action":"add","name":"ext","crates":{"sqlparser":"0.53"}}}}"#,
+    ]
+    .join("\n")
+        + "\n";
+
+    let mut child = boiler_cmd(&dir)
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(requests.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let responses: Vec<Value> = stdout
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .filter(|v: &Value| v.get("id").is_some())
+        .collect();
+    assert_eq!(responses.len(), 5);
+
+    assert_eq!(
+        responses[1]["result"]["isError"], false,
+        "add resp: {:?}",
+        responses[1]
+    );
+    let info_text = responses[2]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(
+        info_text.contains("\"greeter\""),
+        "info missing greeter: {info_text}"
+    );
+
+    let run_text = responses[3]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(run_text.contains("hi:pack"), "run_text: {run_text}");
+
+    assert_eq!(responses[4]["result"]["isError"], true);
+    let guard_text = responses[4]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(
+        guard_text.contains("boiler pack add"),
+        "guard_text: {guard_text}"
+    );
+}
+
+#[test]
+fn test_cli_init_and_cache_all() {
+    let dir = TempDir::new("init_cache");
+
+    let init1 = boiler_cmd(&dir).arg("init").output().unwrap();
+    assert!(init1.status.success());
+    assert!(dir.path().join(".boiler/plates").is_dir());
+    assert!(dir.path().join(".boiler/packs").is_dir());
+    let gi1 = fs::read_to_string(dir.path().join(".gitignore")).unwrap();
+    assert!(gi1.contains(".boiler_cache/"));
+
+    // Idempotent second run must not duplicate .boiler_cache/ in .gitignore
+    let init2 = boiler_cmd(&dir).arg("init").output().unwrap();
+    assert!(init2.status.success());
+    let gi2 = fs::read_to_string(dir.path().join(".gitignore")).unwrap();
+    assert_eq!(gi2.matches(".boiler_cache/").count(), 1);
+
+    fs::create_dir_all(dir.path().join(".boiler_cache/tool_bins")).unwrap();
+    fs::create_dir_all(dir.path().join(".boiler_cache/packs/project/demo")).unwrap();
+    fs::write(dir.path().join(".boiler_cache/tool_bins/t1"), b"1234").unwrap();
+    fs::write(
+        dir.path().join(".boiler_cache/packs/project/demo/d1"),
+        b"12345",
+    )
+    .unwrap();
+
+    let status = boiler_cmd(&dir).args(["cache", "status"]).output().unwrap();
+    assert!(status.status.success());
+    let status_s = String::from_utf8_lossy(&status.stdout);
+    assert!(
+        status_s.contains("tool_bins: 1 (4 bytes)"),
+        "got: {status_s}"
+    );
+    assert!(status_s.contains("packs: 1 (5 bytes)"), "got: {status_s}");
+
+    let clear_all = boiler_cmd(&dir)
+        .args(["cache", "clear", "--all"])
+        .output()
+        .unwrap();
+    assert!(clear_all.status.success());
+    assert!(!dir.path().join(".boiler_cache/tool_bins").exists());
+    assert!(!dir.path().join(".boiler_cache/packs").exists());
+}
+
+#[test]
+fn test_code_mode_stdio_http_guardrails_and_saved_tool() {
+    use std::io::{BufRead, BufReader};
+
+    let dir = TempDir::new("code_mode");
+
+    // 1. Write a tiny mock stdio MCP server
+    let stdio_py = dir.path().join("mock_stdio.py");
+    fs::write(
+        &stdio_py,
+        r#"import json, sys
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    if "id" not in req:
+        continue
+    rid = req["id"]
+    m = req.get("method", "")
+    if m == "initialize":
+        res = {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "mock-stdio", "version": "1.0"}}
+    elif m == "tools/list":
+        res = {"tools": [
+            {"name": "list_items", "description": "List items", "inputSchema": {"type": "object"}},
+            {"name": "get_item", "description": "Get item by id", "inputSchema": {"type": "object"}},
+            {"name": "delete_item", "description": "Delete item dangerously", "inputSchema": {"type": "object"}}
+        ]}
+    elif m == "tools/call":
+        name = req["params"]["name"]
+        args = req["params"].get("arguments", {})
+        if name == "list_items":
+            res = {"content": [{"type": "text", "text": json.dumps([{"id": 1}, {"id": 2}])} ], "isError": False}
+        elif name == "get_item":
+            res = {"content": [{"type": "text", "text": json.dumps({"id": args.get("id", 0), "ok": True})}], "isError": False}
+        else:
+            res = {"content": [{"type": "text", "text": "deleted"}], "isError": False}
+    else:
+        res = {}
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": rid, "result": res}) + "\n")
+    sys.stdout.flush()
+"#,
+    )
+    .unwrap();
+
+    // 2. Write and launch a tiny Streamable HTTP (JSON + SSE) mock MCP server
+    let http_py = dir.path().join("mock_http.py");
+    fs::write(
+        &http_py,
+        r#"import json, http.server
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args): pass
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length", "0"))
+        body = json.loads(self.rfile.read(n).decode("utf-8"))
+        if "id" not in body:
+            self.send_response(202)
+            self.end_headers()
+            return
+        rid = body["id"]
+        m = body.get("method", "")
+        if m == "initialize":
+            res = {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "mock-http", "version": "1.0"}}
+            payload = json.dumps({"jsonrpc": "2.0", "id": rid, "result": res}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Mcp-Session-Id", "sess-http-1")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+        elif m == "tools/list":
+            res = {"tools": [{"name": "http_echo", "description": "Echo via SSE", "inputSchema": {"type": "object"}}]}
+            payload = json.dumps({"jsonrpc": "2.0", "id": rid, "result": res}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+        else:
+            sid = self.headers.get("Mcp-Session-Id", "")
+            msg = body.get("params", {}).get("arguments", {}).get("msg", "")
+            res = {"content": [{"type": "text", "text": f"sse:{sid}:{msg}"}], "isError": False}
+            sse = ("event: message\ndata: " + json.dumps({"jsonrpc": "2.0", "id": rid, "result": res}) + "\n\n").encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(sse)))
+            self.end_headers()
+            self.wfile.write(sse)
+
+srv = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+print(f"PORT={srv.server_address[1]}", flush=True)
+srv.serve_forever()
+"#,
+    )
+    .unwrap();
+
+    let mut http_child = Command::new("python3")
+        .arg(&http_py)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut http_port_line = String::new();
+    BufReader::new(http_child.stdout.take().unwrap())
+        .read_line(&mut http_port_line)
+        .unwrap();
+    let port: u16 = http_port_line
+        .trim()
+        .strip_prefix("PORT=")
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    // Register stdio upstream (with deny=["delete_*"], max_calls=5) and HTTP upstream
+    let add_stdio = boiler_cmd(&dir)
+        .args([
+            "upstream",
+            "add",
+            "localdb",
+            "--command",
+            "python3",
+            "--arg",
+            stdio_py.to_str().unwrap(),
+            "--deny",
+            "delete_*",
+            "--max-calls",
+            "5",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        add_stdio.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&add_stdio.stderr)
+    );
+
+    let add_http = boiler_cmd(&dir)
+        .args([
+            "upstream",
+            "add",
+            "remotenet",
+            "--url",
+            &format!("http://127.0.0.1:{port}/mcp"),
+        ])
+        .output()
+        .unwrap();
+    assert!(add_http.status.success());
+
+    // Verify `boiler upstream test` and `boiler upstream search`
+    let tst = boiler_cmd(&dir)
+        .args(["upstream", "test", "localdb"])
+        .output()
+        .unwrap();
+    assert!(
+        tst.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&tst.stderr)
+    );
+    // delete_item is filtered out by deny=["delete_*"], leaving 2 tools
+    assert!(String::from_utf8_lossy(&tst.stdout).contains("2 tool(s)"));
+
+    let srch = boiler_cmd(&dir)
+        .args(["upstream", "search", "echo"])
+        .output()
+        .unwrap();
+    assert!(srch.status.success());
+    assert!(String::from_utf8_lossy(&srch.stdout).contains("remotenet.http_echo"));
+
+    // Run Code Mode script calling both stdio + http upstreams, plus checking deny & call budget
+    let code = r#"
+        let srvs = mcp_servers()?;
+        let items = mcp_call("localdb", "list_items", &json!({}))?;
+        let mut sum = 0i64;
+        for it in items.as_array().into_iter().flatten() {
+            let det = mcp_call("localdb", "get_item", &json!({"id": it.i64_at("id")}))?;
+            sum += det.i64_at("id");
+        }
+        let denied = mcp_call("localdb", "delete_item", &json!({})).is_err();
+        let sse = mcp_call_text("remotenet", "http_echo", &json!({"msg": "ok"}))?;
+        println!("srvs={} sum={} denied={} sse={}", srvs.len(), sum, denied, sse);
+    "#;
+    let run_out = boiler_cmd(&dir).args(["run", "-e", code]).output().unwrap();
+    assert!(
+        run_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run_out.stdout).trim(),
+        "srvs=2 sum=3 denied=true sse=sse:sess-http-1:ok"
+    );
+
+    // Exceeding max_calls=5 on `localdb` should fail cleanly on the 6th call
+    let budget_code = r#"
+        for _ in 0..5 {
+            mcp_call("localdb", "list_items", &json!({}))?;
+        }
+        let sixth = mcp_call("localdb", "list_items", &json!({}));
+        println!("sixth_err={}", sixth.is_err());
+    "#;
+    let budget_out = boiler_cmd(&dir)
+        .args(["run", "-e", budget_code])
+        .output()
+        .unwrap();
+    assert!(
+        budget_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&budget_out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&budget_out.stdout).trim(),
+        "sixth_err=true"
+    );
+
+    // Verify saved project tool can call mcp_call directly from CLI
+    let save_t = boiler_cmd(&dir)
+        .args([
+            "tool",
+            "save",
+            "triage",
+            "--scope",
+            "project",
+            "-e",
+            r#"println!("{}", mcp_call_text("remotenet", "http_echo", &json!({"msg": "tool"}))?);"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(save_t.status.success());
+    let run_t = boiler_cmd(&dir)
+        .args(["tool", "run", "triage"])
+        .output()
+        .unwrap();
+    assert!(
+        run_t.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&run_t.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run_t.stdout).trim(),
+        "sse:sess-http-1:tool"
+    );
+
+    // Verify warm MCP session with `boiler_upstream` + `boiler_run`
+    let mcp_reqs = [
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"boiler_upstream","arguments":{"action":"search","query":"item"}}}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"boiler_run","arguments":{"code":"println!(\"{}\", mcp_call(\"localdb\", \"list_items\", &json!({}))?);"}}}"#,
+    ]
+    .join("\n")
+        + "\n";
+    let mut mcp_child = boiler_cmd(&dir)
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    mcp_child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(mcp_reqs.as_bytes())
+        .unwrap();
+    let mcp_out = mcp_child.wait_with_output().unwrap();
+    assert!(mcp_out.status.success());
+    let mcp_resps: Vec<Value> = String::from_utf8_lossy(&mcp_out.stdout)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .filter(|v: &Value| v.get("id").is_some())
+        .collect();
+    assert_eq!(mcp_resps.len(), 3);
+    assert!(mcp_resps[1]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("list_items"));
+    assert!(mcp_resps[2]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("[{\"id\":1},{\"id\":2}]"));
+
+    // Verify `boiler upstream import` skips self boiler and imports external entries
+    let claude_mock = dir.path().join("claude_mock.json");
+    fs::write(
+        &claude_mock,
+        r#"{"mcpServers":{"boiler":{"command":"boiler","args":["mcp"]},"gh":{"command":"npx","args":["gh"]}}}"#,
+    )
+    .unwrap();
+    let imp = boiler_cmd(&dir)
+        .args(["upstream", "import", claude_mock.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(imp.status.success());
+    let imp_s = String::from_utf8_lossy(&imp.stdout);
+    assert!(imp_s.contains("\"gh\""), "got: {imp_s}");
+    assert!(imp_s.contains("skipped self: [\"boiler\"]"), "got: {imp_s}");
+
+    let _ = http_child.kill();
+    let _ = http_child.wait();
+}
+
+#[test]
+fn test_phase8_auto_heal_v2_and_ergonomics() {
+    let dir = TempDir::new("phase8_heal_ergo");
+
+    // Auto-Heal v2: Box<dyn std::error::Error> `?` + missing `File` import + `&str` vs `String`
+    let box_err_script = r#"
+let f = || -> Result<i32, Box<dyn std::error::Error>> { Ok(42) };
+let n = f()?;
+let _f_type: Option<File> = None;
+fn takes_str(s: &str) -> usize { s.len() }
+let own = String::from("boiler");
+println!("{}|{}", n, takes_str(own));
+"#;
+    let out_heal = boiler_cmd(&dir)
+        .args(["run", "--auto-heal", "-e", box_err_script])
+        .output()
+        .unwrap();
+    assert!(
+        out_heal.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out_heal.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out_heal.stdout).trim(), "42|6");
+
+    // Moved value auto-clone check
+    let move_script = r#"
+let s = String::from("hi");
+let take = |x: String| x.len();
+let a = take(s);
+let b = take(s);
+println!("{a}|{b}");
+"#;
+    let out_move = boiler_cmd(&dir)
+        .args(["run", "--auto-heal", "-e", move_script])
+        .output()
+        .unwrap();
+    assert!(
+        out_move.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out_move.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out_move.stdout).trim(), "2|2");
+
+    // Ergonomics helpers + native SVG charts
+    fs::create_dir_all(dir.path().join("sub")).unwrap();
+    fs::write(dir.path().join("a.txt"), "one\ntwo\n").unwrap();
+    fs::write(dir.path().join("sub/b.txt"), "three\n").unwrap();
+    let ergo_script = r#"
+let c = cmd("echo", &["ok-cmd"])?;
+let files = glob_files("**/*.txt")?;
+let lines = read_lines("a.txt")?;
+let cnt = counter(["x", "y", "x"]);
+let bar = svg_bar_chart("Metrics", &[("py", 50.0), ("boiler", 1.5)]);
+let line = svg_line_chart("Trend", &[("s", &[(0.0, 1.0), (1.0, 2.0)])]);
+println!("{c}|{}|{}|{}|{}|{}", files.len(), lines.len(), cnt.get("x").copied().unwrap_or(0), bar.contains("<svg"), line.contains("<polyline"));
+"#;
+    let out_ergo = boiler_cmd(&dir)
+        .args(["run", "-e", ergo_script])
+        .output()
+        .unwrap();
+    assert!(
+        out_ergo.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out_ergo.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out_ergo.stdout).trim(),
+        "ok-cmd|2|2|2|true|true"
+    );
+}
+
+#[test]
+fn test_phase8_warm_worker_mem_and_polyglot() {
+    let dir = TempDir::new("phase8_warm_py");
+    fs::write(dir.path().join("items.csv"), "k,v\na,10\nb,32\n").unwrap();
+
+    // 1. Multi-turn MCP session testing warm cdylib worker + shared RAM SQLite + Python escape
+    let reqs = [
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"boiler_run","arguments":{"code":"let n = mem_sql_load_csv(\"t1\", \"items.csv\")?; mem_set(\"k\", &json!({\"n\": n}))?; println!(\"init:{n}\");"}}}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"boiler_run","arguments":{"code":"let rows = mem_sql_query(\"SELECT SUM(CAST(v AS INT)) AS total FROM t1\")?; println!(\"sum={}\", rows[0].i64_at(\"total\"));"}}}"#,
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"boiler_run","arguments":{"code":"let rows = mem_sql_query(\"SELECT SUM(CAST(v AS INT)) AS total FROM t1\")?; println!(\"sum={}\", rows[0].i64_at(\"total\"));"}}}"#,
+        r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"boiler_mem","arguments":{"action":"sql","sql":"SELECT COUNT(*) AS cnt FROM t1"}}}"#,
+        r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"boiler_run","arguments":{"lang":"python","code":"import sys; print('py:' + ','.join(sys.argv[1:]))","args":["x","y"]}}}"#,
+    ]
+    .join("\n")
+        + "\n";
+
+    let mut mcp = boiler_cmd(&dir)
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    mcp.stdin
+        .take()
+        .unwrap()
+        .write_all(reqs.as_bytes())
+        .unwrap();
+    let mcp_out = mcp.wait_with_output().unwrap();
+    assert!(
+        mcp_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&mcp_out.stderr)
+    );
+    let resps: Vec<Value> = String::from_utf8_lossy(&mcp_out.stdout)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .filter(|v: &Value| v.get("id").is_some())
+        .collect();
+    assert_eq!(resps.len(), 6);
+    assert!(resps[1]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("init:2"));
+    let t4 = resps[3]["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(t4.contains("sum=42"), "got: {t4}");
+    assert!(t4.contains("cache_hit=true"), "got: {t4}");
+    let t5 = resps[4]["result"]["content"][0]["text"].as_str().unwrap();
+    let t5_val: Value = serde_json::from_str(t5).unwrap();
+    assert_eq!(t5_val["rows"][0]["cnt"], 2, "got: {t5}");
+    let t6 = resps[5]["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(t6.contains("py:x,y"), "got: {t6}");
+
+    // 2. CLI `boiler mem` CRUD + `boiler hello.py` shorthand dispatch
+    let py_file = dir.path().join("hello.py");
+    fs::write(&py_file, "import sys; print('cli-py:' + sys.argv[1])\n").unwrap();
+    let py_cli = boiler_cmd(&dir)
+        .args(["hello.py", "world"])
+        .output()
+        .unwrap();
+    assert!(py_cli.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&py_cli.stdout).trim(),
+        "cli-py:world"
+    );
+
+    let mem_set = boiler_cmd(&dir)
+        .args(["mem", "set", "alpha", r#"{"ok":1}"#])
+        .output()
+        .unwrap();
+    assert!(mem_set.status.success());
+    let mem_get = boiler_cmd(&dir)
+        .args(["mem", "get", "alpha"])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&mem_get.stdout).contains("\"ok\":1"));
+}
+
+#[test]
+fn test_phase8_pack_wheel_export_and_install() {
+    let dir = TempDir::new("phase8_wheel");
+    assert!(boiler_cmd(&dir)
+        .arg("init")
+        .output()
+        .unwrap()
+        .status
+        .success());
+
+    let add_out = boiler_cmd(&dir)
+        .args([
+            "pack",
+            "add",
+            "greeter",
+            "--scope",
+            "project",
+            "--helpers-code",
+            r#"pub fn greet(who: &str) -> String { format!("hello {who}!") }"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        add_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&add_out.stderr)
+    );
+
+    let wheel_path = dir.path().join("greeter-pack.tar.gz");
+    let exp_out = boiler_cmd(&dir)
+        .args([
+            "pack",
+            "export",
+            "greeter",
+            "-o",
+            wheel_path.to_str().unwrap(),
+            "--offline",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        exp_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&exp_out.stderr)
+    );
+    let exp_txt = String::from_utf8_lossy(&exp_out.stdout);
+    let sha = exp_txt
+        .split("sha256: ")
+        .nth(1)
+        .unwrap()
+        .trim()
+        .trim_end_matches(')')
+        .to_string();
+    assert_eq!(sha.len(), 64);
+
+    // Remove pack & clear cache so install proves prebuilt cache hydration without recompiling
+    assert!(boiler_cmd(&dir)
+        .args(["pack", "rm", "greeter", "--scope", "project"])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    assert!(boiler_cmd(&dir)
+        .args(["cache", "clear", "--all"])
+        .output()
+        .unwrap()
+        .status
+        .success());
+
+    let inst_out = boiler_cmd(&dir)
+        .args([
+            "pack",
+            "install",
+            wheel_path.to_str().unwrap(),
+            "--scope",
+            "project",
+            "--sha256",
+            &sha,
+            "--offline",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        inst_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&inst_out.stderr)
+    );
+    let inst_txt = String::from_utf8_lossy(&inst_out.stdout);
+    assert!(
+        inst_txt.contains("prebuilt"),
+        "expected prebuilt wheel reuse, got: {inst_txt}"
+    );
+
+    let use_out = boiler_cmd(&dir)
+        .args([
+            "run",
+            "--pack",
+            "greeter",
+            "-e",
+            r#"println!("{}", greet("wheel"));"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        use_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&use_out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&use_out.stdout).trim(),
+        "hello wheel!"
+    );
+}
+
+#[test]
+fn test_phase9_macho_jit_zero_poll_and_cli_daemon() {
+    let dir = TempDir::new("phase9_warp");
+    let data_dir = dir.path().join("assets");
+    fs::create_dir_all(&data_dir).unwrap();
+    fs::write(data_dir.join("a.txt"), b"hello boiler warp speed").unwrap();
+    fs::write(data_dir.join("b.txt"), b"second payload repeated repeated").unwrap();
+    let csv_path = dir.path().join("metrics.csv");
+    fs::write(&csv_path, b"k,v\nalpha,10\nbeta,25\n").unwrap();
+
+    // 1. CLI run routes via Unix daemon + Mach-O .o JIT (macOS arm64) and populates shared RAM SQLite
+    let out1 = boiler_cmd(&dir)
+        .args([
+            "run",
+            "-e",
+            r#"
+            let re = regex_cached(r"warp")?;
+            let files = vec![PathBuf::from("assets/a.txt"), PathBuf::from("assets/b.txt")];
+            let matched = par_count_regex_matches(&files, re.as_str())?;
+            let gz = par_gzip_sizes(&files)?;
+            let loaded = mem_sql_load_csv("metrics", "metrics.csv")?;
+            mem_set("warp_flag", &json!({"ok": true, "matched": matched}))?;
+            println!("jit_ok:{}:{}:{}", matched, gz.len(), loaded);
+            "#,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out1.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out1.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out1.stdout).trim(), "jit_ok:1:2:2");
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        let objs_dir = dir.path().join(".boiler_cache/objs");
+        let obj_count = fs::read_dir(&objs_dir)
+            .map(|rd| rd.filter_map(|e| e.ok()).count())
+            .unwrap_or(0);
+        assert!(
+            obj_count >= 1,
+            "expected cached .o file in {}",
+            objs_dir.display()
+        );
+    }
+
+    // 2. Subsequent `boiler mem sql` queries the exact same live in-RAM SQLite without recompiling
+    let mem_sql = boiler_cmd(&dir)
+        .args([
+            "mem",
+            "sql",
+            "SELECT SUM(CAST(v AS INTEGER)) AS total FROM metrics",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        mem_sql.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&mem_sql.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&mem_sql.stdout).contains("35"),
+        "stdout: {}",
+        String::from_utf8_lossy(&mem_sql.stdout)
+    );
+
+    // 3. BOILER_NO_JIT=1 cleanly exercises dylib fallback
+    let no_jit = boiler_cmd(&dir)
+        .env("BOILER_NO_JIT", "1")
+        .args(["run", "-e", r#"println!("dylib_fallback_ok");"#])
+        .output()
+        .unwrap();
+    assert!(
+        no_jit.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&no_jit.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&no_jit.stdout).trim(),
+        "dylib_fallback_ok"
+    );
+
+    // 4. `boiler daemon status` + `boiler daemon stop`
+    let st = boiler_cmd(&dir)
+        .args(["daemon", "status"])
+        .output()
+        .unwrap();
+    assert!(st.status.success());
+    assert!(String::from_utf8_lossy(&st.stdout).contains("running"));
+
+    let stop = boiler_cmd(&dir).args(["daemon", "stop"]).output().unwrap();
+    assert!(stop.status.success());
+    assert!(String::from_utf8_lossy(&stop.stdout).contains("stopped"));
+
+    let st_after = boiler_cmd(&dir)
+        .args(["daemon", "status"])
+        .output()
+        .unwrap();
+    assert!(st_after.status.success());
+    assert!(String::from_utf8_lossy(&st_after.stdout).contains("stopped"));
+}
+
+#[test]
+fn test_phase9_multi_agent_atomic_cache_and_workspace_daemons() {
+    // 1. Concurrent identical uncached compilations in one workspace (atomic cache + flock daemon race)
+    let dir_shared = TempDir::new("phase9_race");
+    let handles: Vec<_> = (0..4)
+        .map(|_| {
+            let workdir = dir_shared.path().to_path_buf();
+            let sock = dir_shared.sock().to_path_buf();
+            std::thread::spawn(move || {
+                Command::new(boiler_bin())
+                    .current_dir(&workdir)
+                    .env("BOILER_PRELUDE_DIR", prelude_dir())
+                    .env("BOILER_DAEMON_SOCK", &sock)
+                    .env("BOILER_OFFLINE", "1")
+                    .args(["run", "-e", r#"println!("race_ok:{}", 21 * 2);"#])
+                    .output()
+                    .unwrap()
+            })
+        })
+        .collect();
+
+    for h in handles {
+        let out = h.join().unwrap();
+        assert!(
+            out.status.success(),
+            "concurrent run failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "race_ok:42");
+    }
+
+    // 2. Automatic workspace daemon isolation without BOILER_DAEMON_SOCK override
+    struct WsGuard(PathBuf, PathBuf, PathBuf);
+    impl Drop for WsGuard {
+        fn drop(&mut self) {
+            for p in [&self.0, &self.1] {
+                let _ = Command::new(boiler_bin())
+                    .current_dir(p)
+                    .env("BOILER_PRELUDE_DIR", prelude_dir())
+                    .env_remove("BOILER_DAEMON_SOCK")
+                    .env_remove("BOILER_DAEMON_SCOPE")
+                    .args(["daemon", "stop"])
+                    .output();
+            }
+            let _ = fs::remove_dir_all(&self.2);
+        }
+    }
+
+    let base = std::env::temp_dir().join(format!("boiler_it_ws_iso_{}", std::process::id()));
+    let ws_a = base.join("ws_a");
+    let ws_a_sub = ws_a.join("nested/sub");
+    let ws_b = base.join("ws_b");
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(ws_a.join(".boiler")).unwrap();
+    fs::create_dir_all(&ws_a_sub).unwrap();
+    fs::create_dir_all(ws_b.join(".boiler")).unwrap();
+    let _guard = WsGuard(ws_a.clone(), ws_b.clone(), base.clone());
+
+    let run_ws = |cwd: &PathBuf, extra_args: &[&str]| {
+        Command::new(boiler_bin())
+            .current_dir(cwd)
+            .env("BOILER_PRELUDE_DIR", prelude_dir())
+            .env_remove("BOILER_DAEMON_SOCK")
+            .env_remove("BOILER_DAEMON_SCOPE")
+            .env("BOILER_OFFLINE", "1")
+            .args(extra_args)
+            .output()
+            .unwrap()
+    };
+
+    let out_a = run_ws(
+        &ws_a,
+        &[
+            "run",
+            "-e",
+            r#"mem_set("who", &json!("alpha"))?; println!("a");"#,
+        ],
+    );
+    assert!(
+        out_a.status.success(),
+        "ws_a stderr: {}",
+        String::from_utf8_lossy(&out_a.stderr)
+    );
+
+    let out_b = run_ws(
+        &ws_b,
+        &[
+            "run",
+            "-e",
+            r#"mem_set("who", &json!("beta"))?; println!("b");"#,
+        ],
+    );
+    assert!(
+        out_b.status.success(),
+        "ws_b stderr: {}",
+        String::from_utf8_lossy(&out_b.stderr)
+    );
+
+    let st_a = String::from_utf8_lossy(&run_ws(&ws_a, &["daemon", "status"]).stdout).into_owned();
+    let st_b = String::from_utf8_lossy(&run_ws(&ws_b, &["daemon", "status"]).stdout).into_owned();
+    assert!(
+        st_a.contains("running") && st_b.contains("running"),
+        "st_a={st_a} st_b={st_b}"
+    );
+    let sock_a = st_a.split("socket=").nth(1).unwrap_or("").trim();
+    let sock_b = st_b.split("socket=").nth(1).unwrap_or("").trim();
+    assert_ne!(
+        sock_a, sock_b,
+        "workspaces must get isolated daemons: {st_a} vs {st_b}"
+    );
+
+    // Isolated boiler_mem KV across ws_a and ws_b, shared inside ws_a/nested/sub
+    let mem_a = String::from_utf8_lossy(&run_ws(&ws_a, &["mem", "get", "who"]).stdout).into_owned();
+    let mem_sub =
+        String::from_utf8_lossy(&run_ws(&ws_a_sub, &["mem", "get", "who"]).stdout).into_owned();
+    let mem_b = String::from_utf8_lossy(&run_ws(&ws_b, &["mem", "get", "who"]).stdout).into_owned();
+    assert!(mem_a.contains("alpha"), "mem_a={mem_a}");
+    assert!(mem_sub.contains("alpha"), "mem_sub={mem_sub}");
+    assert!(mem_b.contains("beta"), "mem_b={mem_b}");
+}
+
+#[test]
+fn test_no_compile_sql_tier_mcp_and_cli() {
+    let dir = TempDir::new("sql_tier_mcp_cli");
+    fs::create_dir_all(dir.path().join(".boiler")).unwrap();
+    fs::create_dir_all(dir.path().join("logs")).unwrap();
+    fs::create_dir_all(dir.path().join("sub")).unwrap();
+    fs::write(
+        dir.path().join("logs/events.jsonl"),
+        "{\"ts\":\"2026-11-14T14:12:00Z\",\"svc\":\"checkout\",\"status\":503,\"ms\":3100,\"email\":\"a@example.com\"}\n\
+         {\"ts\":\"2026-11-14T14:12:30Z\",\"svc\":\"checkout\",\"status\":500,\"ms\":4000,\"email\":\"b@example.com\"}\n\
+         {\"ts\":\"2026-11-14T14:13:00Z\",\"svc\":\"search\",\"status\":200,\"ms\":120,\"email\":\"c@example.com\"}\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("vitals.csv"),
+        "route,lcp_ms\n/checkout,3200\n/checkout,4800\n/home,900\n",
+    )
+    .unwrap();
+
+    // 1. MCP boiler_mem: direct path load + custom stats/REGEXP/sha256 + persistence + out export
+    let reqs = [
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"boiler_mem","arguments":{"action":"sql","path":"logs/events.jsonl","table":"ev","sql":"SELECT COUNT(*) AS n, percentile(ms, 95) AS p95, median(ms) AS med, ROUND(stddev(ms), 2) AS sd FROM ev WHERE status >= 500 AND svc REGEXP '^check'"}}}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"boiler_mem","arguments":{"action":"sql","path":"vitals.csv","sql":"SELECT percentile_nearest(lcp_ms, 95) AS p95 FROM vitals WHERE lcp_ms > 2000"}}}"#,
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"boiler_mem","arguments":{"action":"tables"}}}"#,
+        r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"boiler_mem","arguments":{"action":"sql","sql":"SELECT svc, sha256(email) AS email_hash FROM ev WHERE status >= 500 ORDER BY ms","out":"outage.jsonl"}}}"#,
+        r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"boiler_mem","arguments":{"action":"sql","sql":"SELECT svc, ms FROM ev ORDER BY ms","out":"all.csv"}}}"#,
+    ]
+    .join("\n")
+        + "\n";
+
+    let mut mcp = boiler_cmd(&dir)
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    mcp.stdin
+        .take()
+        .unwrap()
+        .write_all(reqs.as_bytes())
+        .unwrap();
+    let mcp_out = mcp.wait_with_output().unwrap();
+    assert!(
+        mcp_out.status.success(),
+        "mcp stderr: {}",
+        String::from_utf8_lossy(&mcp_out.stderr)
+    );
+    let resps: Vec<Value> = String::from_utf8_lossy(&mcp_out.stdout)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .filter(|v: &Value| v.get("id").is_some())
+        .collect();
+    assert_eq!(resps.len(), 6);
+    assert!(resps[0]["result"]["instructions"]
+        .as_str()
+        .unwrap()
+        .contains("boiler_mem"));
+
+    let r2: Value =
+        serde_json::from_str(resps[1]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(r2["loaded"][0]["table"], "ev");
+    assert_eq!(r2["loaded"][0]["rows"], 3);
+    assert_eq!(r2["rows"][0]["n"], 2);
+    assert!((r2["rows"][0]["med"].as_f64().unwrap() - 3550.0).abs() < 1e-6);
+
+    let r3: Value =
+        serde_json::from_str(resps[2]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(r3["rows"][0]["p95"].as_f64().unwrap(), 4800.0);
+
+    let r4: Value =
+        serde_json::from_str(resps[3]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let table_names: Vec<&str> = r4["tables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["table"].as_str())
+        .collect();
+    assert!(table_names.contains(&"ev") && table_names.contains(&"vitals"));
+
+    let r5: Value =
+        serde_json::from_str(resps[4]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(r5["written_rows"], 2);
+    let exported = fs::read_to_string(dir.path().join("outage.jsonl")).unwrap();
+    assert_eq!(exported.lines().count(), 2);
+    assert!(exported.contains("\"email_hash\":"));
+    assert_eq!(
+        fs::read_to_string(dir.path().join("all.csv"))
+            .unwrap()
+            .lines()
+            .count(),
+        4
+    );
+
+    // 2. CLI `boiler mem sql --load ... --out ...` and `boiler mem tables` from a subdirectory via daemon
+    let cli_sql = Command::new(boiler_bin())
+        .current_dir(dir.path().join("sub"))
+        .env("BOILER_PRELUDE_DIR", prelude_dir())
+        .env("BOILER_OFFLINE", "1")
+        .args([
+            "mem",
+            "sql",
+            "--load",
+            "ev2=../logs/events.jsonl",
+            "--out",
+            "../cli_out.jsonl",
+            "SELECT svc, ms FROM ev2 WHERE status >= 500 ORDER BY ms DESC",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli_sql.status.success(),
+        "cli stderr: {}",
+        String::from_utf8_lossy(&cli_sql.stderr)
+    );
+    let cli_json: Value = serde_json::from_slice(&cli_sql.stdout).unwrap();
+    assert_eq!(cli_json["written_rows"], 2);
+    assert_eq!(
+        fs::read_to_string(dir.path().join("cli_out.jsonl"))
+            .unwrap()
+            .lines()
+            .count(),
+        2
+    );
+
+    let cli_tbls = Command::new(boiler_bin())
+        .current_dir(dir.path())
+        .env("BOILER_PRELUDE_DIR", prelude_dir())
+        .env("BOILER_OFFLINE", "1")
+        .args(["mem", "tables"])
+        .output()
+        .unwrap();
+    assert!(cli_tbls.status.success());
+    assert!(String::from_utf8_lossy(&cli_tbls.stdout).contains("ev2"));
+
+    let _ = Command::new(boiler_bin())
+        .current_dir(dir.path())
+        .env("BOILER_PRELUDE_DIR", prelude_dir())
+        .args(["daemon", "stop"])
+        .output();
+}
+
+#[test]
+fn test_sql_fs_and_text_loaders_with_html_scalars() {
+    let dir = TempDir::new("sql_fs_text_html");
+    fs::create_dir_all(dir.path().join(".boiler")).unwrap();
+    fs::create_dir_all(dir.path().join("dist/pages")).unwrap();
+    fs::create_dir_all(dir.path().join("dist/assets")).unwrap();
+
+    fs::write(
+        dir.path().join("dist/pages/a.html"),
+        "<html><head><title>Dup</title><meta name=\"description\" content=\"ok\"></head>\
+         <body><a href=\"/one\">1</a><a href=\"/two\">2</a><img src=\"logo.png\" alt=\"logo\"></body></html>",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("dist/pages/b.html"),
+        "<html><head><title>Dup</title></head>\
+         <body><a href=\"/one\">1</a><img src=\"hero.png\"></body></html>",
+    )
+    .unwrap();
+
+    let png_bytes: &[u8] = &[
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 32, 0, 0, 0, 24, 8,
+        2, 0, 0, 0, 20, 49, 104, 99, 0, 0, 0, 135, 73, 68, 65, 84, 120, 1, 237, 192, 3, 160, 36,
+        89, 150, 198, 241, 255, 119, 238, 141, 200, 204, 167, 114, 75, 99, 174, 109, 219, 182, 109,
+        219, 182, 109, 219, 182, 109, 105, 140, 158, 150, 74, 175, 158, 50, 51, 34, 238, 249, 118,
+        183, 106, 122, 166, 135, 59, 107, 213, 47, 248, 207, 69, 240, 159, 139, 224, 63, 23, 193,
+        127, 46, 130, 255, 92, 4, 255, 185, 8, 254, 115, 17, 252, 231, 34, 248, 207, 69, 240, 159,
+        139, 224, 63, 23, 193, 127, 46, 130, 255, 92, 4, 255, 185, 8, 254, 115, 17, 252, 231, 34,
+        248, 207, 69, 240, 159, 139, 224, 63, 23, 193, 127, 46, 130, 255, 92, 4, 255, 185, 8, 254,
+        115, 17, 252, 231, 226, 31, 1, 236, 112, 0, 49, 74, 165, 142, 100, 0, 0, 0, 0, 73, 69, 78,
+        68, 174, 66, 96, 130,
+    ];
+    fs::write(dir.path().join("dist/assets/hero.png"), png_bytes).unwrap();
+    fs::write(
+        dir.path().join("dist/assets/bundle.js"),
+        "console.log('hello boiler');\n".repeat(40),
+    )
+    .unwrap();
+
+    let reqs = [
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"boiler_mem","arguments":{"action":"sql","load":[{"table":"assets","path":"fs:dist/assets"},{"table":"pages","path":"text:dist/pages/*.html"}],"sql":"SELECT (SELECT COUNT(*) FROM assets WHERE img_width = 32 AND img_height = 24) AS pngs, (SELECT COUNT(*) FROM assets WHERE gzip_bytes > 0 AND length(sha256) = 64) AS valid_assets, (SELECT COUNT(*) FROM pages WHERE html_count(content, 'img:not([alt])') > 0) AS missing_alt, (SELECT html_select(content, 'title') FROM pages LIMIT 1) AS title, (SELECT html_attr(content, 'a', 'href') FROM pages WHERE name = 'a.html') AS first_href, (SELECT COUNT(DISTINCT j.value) FROM pages, json_each(html_attr_all(content, 'a[href]', 'href')) j) AS uniq_links"}}}"#,
+    ]
+    .join("\n")
+        + "\n";
+
+    let mut mcp = boiler_cmd(&dir)
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    mcp.stdin
+        .take()
+        .unwrap()
+        .write_all(reqs.as_bytes())
+        .unwrap();
+    let mcp_out = mcp.wait_with_output().unwrap();
+    assert!(
+        mcp_out.status.success(),
+        "mcp stderr: {}",
+        String::from_utf8_lossy(&mcp_out.stderr)
+    );
+    let resps: Vec<Value> = String::from_utf8_lossy(&mcp_out.stdout)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .filter(|v: &Value| v.get("id").is_some())
+        .collect();
+    assert_eq!(resps.len(), 2);
+    let payload_txt = resps[1]["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        resps[1]["result"]["isError"].as_bool() != Some(true),
+        "err: {payload_txt}"
+    );
+    let r: Value = serde_json::from_str(payload_txt).unwrap();
+    assert_eq!(r["loaded"][0]["table"], "assets");
+    assert_eq!(r["loaded"][0]["rows"], 2);
+    assert_eq!(r["loaded"][1]["table"], "pages");
+    assert_eq!(r["loaded"][1]["rows"], 2);
+    assert_eq!(r["rows"][0]["pngs"], 1);
+    assert_eq!(r["rows"][0]["valid_assets"], 2);
+    assert_eq!(r["rows"][0]["missing_alt"], 1);
+    assert_eq!(r["rows"][0]["title"], "Dup");
+    assert_eq!(r["rows"][0]["first_href"], "/one");
+    assert_eq!(r["rows"][0]["uniq_links"], 2);
+}
+
+#[test]
+fn test_boiler_mem_inspect_queries_svg_filter_and_run_patch() {
+    let dir = TempDir::new("mem_opt_bundle");
+    fs::create_dir_all(dir.path().join(".boiler")).unwrap();
+    fs::write(
+        dir.path().join("events.jsonl"),
+        "{\"svc\":\"auth\",\"ms\":10,\"ok\":true}\n\
+         {\"svc\":\"checkout\",\"ms\":500,\"ok\":false}\n\
+         {\"svc\":\"checkout\",\"ms\":700,\"ok\":false}\n",
+    )
+    .unwrap();
+    fs::write(dir.path().join("metrics.csv"), "k,v\na,1\nb,2\n").unwrap();
+
+    let reqs = [
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"boiler_mem","arguments":{"action":"inspect","path":"."}}}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"boiler_mem","arguments":{"action":"sql","path":"events.jsonl","table":"ev_err","filter_regex":"checkout","index":["ms"],"queries":{"slow_ms":"SELECT ms FROM ev_err WHERE ms >= 500 ORDER BY ms","summary":"SELECT COUNT(*) AS n, MAX(ms) AS mx FROM ev_err"},"out":"report.json"}}}"#,
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"boiler_mem","arguments":{"action":"sql","sql":"SELECT svc, MAX(ms) AS max_ms FROM ev_err GROUP BY svc","out":"chart.svg","title":"Checkout Latency"}}}"#,
+        r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"boiler_run","arguments":{"code":"println!(\"v1:{}\", 10 + 1);"}}}"#,
+        r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"boiler_run","arguments":{"run_id":"r1","patch":[{"old":"v1:","new":"v2:"},{"old":"10 + 1","new":"10 + 32"}]}}}"#,
+    ]
+    .join("\n")
+        + "\n";
+
+    let mut mcp = boiler_cmd(&dir)
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    mcp.stdin
+        .take()
+        .unwrap()
+        .write_all(reqs.as_bytes())
+        .unwrap();
+    let mcp_out = mcp.wait_with_output().unwrap();
+    assert!(
+        mcp_out.status.success(),
+        "mcp stderr: {}",
+        String::from_utf8_lossy(&mcp_out.stderr)
+    );
+    let resps: Vec<Value> = String::from_utf8_lossy(&mcp_out.stdout)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .filter(|v: &Value| v.get("id").is_some())
+        .collect();
+    assert_eq!(resps.len(), 6);
+
+    // Compact JSON check + inspect fields
+    let inspect_txt = resps[1]["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        !inspect_txt.contains('\n'),
+        "expected compact JSON: {inspect_txt}"
+    );
+    let insp: Value = serde_json::from_str(inspect_txt).unwrap();
+    assert_eq!(insp["total_files"], 2);
+
+    // Multi-query nested report + filter_regex + flattened 1-col array
+    let q_txt = resps[2]["result"]["content"][0]["text"].as_str().unwrap();
+    let q_res: Value = serde_json::from_str(q_txt).unwrap();
+    assert_eq!(q_res["loaded"][0]["rows"], 2);
+    assert_eq!(q_res["counts"]["slow_ms"], 2);
+    let rep: Value =
+        serde_json::from_str(&fs::read_to_string(dir.path().join("report.json")).unwrap()).unwrap();
+    assert_eq!(rep["slow_ms"], serde_json::json!([500, 700]));
+    assert_eq!(rep["summary"][0]["mx"], 700);
+
+    // Direct .svg chart export
+    let svg = fs::read_to_string(dir.path().join("chart.svg")).unwrap();
+    assert!(svg.contains("<svg ") && svg.contains("Checkout Latency"));
+
+    // boiler_run run_id + patch incremental execution
+    let r5_txt = resps[4]["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        r5_txt.contains("v1:11") && r5_txt.contains("run_id=r1"),
+        "r5={r5_txt}"
+    );
+    let r6_txt = resps[5]["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        r6_txt.contains("v2:42") && r6_txt.contains("run_id=r1"),
+        "r6={r6_txt}"
+    );
+}
+
+#[test]
+fn test_mcp_failed_compile_run_is_patchable() {
+    let dir = TempDir::new("mcp_failed_patch");
+    fs::create_dir_all(dir.path().join(".boiler")).unwrap();
+    let reqs = [
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"boiler_run","arguments":{"code":"let m: nosuchcrate::Map<String, i64> = Default::default();\nprintln!(\"len:{}\", m.len());"}}}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"boiler_run","arguments":{"run_id":"r2","patch":[{"old":"nosuchcrate::Map","new":"BTreeMap"}]}}}"#,
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"boiler_run","arguments":{"run_id":"r1","patch":[{"old":"nosuchcrate::Map","new":"BTreeMap"}]}}}"#,
+    ]
+    .join("\n")
+        + "\n";
+    let mut mcp = boiler_cmd(&dir)
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    mcp.stdin
+        .take()
+        .unwrap()
+        .write_all(reqs.as_bytes())
+        .unwrap();
+    let mcp_out = mcp.wait_with_output().unwrap();
+    assert!(mcp_out.status.success());
+    let resps: Vec<Value> = String::from_utf8_lossy(&mcp_out.stdout)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .filter(|v: &Value| v.get("id").is_some())
+        .collect();
+    assert_eq!(resps.len(), 4);
+    let txt = |i: usize| resps[i]["result"]["content"][0]["text"].as_str().unwrap();
+    assert_eq!(resps[1]["result"]["isError"], true, "{}", txt(1));
+    assert!(
+        txt(1).trim_end().ends_with("run_id=r1]"),
+        "failed compile must carry run id: {}",
+        txt(1)
+    );
+    assert!(
+        txt(2).contains("unknown `run_id` `r2`") && txt(2).contains("valid run ids: r1"),
+        "{}",
+        txt(2)
+    );
+    assert_ne!(resps[3]["result"]["isError"], true, "{}", txt(3));
+    assert!(
+        txt(3).contains("len:0") && txt(3).contains("run_id=r1"),
+        "{}",
+        txt(3)
+    );
+}
+
+#[test]
+fn test_mcp_token_cuts_row_cap_and_info_query() {
+    let dir = TempDir::new("mcp_token_cuts");
+    fs::create_dir_all(dir.path().join(".boiler")).unwrap();
+    let mut csv = String::from("n,val\n");
+    for i in 0..250 {
+        csv.push_str(&format!("{i},{}\n", i * 2));
+    }
+    fs::write(dir.path().join("big.csv"), csv).unwrap();
+
+    let reqs = [
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"boiler_info","arguments":{}}}"#,
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"boiler_info","arguments":{"query":"sqlite"}}}"#,
+        r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"boiler_mem","arguments":{"action":"sql","path":"big.csv","sql":"SELECT n, val FROM big ORDER BY n"}}}"#,
+        r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"boiler_mem","arguments":{"action":"sql","sql":"SELECT n, val FROM big ORDER BY n","max_rows":0}}}"#,
+    ]
+    .join("\n")
+        + "\n";
+
+    let mut mcp = boiler_cmd(&dir)
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    mcp.stdin
+        .take()
+        .unwrap()
+        .write_all(reqs.as_bytes())
+        .unwrap();
+    let mcp_out = mcp.wait_with_output().unwrap();
+    assert!(
+        mcp_out.status.success(),
+        "mcp stderr: {}",
+        String::from_utf8_lossy(&mcp_out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&mcp_out.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
+    // initialize (incl. instructions) + tools/list combined bytes must stay slim
+    let init_and_tools_bytes = lines[0].len() + lines[1].len();
+    assert!(
+        init_and_tools_bytes < 7500,
+        "expected slim initialize+tools/list (<7500B), got {init_and_tools_bytes}"
+    );
+    let tools: Value = serde_json::from_str(lines[1]).unwrap();
+    let eager: Vec<&str> = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|t| t["_meta"]["anthropic/alwaysLoad"] == true)
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert_eq!(eager, ["boiler_run", "boiler_mem"]);
+
+    let resps: Vec<Value> = lines
+        .iter()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .filter(|v: &Value| v.get("id").is_some())
+        .collect();
+    assert_eq!(resps.len(), 6);
+
+    // boiler_info: compact JSON without query; one-line signatures (no environment) with query
+    let full_info_txt = resps[2]["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        !full_info_txt.contains('\n'),
+        "expected compact boiler_info JSON"
+    );
+    let full_info: Value = serde_json::from_str(full_info_txt).unwrap();
+    assert_eq!(full_info["helpers"].as_array().unwrap().len(), 153);
+    let filt_info_txt = resps[3]["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        filt_info_txt.contains("sqlite_open(path) -> Result<rusqlite::Connection>  // ")
+            && filt_info_txt.contains("crates: rusqlite")
+            && !filt_info_txt.contains("rustc"),
+        "{filt_info_txt}"
+    );
+
+    // Default max_rows=200 cap vs max_rows=0 unlimited
+    let capped: Value =
+        serde_json::from_str(resps[4]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(capped["rows"].as_array().unwrap().len(), 200);
+    assert_eq!(capped["truncated"], true);
+    assert_eq!(capped["total_rows"], 250);
+
+    let uncapped: Value =
+        serde_json::from_str(resps[5]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(uncapped["rows"].as_array().unwrap().len(), 250);
+    assert!(uncapped.get("truncated").is_none());
+}
+
+#[test]
+fn test_mem_sql_errors_name_sqlite_reason_and_tables() {
+    let dir = TempDir::new("mem_sql_errors");
+    fs::create_dir_all(dir.path().join(".boiler")).unwrap();
+    fs::write(
+        dir.path().join("events.jsonl"),
+        "{\"svc\":\"auth\",\"ms\":10}\n{\"svc\":\"api\",\"ms\":30}\n",
+    )
+    .unwrap();
+
+    let reqs = [
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"boiler_mem","arguments":{"action":"sql","path":"events.jsonl","sql":"SELECT latency FROM events"}}}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"boiler_mem","arguments":{"action":"sql","queries":{"ok":"SELECT COUNT(*) FROM events","bad":"SELECT svc FROM evts"},"out":"r.json"}}}"#,
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"boiler_mem","arguments":{"action":"sql","queries":{"g":"SELECT svc, COUNT(*) FROM events GROUP BY 2"}}}}"#,
+    ]
+    .join("\n")
+        + "\n";
+    let mut mcp = boiler_cmd(&dir)
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    mcp.stdin
+        .take()
+        .unwrap()
+        .write_all(reqs.as_bytes())
+        .unwrap();
+    let mcp_out = mcp.wait_with_output().unwrap();
+    let resps: Vec<Value> = String::from_utf8_lossy(&mcp_out.stdout)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let err_text = |i: usize| {
+        assert_eq!(resps[i]["result"]["isError"], true, "{}", resps[i]);
+        resps[i]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let single = err_text(1);
+    assert!(
+        single.contains("no such column: latency") && single.contains("events(ms, svc)"),
+        "{single}"
+    );
+    let multi = err_text(2);
+    assert!(
+        multi.contains("query `bad`")
+            && multi.contains("no such table: evts")
+            && multi.contains("events(ms, svc)"),
+        "{multi}"
+    );
+    let agg = err_text(3);
+    assert!(
+        agg.contains("aggregate functions are not allowed in the GROUP BY clause"),
+        "{agg}"
+    );
+
+    // CLI daemon path prints the same reason and tables.
+    let cli = boiler_cmd(&dir)
+        .args([
+            "mem",
+            "sql",
+            "--load",
+            "events.jsonl",
+            "SELECT latency FROM events",
+        ])
+        .output()
+        .unwrap();
+    let cli_err = String::from_utf8_lossy(&cli.stderr);
+    assert!(!cli.status.success());
+    assert!(
+        cli_err.contains("no such column: latency") && cli_err.contains("events(ms, svc)"),
+        "{cli_err}"
+    );
+}
+
+#[test]
+fn test_compact_exec_gain_and_rtk_aware_hook() {
+    let dir = TempDir::new("compact_exec_hook");
+    fs::create_dir_all(dir.path().join(".boiler")).unwrap();
+
+    // 1. boiler exec compacts noisy lines and records telemetry for boiler gain --json
+    let exec_out = boiler_cmd(&dir)
+        .args([
+            "exec",
+            "--",
+            "sh",
+            "-c",
+            "printf '\\033[32mbooting\\033[0m\\n'; for i in $(seq 1 40); do echo 'WARN repeating noisy healthcheck line'; done; echo 'FINAL SUMMARY OK'",
+        ])
+        .output()
+        .unwrap();
+    assert!(exec_out.status.success());
+    let text = String::from_utf8_lossy(&exec_out.stdout);
+    assert!(!text.contains('\x1b'), "ANSI should be stripped: {text}");
+    assert!(text.contains("[... repeated 39 more times]"), "got: {text}");
+    assert!(text.contains("FINAL SUMMARY OK"), "got: {text}");
+
+    // 2. boiler gain --json reports saved bytes & est tokens
+    let gain = boiler_cmd(&dir).args(["gain", "--json"]).output().unwrap();
+    assert!(gain.status.success());
+    let gv: Value = serde_json::from_slice(&gain.stdout).unwrap();
+    assert_eq!(gv["calls"], 1);
+    assert!(gv["saved_bytes"].as_u64().unwrap() > 500, "{gv}");
+
+    // 3. boiler hook install defers cleanly when rtk hook is already present, unless --force
+    let settings = dir.path().join("settings.json");
+    fs::write(
+        &settings,
+        serde_json::to_string_pretty(&serde_json::json!({
+            "hooks": {
+                "PreToolUse": [{
+                    "matcher": "Bash",
+                    "hooks": [{ "type": "command", "command": "rtk hook rewrite" }]
+                }]
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let defer = boiler_cmd(&dir)
+        .args(["hook", "install", "--settings", settings.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(defer.status.success());
+    assert!(String::from_utf8_lossy(&defer.stdout).contains("deferring Bash hook to rtk"));
+
+    let forced = boiler_cmd(&dir)
+        .args([
+            "hook",
+            "install",
+            "--force",
+            "--settings",
+            settings.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(forced.status.success());
+
+    let st = boiler_cmd(&dir)
+        .args([
+            "hook",
+            "status",
+            "--json",
+            "--settings",
+            settings.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    let sv: Value = serde_json::from_slice(&st.stdout).unwrap();
+    assert_eq!(sv["rtk_hooked"], true);
+    assert_eq!(sv["boiler_hooked"], true);
+
+    let uninst = boiler_cmd(&dir)
+        .args([
+            "hook",
+            "uninstall",
+            "--settings",
+            settings.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(uninst.status.success());
+    let after_settings: Value =
+        serde_json::from_str(&fs::read_to_string(&settings).unwrap()).unwrap();
+    let pre = after_settings["hooks"]["PreToolUse"].as_array().unwrap();
+    assert_eq!(pre.len(), 1);
+    assert_eq!(pre[0]["hooks"][0]["command"], "rtk hook rewrite");
+
+    // 4. MCP boiler_run compacts noisy stdout by default, preserves raw when compact=false
+    let reqs = [
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"boiler_run","arguments":{"code":"println!(\"{{\\\"ok\\\":true}}\");"}}}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"boiler_run","arguments":{"code":"for _ in 0..35 { println!(\"REPEATED_TRACE_LINE\"); } println!(\"END\");"}}}"#,
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"boiler_run","arguments":{"code":"for _ in 0..35 { println!(\"REPEATED_TRACE_LINE\"); }","compact":false}}}"#,
+    ]
+    .join("\n")
+        + "\n";
+    let mut mcp = boiler_cmd(&dir)
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    mcp.stdin
+        .take()
+        .unwrap()
+        .write_all(reqs.as_bytes())
+        .unwrap();
+    let mcp_out = mcp.wait_with_output().unwrap();
+    assert!(mcp_out.status.success());
+    let resps: Vec<Value> = String::from_utf8_lossy(&mcp_out.stdout)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let clean_t = resps[1]["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(clean_t.starts_with("{\"ok\":true}\n[boiler "));
+    let cmp_t = resps[2]["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        cmp_t.contains("[... repeated 34 more times]") && cmp_t.contains("END"),
+        "{cmp_t}"
+    );
+    let raw_t = resps[3]["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        !raw_t.contains("repeated") && raw_t.matches("REPEATED_TRACE_LINE").count() == 35,
+        "{raw_t}"
+    );
+}
+
+#[test]
+fn test_safety_rails_starter_tools_named_mem_sessions_and_universal_gain() {
+    let dir = TempDir::new("v02_roadmap_e2e");
+    fs::create_dir_all(dir.path().join(".boiler")).unwrap();
+    fs::write(dir.path().join("target.txt"), "before\n").unwrap();
+    fs::write(dir.path().join(".env.example"), "API_KEY=demo\nPORT=8080\n").unwrap();
+    fs::write(dir.path().join(".env"), "API_KEY=secret\nEXTRA_FLAG=1\n").unwrap();
+
+    // 1. --read-only blocks write statically and at runtime, while allowing read + code_symbols
+    let ro_bad = boiler_cmd(&dir)
+        .args([
+            "run",
+            "--read-only",
+            "-e",
+            r#"write_text("target.txt", "after\n")?;"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(!ro_bad.status.success());
+    assert_eq!(
+        fs::read_to_string(dir.path().join("target.txt")).unwrap(),
+        "before\n"
+    );
+
+    let ro_ok = boiler_cmd(&dir)
+        .args([
+            "run",
+            "--read-only",
+            "-e",
+            r#"let n = read(".env.example")?.len(); println!("read={n}");"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        ro_ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ro_ok.stderr)
+    );
+    assert!(String::from_utf8_lossy(&ro_ok.stdout).contains("read="));
+
+    // 2. --dry-run prints diff preview without touching disk
+    let dry = boiler_cmd(&dir)
+        .args([
+            "run",
+            "--dry-run",
+            "-e",
+            r#"write_text("target.txt", "after\n")?;"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        dry.status.success(),
+        "{}",
+        String::from_utf8_lossy(&dry.stderr)
+    );
+    let dry_out = String::from_utf8_lossy(&dry.stdout);
+    assert!(
+        dry_out.contains("[dry-run] would modify target.txt"),
+        "{dry_out}"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("target.txt")).unwrap(),
+        "before\n"
+    );
+
+    // 3. --no-net blocks fetch_md
+    let nonet = boiler_cmd(&dir)
+        .args([
+            "run",
+            "--no-net",
+            "-e",
+            r#"let _ = fetch_md("https://example.com")?;"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(!nonet.status.success());
+
+    // 4. Starter tool catalog + install + execute env-check cleanly without printing secrets
+    let cat = boiler_cmd(&dir)
+        .args(["tool", "catalog", "--json"])
+        .output()
+        .unwrap();
+    assert!(cat.status.success());
+    let cat_v: Value = serde_json::from_slice(&cat.stdout).unwrap();
+    assert_eq!(cat_v["tools"].as_array().unwrap().len(), 5);
+
+    let inst = boiler_cmd(&dir)
+        .args(["tool", "install", "starter"])
+        .output()
+        .unwrap();
+    assert!(
+        inst.status.success(),
+        "{}",
+        String::from_utf8_lossy(&inst.stderr)
+    );
+    let env_chk = boiler_cmd(&dir)
+        .args(["tool", "run", "env-check"])
+        .output()
+        .unwrap();
+    assert!(
+        env_chk.status.success(),
+        "{}",
+        String::from_utf8_lossy(&env_chk.stderr)
+    );
+    let env_out = String::from_utf8_lossy(&env_chk.stdout);
+    assert!(env_out.contains("missing_keys: PORT"), "{env_out}");
+    assert!(env_out.contains("extra_keys: EXTRA_FLAG"), "{env_out}");
+    assert!(
+        !env_out.contains("secret"),
+        "must not leak .env values: {env_out}"
+    );
+
+    // 5. Named mem sessions stay isolated from each other and list under `boiler mem sessions`
+    let s1 = boiler_cmd(&dir)
+        .args(["mem", "--session", "alpha", "set", "item", r#"{"v":1}"#])
+        .output()
+        .unwrap();
+    assert!(s1.status.success());
+    let s2 = boiler_cmd(&dir)
+        .args(["mem", "--session", "beta", "get", "item"])
+        .output()
+        .unwrap();
+    assert!(!s2.status.success(), "sessions must be isolated");
+    let sess_list = boiler_cmd(&dir)
+        .args(["mem", "sessions", "--json"])
+        .output()
+        .unwrap();
+    assert!(sess_list.status.success());
+    let sess_arr: Value = serde_json::from_slice(&sess_list.stdout).unwrap();
+    assert!(sess_arr
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e["session"] == "alpha"));
+
+    // 6. Universal gain recorded `run` calls and supports --since
+    let gain = boiler_cmd(&dir)
+        .args(["gain", "--since", "24h", "--json"])
+        .output()
+        .unwrap();
+    assert!(gain.status.success());
+    let gain_v: Value = serde_json::from_slice(&gain.stdout).unwrap();
+    assert!(gain_v["calls"].as_u64().unwrap() >= 1, "{gain_v}");
+    let kinds = gain_v["by_kind"].as_array().unwrap();
+    assert!(kinds.iter().any(|k| k["kind"] == "run"), "{gain_v}");
+}
+
+#[test]
+fn test_extra_batteries_and_watch_once() {
+    let dir = TempDir::new("batteries_watch");
+    fs::create_dir_all(dir.path().join(".boiler")).unwrap();
+    let log_file = dir.path().join("nginx.log");
+    fs::write(
+        &log_file,
+        "127.0.0.1 - - [08/Dec/2026:10:00:00 +0000] \"GET /ok HTTP/1.1\" 200 10\n127.0.0.1 - - [08/Dec/2026:10:00:01 +0000] \"POST /err HTTP/1.1\" 500 5\n",
+    )
+    .unwrap();
+
+    let sql_out = boiler_cmd(&dir)
+        .args([
+            "mem",
+            "--session",
+            "logview",
+            "sql",
+            "--load",
+            &format!("nginx=logs:{}", log_file.display()),
+            "SELECT status, COUNT(*) AS n FROM nginx GROUP BY status ORDER BY status",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        sql_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sql_out.stderr)
+    );
+    let rows: Value = serde_json::from_slice(&sql_out.stdout).unwrap();
+    assert_eq!(rows[0]["status"], 200);
+    assert_eq!(rows[1]["status"], 500);
+
+    let tbl_out = boiler_cmd(&dir)
+        .args([
+            "run",
+            "--read-only",
+            "-e",
+            r#"let t = html_tables("<table><tr><td>k</td><td>v</td></tr></table>"); let fake = format!("{}@example.com", redact_secrets("bob")); println!("{} {}", t[0][0][1], redact_pii(&fake));"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        tbl_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&tbl_out.stderr)
+    );
+    let tbl_txt = String::from_utf8_lossy(&tbl_out.stdout);
+    assert!(tbl_txt.contains("v [REDACTED_EMAIL]"), "{tbl_txt}");
+
+    let nonet_bench = boiler_cmd(&dir)
+        .args([
+            "run",
+            "--no-net",
+            "-e",
+            r#"let _ = http_bench("http://127.0.0.1:80/", 1, 1)?;"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(!nonet_bench.status.success());
+
+    let watch_script = dir.path().join("check.rs");
+    fs::write(&watch_script, "println!(\"watch_once_ok\");\n").unwrap();
+    let watch_out = boiler_cmd(&dir)
+        .args(["watch", watch_script.to_str().unwrap(), "--once"])
+        .output()
+        .unwrap();
+    assert!(
+        watch_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&watch_out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&watch_out.stdout).contains("watch_once_ok"));
+}
+
+#[test]
+fn test_plate_primary_and_tool_alias_cli_and_mcp() {
+    let dir = TempDir::new("plate_alias");
+
+    let save_out = boiler_cmd(&dir)
+        .args([
+            "plate",
+            "save",
+            "greet-plate",
+            "--scope",
+            "project",
+            "-e",
+            r#"println!("hello {}", args().join(" "));"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        save_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&save_out.stderr)
+    );
+    assert!(dir.path().join(".boiler/plates/greet-plate.rs").exists());
+
+    // `plate` primary subcommand
+    let plate_run = boiler_cmd(&dir)
+        .args(["plate", "run", "greet-plate", "--", "via-plate"])
+        .output()
+        .unwrap();
+    assert!(plate_run.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&plate_run.stdout).trim(),
+        "hello via-plate"
+    );
+
+    // `tool` alias subcommand
+    let tool_run = boiler_cmd(&dir)
+        .args(["tool", "run", "greet-plate", "--", "via-tool"])
+        .output()
+        .unwrap();
+    assert!(tool_run.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&tool_run.stdout).trim(),
+        "hello via-tool"
+    );
+
+    // Watch accepts both `--plate` and `--tool`
+    let watch_plate = boiler_cmd(&dir)
+        .args(["watch", "greet-plate", "--plate", "--once", "--", "watched"])
+        .output()
+        .unwrap();
+    assert!(watch_plate.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&watch_plate.stdout).trim(),
+        "hello watched"
+    );
+
+    // MCP exposes `boiler_plate` and accepts `boiler_tool` alias in `tools/call`
+    let reqs = concat!(
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"boiler_plate","arguments":{"action":"list","scope":"project"}}}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"boiler_tool","arguments":{"action":"run","name":"greet-plate","args":["mcp-alias"]}}}"#,
+        "\n"
+    );
+    let mut child = boiler_cmd(&dir)
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    use std::io::Write as _;
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(reqs.as_bytes())
+        .unwrap();
+    let mcp_out = child.wait_with_output().unwrap();
+    assert!(mcp_out.status.success());
+    let stdout_s = String::from_utf8_lossy(&mcp_out.stdout);
+    let resps: Vec<Value> = stdout_s
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(resps.len(), 3);
+    assert!(resps[1]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("greet-plate"));
+    assert!(resps[2]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("hello mcp-alias"));
+}

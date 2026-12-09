@@ -1,0 +1,7130 @@
+pub use ::anyhow;
+pub use ::anyhow::{anyhow, bail, ensure, Context, Error, Result};
+pub use ::itertools::{self, Itertools};
+pub use ::json5;
+pub use ::libc;
+pub use ahash::{self, AHashMap, AHashSet};
+pub use aho_corasick;
+pub use base64;
+pub use blake3;
+pub use bytes::{self, Bytes};
+pub use calamine;
+pub use chrono::{self, DateTime, NaiveDate, NaiveDateTime, Utc};
+pub use chrono_tz;
+pub use cron;
+pub use csv;
+pub use dotenvy;
+pub use encoding_rs;
+pub use flate2;
+pub use globset;
+pub use hex;
+pub use hmac;
+pub use humantime;
+pub use ignore;
+pub use image;
+pub use ipnet;
+pub use lopdf;
+pub use memchr;
+pub use memmap2;
+pub use minijinja;
+pub use pathdiff;
+pub use pulldown_cmark;
+pub use qrcode;
+pub use quick_xml;
+pub use rand;
+pub use rayon::{self, prelude::*};
+pub use regex::{self, Regex};
+pub use reqwest;
+pub use roxmltree;
+pub use rusqlite;
+pub use rust_decimal::{self, Decimal};
+pub use rust_xlsxwriter;
+pub use scraper;
+pub use semver;
+pub use serde::{self, Deserialize, Serialize};
+pub use serde_json::{self, json, Value};
+pub use serde_yaml_ng as serde_yaml;
+pub use sha2;
+pub use shell_words;
+pub use similar;
+pub use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+pub use std::env;
+pub use std::fs;
+pub use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
+pub use std::path::{Path, PathBuf};
+pub use std::process::Command;
+pub use std::sync::{Arc, Mutex, OnceLock};
+pub use std::time::{Duration, Instant};
+pub use strsim;
+pub use tar;
+pub use tokio;
+pub use toml;
+pub use toml_edit;
+pub use url::{self, Url};
+pub use uuid;
+pub use walkdir::{self, WalkDir};
+pub use zip;
+pub use zstd;
+
+use base64::{
+    engine::general_purpose::{STANDARD as B64_STD, URL_SAFE_NO_PAD as B64_URL_NP},
+    Engine as _,
+};
+use flate2::{read::GzDecoder, write::GzEncoder, Compression};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static LOCAL_READ_BYTES: AtomicU64 = AtomicU64::new(0);
+static LOCAL_READ_FILES: AtomicU64 = AtomicU64::new(0);
+
+/// Record bytes read locally by a prelude helper for universal `boiler gain` telemetry.
+#[doc(hidden)]
+pub fn __boiler_record_read(bytes: usize) {
+    LOCAL_READ_BYTES.fetch_add(bytes as u64, Ordering::Relaxed);
+    LOCAL_READ_FILES.fetch_add(1, Ordering::Relaxed);
+    #[cfg(test)]
+    TEST_THREAD_READS.with(|c| {
+        let (b, f) = c.get();
+        c.set((b + bytes as u64, f + 1));
+    });
+}
+
+/// Process-exit/snippet-exit telemetry reporter invoked automatically by wrapped `boiler` snippets.
+#[doc(hidden)]
+pub struct __BoilerTelemetryGuard;
+
+impl Default for __BoilerTelemetryGuard {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl __BoilerTelemetryGuard {
+    pub fn new() -> Self {
+        LOCAL_READ_BYTES.store(0, Ordering::Relaxed);
+        LOCAL_READ_FILES.store(0, Ordering::Relaxed);
+        #[cfg(test)]
+        TEST_THREAD_READS.with(|c| c.set((0, 0)));
+        Self
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_SAFETY_OVERRIDE: std::cell::RefCell<Option<(bool, bool, bool)>> = const { std::cell::RefCell::new(None) };
+    static TEST_TEL_OVERRIDE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    static TEST_SESSION_DIR_OVERRIDE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+    static TEST_THREAD_READS: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+impl Drop for __BoilerTelemetryGuard {
+    fn drop(&mut self) {
+        #[cfg(test)]
+        {
+            if let Some(trimmed) = TEST_TEL_OVERRIDE.with(|c| c.borrow().clone()) {
+                let (bytes, files) = TEST_THREAD_READS.with(|c| c.get());
+                let payload = format!(r#"{{"input_bytes":{bytes},"files_read":{files}}}"#);
+                let _ = fs::write(trimmed.trim(), payload);
+                return;
+            }
+        }
+        if let Ok(path) = env::var("BOILER_TELEMETRY_FILE") {
+            let trimmed = path.trim();
+            if !trimmed.is_empty() {
+                let bytes = LOCAL_READ_BYTES.load(Ordering::Relaxed);
+                let files = LOCAL_READ_FILES.load(Ordering::Relaxed);
+                let payload = format!(r#"{{"input_bytes":{bytes},"files_read":{files}}}"#);
+                let _ = fs::write(trimmed, payload);
+            }
+        }
+    }
+}
+
+fn is_read_only() -> bool {
+    #[cfg(test)]
+    if let Some((ro, _, _)) = TEST_SAFETY_OVERRIDE.with(|c| *c.borrow()) {
+        return ro;
+    }
+    env::var("BOILER_READ_ONLY").as_deref() == Ok("1")
+}
+
+fn is_no_net() -> bool {
+    #[cfg(test)]
+    if let Some((_, nn, _)) = TEST_SAFETY_OVERRIDE.with(|c| *c.borrow()) {
+        return nn;
+    }
+    env::var("BOILER_NO_NET").as_deref() == Ok("1")
+}
+
+fn is_dry_run() -> bool {
+    #[cfg(test)]
+    if let Some((_, _, dr)) = TEST_SAFETY_OVERRIDE.with(|c| *c.borrow()) {
+        return dr;
+    }
+    env::var("BOILER_DRY_RUN").as_deref() == Ok("1")
+}
+
+fn check_write_allowed(op: &str, path: &Path) -> Result<bool> {
+    if is_read_only() {
+        bail!("blocked by --read-only: {op} {}", path.display());
+    }
+    if is_dry_run() {
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+fn emit_dry_run_diff(path: &Path, new_bytes: &[u8]) {
+    match fs::read(path) {
+        Ok(old_bytes) => {
+            if old_bytes == new_bytes {
+                println!(
+                    "[dry-run] unchanged {} ({} bytes)",
+                    path.display(),
+                    new_bytes.len()
+                );
+                return;
+            }
+            if let (Ok(old_s), Ok(new_s)) = (
+                std::str::from_utf8(&old_bytes),
+                std::str::from_utf8(new_bytes),
+            ) {
+                println!(
+                    "[dry-run] would modify {}\n{}",
+                    path.display(),
+                    diff_text(old_s, new_s)
+                );
+            } else {
+                println!(
+                    "[dry-run] would overwrite binary {} ({} -> {} bytes)",
+                    path.display(),
+                    old_bytes.len(),
+                    new_bytes.len()
+                );
+            }
+        }
+        Err(_) => {
+            if let Ok(new_s) = std::str::from_utf8(new_bytes) {
+                let preview: String = new_s.lines().take(20).collect::<Vec<_>>().join("\n");
+                println!(
+                    "[dry-run] would create {} ({} bytes)\n{}",
+                    path.display(),
+                    new_bytes.len(),
+                    preview
+                );
+            } else {
+                println!(
+                    "[dry-run] would create binary {} ({} bytes)",
+                    path.display(),
+                    new_bytes.len()
+                );
+            }
+        }
+    }
+}
+
+fn ensure_parent(p: &Path) -> Result<()> {
+    if let Some(parent) = p.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    Ok(())
+}
+
+/// Ergonomic accessors for `serde_json::Value` to cut scratchpad boilerplate.
+pub trait ValExt {
+    fn str_at(&self, key: &str) -> &str;
+    fn i64_at(&self, key: &str) -> i64;
+    fn f64_at(&self, key: &str) -> f64;
+    fn bool_at(&self, key: &str) -> bool;
+    fn arr_at(&self, key: &str) -> &[Value];
+    fn as_str_or<'a>(&'a self, default: &'a str) -> &'a str;
+    fn has_str_in(&self, key: &str, pred: impl Fn(&str) -> bool) -> bool;
+}
+
+impl ValExt for Value {
+    fn str_at(&self, key: &str) -> &str {
+        self.get(key).and_then(|v| v.as_str()).unwrap_or("")
+    }
+
+    fn i64_at(&self, key: &str) -> i64 {
+        self.get(key).and_then(|v| v.as_i64()).unwrap_or(0)
+    }
+
+    fn f64_at(&self, key: &str) -> f64 {
+        self.get(key).and_then(|v| v.as_f64()).unwrap_or(0.0)
+    }
+
+    fn bool_at(&self, key: &str) -> bool {
+        self.get(key).and_then(|v| v.as_bool()).unwrap_or(false)
+    }
+
+    fn arr_at(&self, key: &str) -> &[Value] {
+        self.get(key)
+            .and_then(|v| v.as_array())
+            .map(|v| v.as_slice())
+            .unwrap_or(&[])
+    }
+
+    fn as_str_or<'a>(&'a self, default: &'a str) -> &'a str {
+        self.as_str().unwrap_or(default)
+    }
+
+    fn has_str_in(&self, key: &str, pred: impl Fn(&str) -> bool) -> bool {
+        self.arr_at(key)
+            .iter()
+            .any(|v| v.as_str().map(&pred).unwrap_or(false))
+    }
+}
+
+/// Read a UTF-8 file completely into a String.
+pub fn read(path: impl AsRef<Path>) -> Result<String> {
+    let p = path.as_ref();
+    let s = fs::read_to_string(p).with_context(|| format!("failed to read {}", p.display()))?;
+    __boiler_record_read(s.len());
+    Ok(s)
+}
+
+/// Read raw bytes from a file.
+pub fn read_bytes(path: impl AsRef<Path>) -> Result<Vec<u8>> {
+    let p = path.as_ref();
+    let b = fs::read(p).with_context(|| format!("failed to read bytes {}", p.display()))?;
+    __boiler_record_read(b.len());
+    Ok(b)
+}
+
+/// Read all of stdin as a UTF-8 String (supports warm worker stdin file override).
+pub fn read_stdin() -> Result<String> {
+    if let Ok(path) = std::env::var("BOILER_WORKER_STDIN_FILE") {
+        if !path.is_empty() {
+            return fs::read_to_string(&path)
+                .with_context(|| format!("failed to read worker stdin from {path}"));
+        }
+    }
+    let mut buf = String::new();
+    io::stdin()
+        .read_to_string(&mut buf)
+        .context("failed to read stdin")?;
+    Ok(buf)
+}
+
+/// Return CLI arguments passed to the script (excluding argv[0], supports warm worker args override).
+pub fn args() -> Vec<String> {
+    if let Ok(raw) = std::env::var("BOILER_WORKER_ARGS_JSON") {
+        if let Ok(parsed) = serde_json::from_str::<Vec<String>>(&raw) {
+            return parsed;
+        }
+    }
+    std::env::args().skip(1).collect()
+}
+
+/// Stand-in for `std::env::args()` inside warm-worker snippets, where the process argv belongs to
+/// the worker. `boiler` rewrites `std::env::args()` / `env::args()` to this at wrap time; yields
+/// `["boiler", <script args>...]` so `.nth(1)` is the first script argument.
+#[doc(hidden)]
+pub fn __boiler_std_args() -> std::vec::IntoIter<String> {
+    let mut v = vec!["boiler".to_string()];
+    v.extend(args());
+    v.into_iter()
+}
+
+/// Read an optional environment variable.
+pub fn env_var(key: &str) -> Option<String> {
+    std::env::var(key).ok()
+}
+
+/// Write bytes or string to a file, creating parent directories if needed.
+pub fn write(path: impl AsRef<Path>, data: impl AsRef<[u8]>) -> Result<()> {
+    let p = path.as_ref();
+    let bytes = data.as_ref();
+    if check_write_allowed("write", p)? {
+        emit_dry_run_diff(p, bytes);
+        return Ok(());
+    }
+    ensure_parent(p)?;
+    fs::write(p, bytes).with_context(|| format!("failed to write {}", p.display()))
+}
+
+/// Write lines to a file via a buffered writer.
+pub fn write_lines(path: impl AsRef<Path>, lines: &[String]) -> Result<()> {
+    let p = path.as_ref();
+    let mut buf = String::new();
+    for line in lines {
+        buf.push_str(line);
+        buf.push('\n');
+    }
+    if check_write_allowed("write_lines", p)? {
+        emit_dry_run_diff(p, buf.as_bytes());
+        return Ok(());
+    }
+    ensure_parent(p)?;
+    let file = fs::File::create(p).with_context(|| format!("failed to create {}", p.display()))?;
+    let mut writer = BufWriter::new(file);
+    writer.write_all(buf.as_bytes())?;
+    writer.flush()?;
+    Ok(())
+}
+
+/// Parse a JSON file into `serde_json::Value`.
+pub fn json_file(path: impl AsRef<Path>) -> Result<Value> {
+    let text = read(path)?;
+    json_str(&text)
+}
+
+/// Parse a JSON string into `serde_json::Value`.
+pub fn json_str(s: &str) -> Result<Value> {
+    serde_json::from_str(s).context("failed to parse JSON")
+}
+
+/// Parse a TOML file into `toml::Value`.
+pub fn toml_file(path: impl AsRef<Path>) -> Result<toml::Value> {
+    let text = read(path)?;
+    toml_str(&text)
+}
+
+/// Parse a TOML string into `toml::Value`.
+pub fn toml_str(s: &str) -> Result<toml::Value> {
+    toml::from_str(s).context("failed to parse TOML")
+}
+
+/// Run a shell command via `sh -c` and return trimmed stdout, or bail with stderr on non-zero exit.
+pub fn sh(cmd: &str) -> Result<String> {
+    if is_read_only() || is_dry_run() {
+        bail!("blocked by safety mode: sh({cmd})");
+    }
+    let out = Command::new("sh")
+        .arg("-c")
+        .arg(cmd)
+        .output()
+        .with_context(|| format!("failed to run shell command: {cmd}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        bail!(
+            "command `{cmd}` exited with {}: {}",
+            out.status,
+            stderr.trim()
+        );
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
+}
+
+/// Run a shell command via `sh -c` and return stdout lines.
+pub fn sh_lines(cmd: &str) -> Result<Vec<String>> {
+    let out = sh(cmd)?;
+    if out.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(out.lines().map(|l| l.to_string()).collect())
+}
+
+/// Search a file line-by-line for a regex pattern, returning `(1-based line_num, line)`.
+pub fn grep(pattern: &str, path: impl AsRef<Path>) -> Result<Vec<(usize, String)>> {
+    let re = Regex::new(pattern).with_context(|| format!("invalid regex: {pattern}"))?;
+    let p = path.as_ref();
+    let file = fs::File::open(p).with_context(|| format!("failed to open {}", p.display()))?;
+    let reader = BufReader::new(file);
+    let mut hits = Vec::new();
+    for (idx, line) in reader.lines().enumerate() {
+        let l = line?;
+        if re.is_match(&l) {
+            hits.push((idx + 1, l));
+        }
+    }
+    Ok(hits)
+}
+
+/// Parse RFC 4180 CSV text into rows of fields (supports quoted fields, `""` escapes, and embedded newlines).
+pub fn csv_rows(text: &str) -> Vec<Vec<String>> {
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut row: Vec<String> = Vec::new();
+    let mut field = String::new();
+    let mut in_quotes = false;
+    let mut chars = text.chars().peekable();
+
+    while let Some(c) = chars.next() {
+        if in_quotes {
+            if c == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                    field.push('"');
+                } else {
+                    in_quotes = false;
+                }
+            } else {
+                field.push(c);
+            }
+        } else {
+            match c {
+                '"' if field.is_empty() => {
+                    in_quotes = true;
+                }
+                ',' => {
+                    row.push(std::mem::take(&mut field));
+                }
+                '\r' => {
+                    if chars.peek() == Some(&'\n') {
+                        chars.next();
+                    }
+                    row.push(std::mem::take(&mut field));
+                    rows.push(std::mem::take(&mut row));
+                }
+                '\n' => {
+                    row.push(std::mem::take(&mut field));
+                    rows.push(std::mem::take(&mut row));
+                }
+                _ => field.push(c),
+            }
+        }
+    }
+
+    if !field.is_empty() || !row.is_empty() {
+        row.push(field);
+        rows.push(row);
+    }
+    rows
+}
+
+/// Parse RFC 4180 CSV text using the first row as header keys.
+pub fn csv_records(text: &str) -> Vec<HashMap<String, String>> {
+    let mut rows = csv_rows(text).into_iter();
+    let Some(headers) = rows.next() else {
+        return Vec::new();
+    };
+    rows.filter(|r| !(r.len() == 1 && r[0].is_empty()))
+        .map(|r| {
+            headers
+                .iter()
+                .enumerate()
+                .map(|(i, h)| (h.clone(), r.get(i).cloned().unwrap_or_default()))
+                .collect()
+        })
+        .collect()
+}
+
+/// Compute lowercase hex SHA-256 digest of bytes.
+pub fn sha256_hex(data: impl AsRef<[u8]>) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(data.as_ref());
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+/// Standard Base64 encode.
+pub fn b64_encode(data: impl AsRef<[u8]>) -> String {
+    B64_STD.encode(data.as_ref())
+}
+
+/// Standard Base64 decode.
+pub fn b64_decode(s: &str) -> Result<Vec<u8>> {
+    B64_STD.decode(s.trim()).context("invalid base64 input")
+}
+
+/// Gzip compress bytes with `flate2` on the `zlib-rs` backend at level 6 (`Compression::default()`),
+/// 10-byte header without file name (like `gzip -n`). zlib-rs follows zlib-ng's strategies, so
+/// sizes differ slightly from the `gzip` CLI / C zlib at the same level.
+pub fn gzip_compress(data: impl AsRef<[u8]>) -> Result<Vec<u8>> {
+    let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+    enc.write_all(data.as_ref())?;
+    enc.finish().context("failed to finish gzip stream")
+}
+
+/// Gzip decompress bytes.
+pub fn gzip_decompress(data: impl AsRef<[u8]>) -> Result<Vec<u8>> {
+    let mut dec = GzDecoder::new(data.as_ref());
+    let mut out = Vec::new();
+    dec.read_to_end(&mut out)
+        .context("failed to decompress gzip stream")?;
+    Ok(out)
+}
+
+/// Generate a random UUID v4 string.
+pub fn uuid_v4() -> String {
+    Uuid::new_v4().to_string()
+}
+
+/// Run an async snippet block on a multi-threaded Tokio runtime inside `boiler_prelude`.
+pub fn run_async<F>(fut: F) -> Result<()>
+where
+    F: std::future::Future<Output = Result<()>>,
+{
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("failed to build Tokio runtime")?;
+    rt.block_on(fut)
+}
+
+/// Sort a frequency map descending by count then ascending by key, truncating to `n` (or all if `n == 0`).
+pub fn top_n<K: Ord + Clone>(map: HashMap<K, usize>, n: usize) -> Vec<(K, usize)> {
+    let mut vec: Vec<(K, usize)> = map.into_iter().collect();
+    vec.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    if n > 0 && vec.len() > n {
+        vec.truncate(n);
+    }
+    vec
+}
+
+fn matches_exts(path: &Path, exts: &[&str]) -> bool {
+    if exts.is_empty() {
+        return true;
+    }
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    exts.iter().any(|ext| {
+        let dotted = if ext.starts_with('.') {
+            ext.to_string()
+        } else {
+            format!(".{ext}")
+        };
+        name.ends_with(&dotted)
+    })
+}
+
+/// Walk a directory recursively and collect files matching any extension (or all files if `exts` is empty).
+pub fn walk_files(dir: impl AsRef<Path>, exts: &[&str]) -> Vec<PathBuf> {
+    WalkDir::new(dir.as_ref())
+        .into_iter()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_file())
+        .map(|e| e.into_path())
+        .filter(|p| matches_exts(p, exts))
+        .collect()
+}
+
+/// Walk a repository respecting `.gitignore`, `.ignore`, and hidden rules, filtering by optional extensions.
+pub fn walk_repo(dir: impl AsRef<Path>, exts: &[&str]) -> Vec<PathBuf> {
+    ignore::WalkBuilder::new(dir.as_ref())
+        .build()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().map(|t| t.is_file()).unwrap_or(false))
+        .map(|e| e.into_path())
+        .filter(|p| matches_exts(p, exts))
+        .collect()
+}
+
+/// Async HTTP GET returning UTF-8 response body (checks HTTP error status).
+pub async fn http_get(url: &str) -> Result<String> {
+    let resp = reqwest::get(url).await?.error_for_status()?;
+    Ok(resp.text().await?)
+}
+
+/// Async HTTP GET parsing JSON into `serde_json::Value`.
+pub async fn http_get_json(url: &str) -> Result<Value> {
+    let resp = reqwest::get(url).await?.error_for_status()?;
+    Ok(resp.json::<Value>().await?)
+}
+
+/// Async HTTP POST with JSON payload returning parsed JSON `Value`.
+pub async fn http_post_json(url: &str, body: &Value) -> Result<Value> {
+    let resp = reqwest::Client::new()
+        .post(url)
+        .json(body)
+        .send()
+        .await?
+        .error_for_status()?;
+    Ok(resp.json::<Value>().await?)
+}
+
+/// Blocking HTTP GET returning UTF-8 response body.
+pub fn http_get_sync(url: &str) -> Result<String> {
+    if is_no_net() {
+        bail!("blocked by --no-net: http_get_sync({url})");
+    }
+    let resp = reqwest::blocking::get(url)?.error_for_status()?;
+    let body = resp.text()?;
+    __boiler_record_read(body.len());
+    Ok(body)
+}
+
+/// Blocking HTTP GET parsing JSON into `serde_json::Value`.
+pub fn http_get_json_sync(url: &str) -> Result<Value> {
+    if is_no_net() {
+        bail!("blocked by --no-net: http_get_json_sync({url})");
+    }
+    let body = http_get_sync(url)?;
+    serde_json::from_str(&body).context("failed to parse JSON HTTP response")
+}
+
+/// Select trimmed inner text for HTML elements matching a CSS selector.
+pub fn html_select(html: &str, css: &str) -> Result<Vec<String>> {
+    let doc = scraper::Html::parse_document(html);
+    let sel = scraper::Selector::parse(css)
+        .map_err(|e| anyhow!("invalid CSS selector `{css}`: {e:?}"))?;
+    Ok(doc
+        .select(&sel)
+        .map(|el| el.text().collect::<String>().trim().to_string())
+        .collect())
+}
+
+/// Select an attribute value for HTML elements matching a CSS selector.
+pub fn html_select_attr(html: &str, css: &str, attr: &str) -> Result<Vec<String>> {
+    let doc = scraper::Html::parse_document(html);
+    let sel = scraper::Selector::parse(css)
+        .map_err(|e| anyhow!("invalid CSS selector `{css}`: {e:?}"))?;
+    Ok(doc
+        .select(&sel)
+        .filter_map(|el| el.value().attr(attr).map(str::to_string))
+        .collect())
+}
+
+/// Memory-map a file read-only via `memmap2`.
+pub fn mmap_file(path: impl AsRef<Path>) -> Result<memmap2::Mmap> {
+    let p = path.as_ref();
+    let file =
+        fs::File::open(p).with_context(|| format!("failed to open {} for mmap", p.display()))?;
+    let map = unsafe { memmap2::Mmap::map(&file) }
+        .with_context(|| format!("failed to mmap {}", p.display()))?;
+    __boiler_record_read(map.len());
+    Ok(map)
+}
+
+fn sqlite_val_to_f64(v: rusqlite::types::ValueRef<'_>) -> Option<f64> {
+    match v {
+        rusqlite::types::ValueRef::Integer(i) => Some(i as f64),
+        rusqlite::types::ValueRef::Real(f) if f.is_finite() => Some(f),
+        rusqlite::types::ValueRef::Text(b) => std::str::from_utf8(b)
+            .ok()
+            .and_then(|s| s.trim().parse::<f64>().ok())
+            .filter(|f| f.is_finite()),
+        _ => None,
+    }
+}
+
+fn normalize_sql_percentile_p(p: f64) -> rusqlite::Result<f64> {
+    if !p.is_finite() || !(0.0..=100.0).contains(&p) {
+        return Err(rusqlite::Error::UserFunctionError(
+            format!("percentile p must be in 0..=100 (got {p})").into(),
+        ));
+    }
+    Ok(if p > 0.0 && p < 1.0 { p * 100.0 } else { p })
+}
+
+struct SqlPercentileAgg {
+    nearest: bool,
+}
+
+impl rusqlite::functions::Aggregate<(Vec<f64>, Option<f64>), Option<f64>> for SqlPercentileAgg {
+    fn init(
+        &self,
+        _ctx: &mut rusqlite::functions::Context<'_>,
+    ) -> rusqlite::Result<(Vec<f64>, Option<f64>)> {
+        Ok((Vec::new(), None))
+    }
+
+    fn step(
+        &self,
+        ctx: &mut rusqlite::functions::Context<'_>,
+        acc: &mut (Vec<f64>, Option<f64>),
+    ) -> rusqlite::Result<()> {
+        if ctx.len() != 2 {
+            return Err(rusqlite::Error::UserFunctionError(
+                format!("percentile expects 2 arguments, got {}", ctx.len()).into(),
+            ));
+        }
+        if acc.1.is_none() {
+            let p_raw = ctx.get_raw(1);
+            if p_raw != rusqlite::types::ValueRef::Null {
+                let p = sqlite_val_to_f64(p_raw).ok_or_else(|| {
+                    rusqlite::Error::UserFunctionError("invalid percentile argument".into())
+                })?;
+                acc.1 = Some(normalize_sql_percentile_p(p)?);
+            }
+        }
+        if let Some(v) = sqlite_val_to_f64(ctx.get_raw(0)) {
+            acc.0.push(v);
+        }
+        Ok(())
+    }
+
+    fn finalize(
+        &self,
+        _ctx: &mut rusqlite::functions::Context<'_>,
+        acc: Option<(Vec<f64>, Option<f64>)>,
+    ) -> rusqlite::Result<Option<f64>> {
+        let Some((vals, p_opt)) = acc else {
+            return Ok(None);
+        };
+        if vals.is_empty() {
+            return Ok(None);
+        }
+        let p = p_opt.ok_or_else(|| {
+            rusqlite::Error::UserFunctionError("percentile argument must not be NULL".into())
+        })?;
+        Ok(Some(if self.nearest {
+            percentile_nearest(&vals, p)
+        } else {
+            percentile(&vals, p)
+        }))
+    }
+}
+
+struct SqlMedianAgg;
+
+impl rusqlite::functions::Aggregate<Vec<f64>, Option<f64>> for SqlMedianAgg {
+    fn init(&self, _ctx: &mut rusqlite::functions::Context<'_>) -> rusqlite::Result<Vec<f64>> {
+        Ok(Vec::new())
+    }
+
+    fn step(
+        &self,
+        ctx: &mut rusqlite::functions::Context<'_>,
+        acc: &mut Vec<f64>,
+    ) -> rusqlite::Result<()> {
+        if let Some(v) = sqlite_val_to_f64(ctx.get_raw(0)) {
+            acc.push(v);
+        }
+        Ok(())
+    }
+
+    fn finalize(
+        &self,
+        _ctx: &mut rusqlite::functions::Context<'_>,
+        acc: Option<Vec<f64>>,
+    ) -> rusqlite::Result<Option<f64>> {
+        match acc {
+            Some(vals) if !vals.is_empty() => Ok(Some(percentile(&vals, 50.0))),
+            _ => Ok(None),
+        }
+    }
+}
+
+struct SqlStddevAgg {
+    ddof: usize,
+}
+
+impl rusqlite::functions::Aggregate<Vec<f64>, Option<f64>> for SqlStddevAgg {
+    fn init(&self, _ctx: &mut rusqlite::functions::Context<'_>) -> rusqlite::Result<Vec<f64>> {
+        Ok(Vec::new())
+    }
+
+    fn step(
+        &self,
+        ctx: &mut rusqlite::functions::Context<'_>,
+        acc: &mut Vec<f64>,
+    ) -> rusqlite::Result<()> {
+        if let Some(v) = sqlite_val_to_f64(ctx.get_raw(0)) {
+            acc.push(v);
+        }
+        Ok(())
+    }
+
+    fn finalize(
+        &self,
+        _ctx: &mut rusqlite::functions::Context<'_>,
+        acc: Option<Vec<f64>>,
+    ) -> rusqlite::Result<Option<f64>> {
+        let Some(vals) = acc else {
+            return Ok(None);
+        };
+        if vals.is_empty() {
+            return Ok(None);
+        }
+        if vals.len() <= self.ddof {
+            return Ok(Some(0.0));
+        }
+        Ok(Some(mean_std(&vals, self.ddof).1))
+    }
+}
+
+fn sqlite_arg_opt_string(v: rusqlite::types::ValueRef<'_>) -> Option<String> {
+    match v {
+        rusqlite::types::ValueRef::Text(b) => Some(String::from_utf8_lossy(b).into_owned()),
+        rusqlite::types::ValueRef::Integer(i) => Some(i.to_string()),
+        rusqlite::types::ValueRef::Real(f) => Some(f.to_string()),
+        _ => None,
+    }
+}
+
+fn sql_cached_selector(
+    ctx: &rusqlite::functions::Context<'_>,
+    arg_idx: usize,
+) -> rusqlite::Result<std::sync::Arc<scraper::Selector>> {
+    ctx.get_or_create_aux(arg_idx as std::os::raw::c_int, |vr| {
+        let css = vr.as_str()?;
+        scraper::Selector::parse(css).map_err(|e| -> Box<dyn std::error::Error + Send + Sync> {
+            format!("invalid CSS selector `{css}`: {e:?}").into()
+        })
+    })
+}
+
+fn register_sql_functions(conn: &rusqlite::Connection) -> Result<()> {
+    use rusqlite::functions::FunctionFlags;
+    let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
+
+    conn.create_aggregate_function("percentile", 2, flags, SqlPercentileAgg { nearest: false })?;
+    conn.create_aggregate_function(
+        "percentile_nearest",
+        2,
+        flags,
+        SqlPercentileAgg { nearest: true },
+    )?;
+    conn.create_aggregate_function("median", 1, flags, SqlMedianAgg)?;
+    conn.create_aggregate_function("stddev", 1, flags, SqlStddevAgg { ddof: 1 })?;
+    conn.create_aggregate_function("stddev_pop", 1, flags, SqlStddevAgg { ddof: 0 })?;
+
+    conn.create_scalar_function("regexp", 2, flags, |ctx| {
+        let pat_raw = ctx.get_raw(0);
+        let txt_raw = ctx.get_raw(1);
+        if pat_raw == rusqlite::types::ValueRef::Null || txt_raw == rusqlite::types::ValueRef::Null
+        {
+            return Ok(false);
+        }
+        let re: std::sync::Arc<Regex> = ctx.get_or_create_aux(
+            0,
+            |vr| -> std::result::Result<Regex, Box<dyn std::error::Error + Send + Sync>> {
+                Ok(Regex::new(vr.as_str()?)?)
+            },
+        )?;
+        Ok(match txt_raw {
+            rusqlite::types::ValueRef::Text(b) => re.is_match(&String::from_utf8_lossy(b)),
+            rusqlite::types::ValueRef::Integer(i) => re.is_match(&i.to_string()),
+            rusqlite::types::ValueRef::Real(f) => re.is_match(&f.to_string()),
+            _ => false,
+        })
+    })?;
+
+    conn.create_scalar_function("sha256", 1, flags, |ctx| {
+        Ok(match ctx.get_raw(0) {
+            rusqlite::types::ValueRef::Null => rusqlite::types::Value::Null,
+            rusqlite::types::ValueRef::Text(b) | rusqlite::types::ValueRef::Blob(b) => {
+                rusqlite::types::Value::Text(sha256_hex(b))
+            }
+            rusqlite::types::ValueRef::Integer(i) => {
+                rusqlite::types::Value::Text(sha256_hex(i.to_string().as_bytes()))
+            }
+            rusqlite::types::ValueRef::Real(f) => {
+                rusqlite::types::Value::Text(sha256_hex(f.to_string().as_bytes()))
+            }
+        })
+    })?;
+
+    conn.create_scalar_function("html_select", 2, flags, |ctx| {
+        let (Some(html_str), true) = (
+            sqlite_arg_opt_string(ctx.get_raw(0)),
+            ctx.get_raw(1) != rusqlite::types::ValueRef::Null,
+        ) else {
+            return Ok(None::<String>);
+        };
+        let sel = sql_cached_selector(ctx, 1)?;
+        let doc = scraper::Html::parse_document(&html_str);
+        Ok(doc
+            .select(&sel)
+            .next()
+            .map(|el| el.text().collect::<String>().trim().to_string()))
+    })?;
+
+    conn.create_scalar_function("html_select_all", 2, flags, |ctx| {
+        let (Some(html_str), true) = (
+            sqlite_arg_opt_string(ctx.get_raw(0)),
+            ctx.get_raw(1) != rusqlite::types::ValueRef::Null,
+        ) else {
+            return Ok(None::<String>);
+        };
+        let sel = sql_cached_selector(ctx, 1)?;
+        let doc = scraper::Html::parse_document(&html_str);
+        let items: Vec<String> = doc
+            .select(&sel)
+            .map(|el| el.text().collect::<String>().trim().to_string())
+            .collect();
+        let json_s = serde_json::to_string(&items)
+            .map_err(|e| rusqlite::Error::UserFunctionError(e.into()))?;
+        Ok(Some(json_s))
+    })?;
+
+    conn.create_scalar_function("html_attr", 3, flags, |ctx| {
+        let (Some(html_str), true, Some(attr_name)) = (
+            sqlite_arg_opt_string(ctx.get_raw(0)),
+            ctx.get_raw(1) != rusqlite::types::ValueRef::Null,
+            sqlite_arg_opt_string(ctx.get_raw(2)),
+        ) else {
+            return Ok(None::<String>);
+        };
+        let sel = sql_cached_selector(ctx, 1)?;
+        let doc = scraper::Html::parse_document(&html_str);
+        Ok(doc
+            .select(&sel)
+            .find_map(|el| el.value().attr(&attr_name).map(str::to_string)))
+    })?;
+
+    conn.create_scalar_function("html_attr_all", 3, flags, |ctx| {
+        let (Some(html_str), true, Some(attr_name)) = (
+            sqlite_arg_opt_string(ctx.get_raw(0)),
+            ctx.get_raw(1) != rusqlite::types::ValueRef::Null,
+            sqlite_arg_opt_string(ctx.get_raw(2)),
+        ) else {
+            return Ok(None::<String>);
+        };
+        let sel = sql_cached_selector(ctx, 1)?;
+        let doc = scraper::Html::parse_document(&html_str);
+        let items: Vec<String> = doc
+            .select(&sel)
+            .filter_map(|el| el.value().attr(&attr_name).map(str::to_string))
+            .collect();
+        let json_s = serde_json::to_string(&items)
+            .map_err(|e| rusqlite::Error::UserFunctionError(e.into()))?;
+        Ok(Some(json_s))
+    })?;
+
+    conn.create_scalar_function("html_count", 2, flags, |ctx| {
+        let (Some(html_str), true) = (
+            sqlite_arg_opt_string(ctx.get_raw(0)),
+            ctx.get_raw(1) != rusqlite::types::ValueRef::Null,
+        ) else {
+            return Ok(0i64);
+        };
+        let sel = sql_cached_selector(ctx, 1)?;
+        let doc = scraper::Html::parse_document(&html_str);
+        Ok(doc.select(&sel).count() as i64)
+    })?;
+
+    Ok(())
+}
+
+/// Open an on-disk SQLite database via bundled `rusqlite` (with stats, `REGEXP`, and `sha256` registered).
+pub fn sqlite_open(path: impl AsRef<Path>) -> Result<rusqlite::Connection> {
+    let p = path.as_ref();
+    let conn = rusqlite::Connection::open(p)
+        .with_context(|| format!("failed to open sqlite database {}", p.display()))?;
+    register_sql_functions(&conn)?;
+    Ok(conn)
+}
+
+/// Open a fresh in-memory SQLite database (with stats, `REGEXP`, and `sha256` registered).
+pub fn sqlite_memory() -> Result<rusqlite::Connection> {
+    let conn = rusqlite::Connection::open_in_memory()
+        .context("failed to open in-memory sqlite database")?;
+    register_sql_functions(&conn)?;
+    Ok(conn)
+}
+
+/// Parse a YAML file into `serde_yaml::Value`.
+pub fn yaml_file(path: impl AsRef<Path>) -> Result<serde_yaml::Value> {
+    let text = read(path)?;
+    yaml_str(&text)
+}
+
+/// Parse a YAML string into `serde_yaml::Value`.
+pub fn yaml_str(s: &str) -> Result<serde_yaml::Value> {
+    serde_yaml::from_str(s).context("failed to parse YAML")
+}
+
+/// Parse a YAML string directly into `serde_json::Value` for use with `ValExt`.
+pub fn yaml_to_json(s: &str) -> Result<Value> {
+    serde_yaml::from_str::<Value>(s).context("failed to convert YAML to JSON Value")
+}
+
+/// List entry names inside a ZIP archive.
+pub fn zip_list(path: impl AsRef<Path>) -> Result<Vec<String>> {
+    let p = path.as_ref();
+    let file = fs::File::open(p).with_context(|| format!("failed to open zip {}", p.display()))?;
+    let mut archive = zip::ZipArchive::new(file).context("failed to read zip archive")?;
+    let mut names = Vec::with_capacity(archive.len());
+    for i in 0..archive.len() {
+        let entry = archive.by_index(i)?;
+        names.push(entry.name().to_string());
+    }
+    Ok(names)
+}
+
+/// Read raw bytes of a named entry inside a ZIP archive.
+pub fn zip_read_entry(path: impl AsRef<Path>, entry_name: &str) -> Result<Vec<u8>> {
+    let p = path.as_ref();
+    let file = fs::File::open(p).with_context(|| format!("failed to open zip {}", p.display()))?;
+    let mut archive = zip::ZipArchive::new(file).context("failed to read zip archive")?;
+    let mut entry = archive
+        .by_name(entry_name)
+        .with_context(|| format!("zip entry `{entry_name}` not found"))?;
+    let mut out = Vec::new();
+    entry.read_to_end(&mut out)?;
+    Ok(out)
+}
+
+#[inline(never)]
+fn zstd_compress_slice(data: &[u8]) -> Result<Vec<u8>> {
+    zstd::encode_all(data, 3).context("failed to zstd-compress data")
+}
+
+#[inline(never)]
+fn zstd_decompress_slice(data: &[u8]) -> Result<Vec<u8>> {
+    zstd::decode_all(data).context("failed to zstd-decompress data")
+}
+
+/// Compress bytes with Zstandard (level 3).
+pub fn zstd_compress(data: impl AsRef<[u8]>) -> Result<Vec<u8>> {
+    zstd_compress_slice(data.as_ref())
+}
+
+/// Decompress Zstandard bytes.
+pub fn zstd_decompress(data: impl AsRef<[u8]>) -> Result<Vec<u8>> {
+    zstd_decompress_slice(data.as_ref())
+}
+
+/// Parse a `.env` file into a map without mutating process environment variables.
+pub fn dotenv_file(path: impl AsRef<Path>) -> Result<HashMap<String, String>> {
+    let p = path.as_ref();
+    let iter = dotenvy::from_path_iter(p)
+        .with_context(|| format!("failed to read dotenv {}", p.display()))?;
+    let mut map = HashMap::new();
+    for item in iter {
+        let (k, v) = item.with_context(|| format!("invalid dotenv entry in {}", p.display()))?;
+        map.insert(k, v);
+    }
+    Ok(map)
+}
+
+/// Produce a unified diff between two text strings.
+pub fn diff_text(old: &str, new: &str) -> String {
+    similar::TextDiff::from_lines(old, new)
+        .unified_diff()
+        .header("old", "new")
+        .to_string()
+}
+
+/// Compute lowercase hex BLAKE3 digest of bytes.
+pub fn blake3_hex(data: impl AsRef<[u8]>) -> String {
+    blake3::hash(data.as_ref()).to_hex().to_string()
+}
+
+/// Compute lowercase hex HMAC-SHA256 signature of bytes.
+pub fn hmac_sha256_hex(secret: impl AsRef<[u8]>, data: impl AsRef<[u8]>) -> Result<String> {
+    use hmac::Mac as _;
+    type HmacSha256 = hmac::Hmac<Sha256>;
+    let mut mac = HmacSha256::new_from_slice(secret.as_ref())
+        .map_err(|e| anyhow!("invalid HMAC key: {e}"))?;
+    mac.update(data.as_ref());
+    Ok(hex::encode(mac.finalize().into_bytes()))
+}
+
+/// Lowercase hex encode bytes.
+pub fn hex_encode(data: impl AsRef<[u8]>) -> String {
+    hex::encode(data.as_ref())
+}
+
+/// Decode hex string to bytes.
+pub fn hex_decode(s: &str) -> Result<Vec<u8>> {
+    hex::decode(s.trim()).context("invalid hex input")
+}
+
+/// Generate a random integer in `[low, high)` (returns `low` when `low >= high`).
+pub fn rand_range(low: i64, high: i64) -> i64 {
+    if low >= high {
+        return low;
+    }
+    rand::Rng::gen_range(&mut rand::thread_rng(), low..high)
+}
+
+/// Generate a uniform random `f64` in `[0.0, 1.0)`.
+pub fn rand_f64() -> f64 {
+    rand::Rng::gen::<f64>(&mut rand::thread_rng())
+}
+
+/// List sheet names inside an Excel or ODS workbook (`.xlsx`, `.xls`, `.xlsb`, `.ods`).
+pub fn xlsx_sheets(path: impl AsRef<Path>) -> Result<Vec<String>> {
+    use calamine::Reader as _;
+    let p = path.as_ref();
+    let wb = calamine::open_workbook_auto(p)
+        .with_context(|| format!("failed to open workbook {}", p.display()))?;
+    Ok(wb.sheet_names().to_vec())
+}
+
+/// Read rows from a sheet in an Excel or ODS workbook (pass `""` to read the first sheet).
+pub fn xlsx_rows(path: impl AsRef<Path>, sheet: &str) -> Result<Vec<Vec<String>>> {
+    use calamine::Reader as _;
+    let p = path.as_ref();
+    let mut wb = calamine::open_workbook_auto(p)
+        .with_context(|| format!("failed to open workbook {}", p.display()))?;
+    let target = if sheet.is_empty() {
+        wb.sheet_names()
+            .first()
+            .cloned()
+            .ok_or_else(|| anyhow!("workbook {} has no sheets", p.display()))?
+    } else {
+        sheet.to_string()
+    };
+    let range = wb
+        .worksheet_range(&target)
+        .with_context(|| format!("sheet `{target}` not found in {}", p.display()))?;
+    if let Ok(meta) = fs::metadata(p) {
+        __boiler_record_read(meta.len() as usize);
+    }
+    Ok(range
+        .rows()
+        .map(|row| row.iter().map(|cell| cell.to_string()).collect())
+        .collect())
+}
+
+/// Write rows of strings to a `.xlsx` workbook with autofit columns.
+pub fn xlsx_write(path: impl AsRef<Path>, sheet: &str, rows: &[Vec<String>]) -> Result<()> {
+    let p = path.as_ref();
+    if check_write_allowed("xlsx_write", p)? {
+        println!(
+            "[dry-run] would write {} rows to xlsx {} (sheet={})",
+            rows.len(),
+            p.display(),
+            sheet
+        );
+        return Ok(());
+    }
+    ensure_parent(p)?;
+    let mut wb = rust_xlsxwriter::Workbook::new();
+    let ws = wb.add_worksheet();
+    if !sheet.is_empty() {
+        ws.set_name(sheet).context("invalid worksheet name")?;
+    }
+    for (r, row) in rows.iter().enumerate() {
+        for (c, val) in row.iter().enumerate() {
+            ws.write_string(r as u32, c as u16, val)?;
+        }
+    }
+    ws.autofit();
+    wb.save(p)
+        .with_context(|| format!("failed to save workbook {}", p.display()))?;
+    Ok(())
+}
+
+/// Extract plain paragraph text from a Word `.docx` file via bundled `zip` and `quick_xml`.
+pub fn docx_text(path: impl AsRef<Path>) -> Result<String> {
+    use quick_xml::events::Event;
+    let xml_bytes = zip_read_entry(path, "word/document.xml")?;
+    let xml = String::from_utf8(xml_bytes).context("word/document.xml is not valid UTF-8")?;
+    let mut reader = quick_xml::Reader::from_str(&xml);
+    let mut out = String::new();
+    let mut in_text = false;
+
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e)) => match e.local_name().as_ref() {
+                b"t" => in_text = true,
+                b"tab" => out.push('\t'),
+                b"br" | b"cr" => out.push('\n'),
+                _ => {}
+            },
+            Ok(Event::Empty(e)) => match e.local_name().as_ref() {
+                b"tab" => out.push('\t'),
+                b"br" | b"cr" => out.push('\n'),
+                _ => {}
+            },
+            Ok(Event::End(e)) => match e.local_name().as_ref() {
+                b"t" => in_text = false,
+                b"p" => out.push('\n'),
+                _ => {}
+            },
+            Ok(Event::Text(t)) if in_text => {
+                let s = String::from_utf8_lossy(t.as_ref());
+                match quick_xml::escape::unescape(&s) {
+                    Ok(decoded) => out.push_str(&decoded),
+                    Err(_) => out.push_str(&s),
+                }
+            }
+            Ok(Event::GeneralRef(e)) if in_text => {
+                let name = String::from_utf8_lossy(e.as_ref());
+                match name.as_ref() {
+                    "amp" => out.push('&'),
+                    "lt" => out.push('<'),
+                    "gt" => out.push('>'),
+                    "quot" => out.push('"'),
+                    "apos" => out.push('\''),
+                    _ => {
+                        if let Ok(Some(ch)) = e.resolve_char_ref() {
+                            out.push(ch);
+                        }
+                    }
+                }
+            }
+            Ok(Event::Eof) => break,
+            Err(e) => bail!("failed to parse word/document.xml: {e}"),
+            _ => {}
+        }
+    }
+    Ok(out.trim_end().to_string())
+}
+
+/// Inspect image `(width, height, format)` without decoding full pixel buffers.
+pub fn img_info(path: impl AsRef<Path>) -> Result<(u32, u32, String)> {
+    let p = path.as_ref();
+    let reader = image::ImageReader::open(p)
+        .with_context(|| format!("failed to open image {}", p.display()))?
+        .with_guessed_format()
+        .with_context(|| format!("failed to detect image format for {}", p.display()))?;
+    let fmt = reader
+        .format()
+        .map(|f| format!("{f:?}").to_ascii_lowercase())
+        .unwrap_or_else(|| "unknown".to_string());
+    let (w, h) = reader
+        .into_dimensions()
+        .with_context(|| format!("failed to read dimensions for {}", p.display()))?;
+    Ok((w, h, fmt))
+}
+
+/// Resize an image keeping aspect ratio inside `(width, height)` using Lanczos3 filtering.
+pub fn img_resize(
+    src: impl AsRef<Path>,
+    dst: impl AsRef<Path>,
+    width: u32,
+    height: u32,
+) -> Result<()> {
+    let src_p = src.as_ref();
+    let dst_p = dst.as_ref();
+    if check_write_allowed("img_resize", dst_p)? {
+        println!(
+            "[dry-run] would resize {} -> {} ({width}x{height})",
+            src_p.display(),
+            dst_p.display()
+        );
+        return Ok(());
+    }
+    ensure_parent(dst_p)?;
+    let img =
+        image::open(src_p).with_context(|| format!("failed to open image {}", src_p.display()))?;
+    img.resize(width, height, image::imageops::FilterType::Lanczos3)
+        .save(dst_p)
+        .with_context(|| format!("failed to save resized image {}", dst_p.display()))?;
+    Ok(())
+}
+
+/// Convert an image between supported formats (`png`, `jpeg`, `webp`, `gif`, `bmp`, `ico`) by extension.
+pub fn img_convert(src: impl AsRef<Path>, dst: impl AsRef<Path>) -> Result<()> {
+    let src_p = src.as_ref();
+    let dst_p = dst.as_ref();
+    if check_write_allowed("img_convert", dst_p)? {
+        println!(
+            "[dry-run] would convert {} -> {}",
+            src_p.display(),
+            dst_p.display()
+        );
+        return Ok(());
+    }
+    ensure_parent(dst_p)?;
+    let img =
+        image::open(src_p).with_context(|| format!("failed to open image {}", src_p.display()))?;
+    img.save(dst_p)
+        .with_context(|| format!("failed to save image {}", dst_p.display()))?;
+    Ok(())
+}
+
+/// Count pages in a PDF file using pure-Rust `lopdf`.
+pub fn pdf_pages(path: impl AsRef<Path>) -> Result<usize> {
+    let p = path.as_ref();
+    let doc =
+        lopdf::Document::load(p).with_context(|| format!("failed to load PDF {}", p.display()))?;
+    Ok(doc.get_pages().len())
+}
+
+/// Extract text across all pages of a PDF file using pure-Rust `lopdf`.
+pub fn pdf_text(path: impl AsRef<Path>) -> Result<String> {
+    let p = path.as_ref();
+    let doc =
+        lopdf::Document::load(p).with_context(|| format!("failed to load PDF {}", p.display()))?;
+    let pages: Vec<u32> = doc.get_pages().keys().copied().collect();
+    let txt = doc
+        .extract_text(&pages)
+        .with_context(|| format!("failed to extract PDF text from {}", p.display()))?;
+    __boiler_record_read(txt.len());
+    Ok(txt)
+}
+
+/// Convert Markdown (with tables, strikethrough, and task lists) to HTML.
+pub fn md_to_html(md: &str) -> String {
+    use pulldown_cmark::{html, Options, Parser};
+    let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    let parser = Parser::new_ext(md, opts);
+    let mut out = String::new();
+    html::push_html(&mut out, parser);
+    out
+}
+
+/// Compute Jaro-Winkler string similarity score in `[0.0, 1.0]`.
+pub fn fuzzy_score(a: &str, b: &str) -> f64 {
+    strsim::jaro_winkler(a, b)
+}
+
+/// Render a QR code as an SVG string.
+pub fn qr_svg(data: &str) -> Result<String> {
+    let code = qrcode::QrCode::new(data.as_bytes()).context("failed to encode QR data")?;
+    Ok(code.render::<qrcode::render::svg::Color>().build())
+}
+
+/// Render a QR code as compact terminal Unicode text.
+pub fn qr_text(data: &str) -> Result<String> {
+    let code = qrcode::QrCode::new(data.as_bytes()).context("failed to encode QR data")?;
+    Ok(code.render::<qrcode::render::unicode::Dense1x2>().build())
+}
+
+/// Compute the next `count` UTC timestamps for a 5-, 6-, or 7-field cron expression.
+pub fn cron_next(expr: &str, count: usize) -> Result<Vec<DateTime<Utc>>> {
+    use std::str::FromStr as _;
+    let trimmed = expr.trim();
+    let normalized = if trimmed.split_whitespace().count() == 5 {
+        format!("0 {trimmed}")
+    } else {
+        trimmed.to_string()
+    };
+    let schedule = cron::Schedule::from_str(&normalized)
+        .with_context(|| format!("invalid cron expression `{expr}`"))?;
+    Ok(schedule.upcoming(Utc).take(count).collect())
+}
+
+/// Decode an unverified JWT token into `(header, payload)` JSON values for debugging.
+pub fn jwt_decode(token: &str) -> Result<(Value, Value)> {
+    let parts: Vec<&str> = token.trim().split('.').collect();
+    if parts.len() != 3 {
+        bail!("invalid JWT: expected 3 dot-separated segments");
+    }
+    let header_bytes = B64_URL_NP
+        .decode(parts[0].trim_end_matches('='))
+        .context("invalid base64url in JWT header")?;
+    let payload_bytes = B64_URL_NP
+        .decode(parts[1].trim_end_matches('='))
+        .context("invalid base64url in JWT payload")?;
+    let header: Value =
+        serde_json::from_slice(&header_bytes).context("JWT header is not valid JSON")?;
+    let payload: Value =
+        serde_json::from_slice(&payload_bytes).context("JWT payload is not valid JSON")?;
+    Ok((header, payload))
+}
+
+/// Format headers and rows as an aligned Markdown/ASCII table.
+pub fn format_table(headers: &[&str], rows: &[Vec<String>]) -> String {
+    if headers.is_empty() && rows.is_empty() {
+        return String::new();
+    }
+    let ncols = headers
+        .len()
+        .max(rows.iter().map(Vec::len).max().unwrap_or(0));
+    let mut widths = vec![1usize; ncols];
+    for (i, h) in headers.iter().enumerate() {
+        widths[i] = widths[i].max(h.chars().count());
+    }
+    for row in rows {
+        for (i, cell) in row.iter().enumerate() {
+            widths[i] = widths[i].max(cell.chars().count());
+        }
+    }
+
+    let format_row = |cells: &[String]| -> String {
+        let mut line = String::from("|");
+        for (i, w) in widths.iter().enumerate() {
+            let val = cells.get(i).map(String::as_str).unwrap_or("");
+            let pad = w.saturating_sub(val.chars().count());
+            line.push(' ');
+            line.push_str(val);
+            for _ in 0..pad {
+                line.push(' ');
+            }
+            line.push_str(" |");
+        }
+        line.push('\n');
+        line
+    };
+
+    let mut out = String::new();
+    if !headers.is_empty() {
+        let hdr_strings: Vec<String> = headers.iter().map(|s| (*s).to_string()).collect();
+        out.push_str(&format_row(&hdr_strings));
+        out.push('|');
+        for w in &widths {
+            out.push(' ');
+            for _ in 0..*w {
+                out.push('-');
+            }
+            out.push_str(" |");
+        }
+        out.push('\n');
+    }
+    for row in rows {
+        out.push_str(&format_row(row));
+    }
+    out
+}
+
+/// Print an aligned Markdown/ASCII table to stdout.
+pub fn print_table(headers: &[&str], rows: &[Vec<String>]) {
+    print!("{}", format_table(headers, rows));
+}
+
+/// Parse a JSON5/JSONC string (comments, trailing commas, unquoted keys) into `serde_json::Value`.
+pub fn json5_str(s: &str) -> Result<Value> {
+    json5::from_str::<Value>(s).context("failed to parse JSON5")
+}
+
+/// Parse a JSON5/JSONC file (such as `tsconfig.json`) into `serde_json::Value`.
+pub fn json5_file(path: impl AsRef<Path>) -> Result<Value> {
+    let text = read(path)?;
+    json5_str(&text)
+}
+
+/// Compute `path` relative to `base` (falling back to `path` if no relative path exists).
+pub fn rel_path(path: impl AsRef<Path>, base: impl AsRef<Path>) -> PathBuf {
+    let p = path.as_ref();
+    pathdiff::diff_paths(p, base.as_ref()).unwrap_or_else(|| p.to_path_buf())
+}
+
+/// Safely POSIX shell-quote a string argument.
+pub fn shell_quote(s: &str) -> String {
+    shell_words::quote(s).into_owned()
+}
+
+/// Query an OpenAI-compatible local LLM server (LM Studio, Ollama, vLLM) via blocking HTTP.
+pub fn local_llm_with(url: &str, model: &str, system: &str, prompt: &str) -> Result<String> {
+    if is_no_net() {
+        bail!("blocked by --no-net: local_llm_with({url})");
+    }
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .context("failed to build HTTP client for local LLM")?;
+    let body = json!({
+        "model": model,
+        "messages": [
+            { "role": "system", "content": system },
+            { "role": "user", "content": prompt }
+        ]
+    });
+    let resp = client
+        .post(url)
+        .json(&body)
+        .send()
+        .with_context(|| {
+            format!(
+                "could not reach local LLM at {url} (start LM Studio/Ollama or set BOILER_LOCAL_LLM_URL)"
+            )
+        })?
+        .error_for_status()
+        .with_context(|| format!("local LLM endpoint {url} returned an error status"))?;
+    let val: Value = resp
+        .json()
+        .context("failed to parse JSON response from local LLM")?;
+    val.pointer("/choices/0/message/content")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .ok_or_else(|| anyhow!("missing choices[0].message.content in local LLM response"))
+}
+
+/// Query a local LLM using `BOILER_LOCAL_LLM_URL` (default `http://127.0.0.1:1234/v1/chat/completions`) and `BOILER_LOCAL_LLM_MODEL` (default `local-model`).
+pub fn local_llm(prompt: &str) -> Result<String> {
+    let url = env_var("BOILER_LOCAL_LLM_URL")
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "http://127.0.0.1:1234/v1/chat/completions".to_string());
+    let model = env_var("BOILER_LOCAL_LLM_MODEL")
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "local-model".to_string());
+    local_llm_with(&url, &model, "Be concise and direct.", prompt)
+}
+
+/// Decode raw bytes using an encoding label (e.g. `"windows-1252"`, `"utf-16le"`, `"shift_jis"`).
+pub fn decode_bytes(bytes: &[u8], label: &str) -> Result<String> {
+    let enc = encoding_rs::Encoding::for_label(label.as_bytes())
+        .ok_or_else(|| anyhow!("unknown encoding label: {label}"))?;
+    Ok(enc.decode(bytes).0.into_owned())
+}
+
+/// Read a text file with BOM/encoding auto-detection (UTF-8, UTF-16 BOM, or Windows-1252 fallback).
+pub fn read_text_auto(path: impl AsRef<Path>) -> Result<String> {
+    let bytes = read_bytes(path)?;
+    if let Some((enc, bom_len)) = encoding_rs::Encoding::for_bom(&bytes) {
+        return Ok(enc.decode(&bytes[bom_len..]).0.into_owned());
+    }
+    if let Ok(s) = std::str::from_utf8(&bytes) {
+        return Ok(s.to_string());
+    }
+    Ok(encoding_rs::WINDOWS_1252.decode(&bytes).0.into_owned())
+}
+
+/// Count occurrences of multiple literal patterns across `haystack` in one Aho-Corasick pass.
+pub fn multi_match_counts(haystack: &str, patterns: &[&str]) -> Result<HashMap<String, usize>> {
+    let ac = aho_corasick::AhoCorasick::new(patterns)?;
+    let mut counts = HashMap::new();
+    for mat in ac.find_iter(haystack) {
+        *counts
+            .entry(patterns[mat.pattern().as_usize()].to_string())
+            .or_insert(0) += 1;
+    }
+    Ok(counts)
+}
+
+/// Return true if IPv4/IPv6 string `ip` belongs to CIDR block `cidr`.
+pub fn ip_in_cidr(ip: &str, cidr: &str) -> Result<bool> {
+    let addr: std::net::IpAddr = ip
+        .trim()
+        .parse()
+        .with_context(|| format!("invalid IP address: {ip}"))?;
+    let net: ipnet::IpNet = cidr
+        .trim()
+        .parse()
+        .with_context(|| format!("invalid CIDR block: {cidr}"))?;
+    Ok(net.contains(&addr))
+}
+
+/// Render a Jinja2 template (`minijinja`) using a `serde_json::Value` context.
+pub fn render_template(template: &str, ctx: &Value) -> Result<String> {
+    let mut env = minijinja::Environment::new();
+    env.add_template("t", template)?;
+    Ok(env.get_template("t")?.render(ctx)?)
+}
+
+/// Parse an exact base-10 decimal string into `rust_decimal::Decimal`.
+pub fn dec(s: &str) -> Result<Decimal> {
+    s.trim()
+        .parse::<Decimal>()
+        .with_context(|| format!("invalid decimal: {s}"))
+}
+
+/// Extract trimmed non-empty text of all elements matching `tag` from an XML document (`roxmltree`).
+pub fn xml_texts(xml: &str, tag: &str) -> Result<Vec<String>> {
+    let doc = roxmltree::Document::parse(xml).context("failed to parse XML document")?;
+    Ok(doc
+        .descendants()
+        .filter(|n| n.has_tag_name(tag))
+        .filter_map(|n| n.text().map(str::trim).filter(|t| !t.is_empty()))
+        .map(str::to_string)
+        .collect())
+}
+
+/// Parse an IANA timezone name (e.g. `"Europe/Berlin"`, `"America/New_York"`).
+pub fn parse_tz(name: &str) -> Result<chrono_tz::Tz> {
+    name.trim()
+        .parse::<chrono_tz::Tz>()
+        .map_err(|e| anyhow!("invalid timezone {name}: {e}"))
+}
+
+fn bridge_post(endpoint: &str, payload: &Value) -> Result<Value> {
+    let url = env_var("BOILER_BRIDGE_URL")
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| {
+            anyhow!("BOILER_BRIDGE_URL not set (configure an upstream with `boiler upstream add` or run via `boiler mcp`)")
+        })?;
+    let token = env_var("BOILER_BRIDGE_TOKEN").unwrap_or_default();
+    let client = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(60))
+        .build()
+        .context("failed to build HTTP client for Local Code Mode bridge")?;
+    let target = format!("{}{}", url.trim_end_matches('/'), endpoint);
+    let mut req = client.post(&target).json(payload);
+    if !token.is_empty() {
+        req = req.bearer_auth(token);
+    }
+    let resp = req
+        .send()
+        .with_context(|| format!("failed to reach Boiler MCP bridge at {target}"))?;
+    let status = resp.status();
+    let body: Value = resp
+        .json()
+        .with_context(|| format!("invalid JSON from MCP bridge ({status})"))?;
+    if body.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+        return Ok(body.get("result").cloned().unwrap_or(Value::Null));
+    }
+    let err_msg = body
+        .get("error")
+        .and_then(|v| v.as_str())
+        .unwrap_or("unknown MCP bridge error");
+    bail!("{err_msg}");
+}
+
+/// List configured upstream MCP server names exposed to Local Code Mode.
+pub fn mcp_servers() -> Result<Vec<String>> {
+    let res = bridge_post("/servers", &json!({}))?;
+    Ok(res
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
+/// List or search cached MCP tool schemas on an upstream server (or `""` for all servers).
+pub fn mcp_tools(server: &str, query: Option<&str>) -> Result<Vec<Value>> {
+    let res = bridge_post("/tools", &json!({ "server": server, "query": query }))?;
+    Ok(res.as_array().cloned().unwrap_or_default())
+}
+
+fn extract_mcp_text(res: &Value) -> Vec<String> {
+    res.get("content")
+        .and_then(|c| c.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter(|item| item.get("type").and_then(|t| t.as_str()) == Some("text"))
+                .filter_map(|item| {
+                    item.get("text")
+                        .and_then(|t| t.as_str())
+                        .map(str::to_string)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Call an upstream MCP tool and return structured JSON (auto-unwrapping single JSON text blocks).
+pub fn mcp_call(server: &str, tool: &str, args: &Value) -> Result<Value> {
+    if is_no_net() {
+        bail!("blocked by --no-net: mcp_call({server}, {tool})");
+    }
+    let res = bridge_post(
+        "/call",
+        &json!({ "server": server, "tool": tool, "arguments": args }),
+    )?;
+    let texts = extract_mcp_text(&res);
+    let joined = texts.join("\n");
+    if res.get("isError").and_then(|v| v.as_bool()) == Some(true) {
+        let detail = if joined.is_empty() {
+            res.to_string()
+        } else {
+            joined
+        };
+        bail!("upstream `{server}.{tool}` error: {detail}");
+    }
+    if let Some(sc) = res.get("structuredContent").filter(|v| !v.is_null()) {
+        return Ok(sc.clone());
+    }
+    if texts.len() == 1 {
+        if let Ok(parsed) = serde_json::from_str::<Value>(texts[0].trim()) {
+            return Ok(parsed);
+        }
+    }
+    if !joined.is_empty() {
+        return Ok(
+            json!({ "text": joined, "content": res.get("content").cloned().unwrap_or(json!([])) }),
+        );
+    }
+    Ok(res)
+}
+
+/// Call an upstream MCP tool and return its plain-text output.
+pub fn mcp_call_text(server: &str, tool: &str, args: &Value) -> Result<String> {
+    if is_no_net() {
+        bail!("blocked by --no-net: mcp_call_text({server}, {tool})");
+    }
+    let res = bridge_post(
+        "/call",
+        &json!({ "server": server, "tool": tool, "arguments": args }),
+    )?;
+    let texts = extract_mcp_text(&res);
+    let joined = texts.join("\n");
+    if res.get("isError").and_then(|v| v.as_bool()) == Some(true) {
+        let detail = if joined.is_empty() {
+            res.to_string()
+        } else {
+            joined
+        };
+        bail!("upstream `{server}.{tool}` error: {detail}");
+    }
+    if !joined.is_empty() {
+        return Ok(joined);
+    }
+    if let Some(sc) = res.get("structuredContent").filter(|v| !v.is_null()) {
+        return Ok(serde_json::to_string_pretty(sc)?);
+    }
+    Ok(serde_json::to_string_pretty(&res)?)
+}
+
+/// Persist a JSON value in `.boiler_cache/state/<key>.json` for multi-turn scratchpad state.
+pub fn store(key: &str, val: &Value) -> Result<()> {
+    let sanitized: String = key
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let path = PathBuf::from(".boiler_cache/state").join(format!("{sanitized}.json"));
+    let data = serde_json::to_vec(val)?;
+    write(path, data)
+}
+
+/// Load a JSON value from `.boiler_cache/state/<key>.json`.
+pub fn load(key: &str) -> Result<Value> {
+    let sanitized: String = key
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let path = PathBuf::from(".boiler_cache/state").join(format!("{sanitized}.json"));
+    json_file(path)
+}
+
+/// Deterministic 64-bit FNV-1a hash formatted as 16 lowercase hex chars.
+pub fn fnv1a_hex(s: &str) -> String {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &b in s.as_bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    format!("{h:016x}")
+}
+
+/// Execute a binary directly (no shell) and return trimmed stdout, or bail on non-zero exit.
+pub fn cmd(prog: &str, args: &[&str]) -> Result<String> {
+    if is_read_only() || is_dry_run() {
+        bail!("blocked by safety mode: cmd({prog})");
+    }
+    let out = Command::new(prog)
+        .args(args)
+        .output()
+        .with_context(|| format!("failed to execute `{prog}`"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        bail!(
+            "`{prog} {}` exited with {}: {}",
+            args.join(" "),
+            out.status,
+            stderr.trim()
+        );
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
+}
+
+/// Execute a binary directly and return `(exit_code, stdout, stderr)`.
+pub fn cmd_status(prog: &str, args: &[&str]) -> Result<(i32, String, String)> {
+    if is_read_only() || is_dry_run() {
+        bail!("blocked by safety mode: cmd_status({prog})");
+    }
+    let out = Command::new(prog)
+        .args(args)
+        .output()
+        .with_context(|| format!("failed to execute `{prog}`"))?;
+    Ok((
+        out.status.code().unwrap_or(1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    ))
+}
+
+fn strip_ansi_bytes_for_compact(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == 0x1b {
+            i += 1;
+            if i >= bytes.len() {
+                break;
+            }
+            match bytes[i] {
+                b'[' => {
+                    i += 1;
+                    while i < bytes.len() {
+                        let b = bytes[i];
+                        i += 1;
+                        if (0x40..=0x7e).contains(&b) {
+                            break;
+                        }
+                    }
+                }
+                b']' => {
+                    i += 1;
+                    while i < bytes.len() {
+                        if bytes[i] == 0x07 {
+                            i += 1;
+                            break;
+                        }
+                        if bytes[i] == 0x1b && i + 1 < bytes.len() && bytes[i + 1] == b'\\' {
+                            i += 2;
+                            break;
+                        }
+                        i += 1;
+                    }
+                }
+                _ => i += 1,
+            }
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Compact noisy CLI command output by stripping ANSI escapes, CR spinners, progress/hint lines, and >=3 repeated lines.
+pub fn cmd_compact(prog: &str, args: &[&str]) -> Result<String> {
+    if is_read_only() || is_dry_run() {
+        bail!("blocked by safety mode: cmd_compact({prog})");
+    }
+    let out = Command::new(prog)
+        .args(args)
+        .output()
+        .with_context(|| format!("failed to execute `{prog}`"))?;
+    let mut combined = String::from_utf8_lossy(&out.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if !out.status.success() {
+        bail!(
+            "`{prog} {}` exited with {}: {}",
+            args.join(" "),
+            out.status,
+            strip_ansi_bytes_for_compact(stderr.trim())
+        );
+    }
+    if !stderr.is_empty() {
+        if !combined.is_empty() && !combined.ends_with('\n') {
+            combined.push('\n');
+        }
+        combined.push_str(&stderr);
+    }
+    let clean = strip_ansi_bytes_for_compact(&combined);
+    let mut result_lines = Vec::new();
+    let mut prev: Option<String> = None;
+    let mut run = 0usize;
+    let flush = |out_v: &mut Vec<String>, p: &Option<String>, r: usize| {
+        if r >= 3 {
+            out_v.push(format!("  [... repeated {} more times]", r - 1));
+        } else if r == 2 {
+            if let Some(s) = p {
+                out_v.push(s.clone());
+            }
+        }
+    };
+    for raw_line in clean.lines() {
+        let cr_trimmed = raw_line.trim_end_matches('\r');
+        let line = cr_trimmed
+            .rsplit_once('\r')
+            .map(|(_, t)| t)
+            .unwrap_or(cr_trimmed);
+        let t = line.trim_start();
+        if t.starts_with("Compiling ")
+            || t.starts_with("Downloading ")
+            || t.starts_with("Downloaded ")
+            || t.starts_with("Fresh ")
+            || t.starts_with("(use \"git ")
+        {
+            continue;
+        }
+        if prev.as_deref() == Some(line) {
+            run += 1;
+        } else {
+            flush(&mut result_lines, &prev, run);
+            result_lines.push(line.to_string());
+            prev = Some(line.to_string());
+            run = 1;
+        }
+    }
+    flush(&mut result_lines, &prev, run);
+    Ok(result_lines.join("\n"))
+}
+
+/// Walk files matching a glob pattern (e.g. `"src/**/*.rs"` or `"*.json"`), sorted deterministically.
+pub fn glob_files(pattern: &str) -> Result<Vec<PathBuf>> {
+    let matcher = globset::Glob::new(pattern)
+        .with_context(|| format!("invalid glob pattern: {pattern}"))?
+        .compile_matcher();
+
+    let norm = pattern.replace('\\', "/");
+    let first_meta = norm.find(['*', '?', '[', '{']).unwrap_or(norm.len());
+    let prefix = &norm[..first_meta];
+    let root_str = if first_meta == norm.len() {
+        if Path::new(pattern).is_dir() {
+            pattern
+        } else {
+            Path::new(pattern)
+                .parent()
+                .and_then(|p| p.to_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(".")
+        }
+    } else if let Some(slash) = prefix.rfind('/') {
+        let dir = &prefix[..slash];
+        if dir.is_empty() && norm.starts_with('/') {
+            "/"
+        } else if dir.is_empty() {
+            "."
+        } else {
+            dir
+        }
+    } else {
+        "."
+    };
+
+    let strip_dot_slash = !pattern.starts_with("./") && !Path::new(pattern).is_absolute();
+    let mut hits = Vec::new();
+    for entry in WalkDir::new(root_str).into_iter().filter_map(|e| e.ok()) {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let p = entry.path();
+        let candidate = if strip_dot_slash {
+            p.strip_prefix("./").unwrap_or(p)
+        } else {
+            p
+        };
+        if matcher.is_match(candidate) || matcher.is_match(p) {
+            hits.push(candidate.to_path_buf());
+        }
+    }
+    hits.sort();
+    Ok(hits)
+}
+
+/// Read a UTF-8 file into a `Vec<String>` of lines.
+pub fn read_lines(path: impl AsRef<Path>) -> Result<Vec<String>> {
+    Ok(read(path)?.lines().map(|l| l.to_string()).collect())
+}
+
+/// Pretty-print a JSON value and write it to disk with a trailing newline.
+pub fn write_json(path: impl AsRef<Path>, val: &Value) -> Result<()> {
+    let mut s = serde_json::to_string_pretty(val)?;
+    s.push('\n');
+    write(path, s.as_bytes())
+}
+
+static REGEX_CACHE: OnceLock<Mutex<AHashMap<String, Regex>>> = OnceLock::new();
+
+/// Compile (and cache process-wide in warm workers) a regular expression.
+pub fn regex_cached(pattern: &str) -> Result<Regex> {
+    let cache = REGEX_CACHE.get_or_init(|| Mutex::new(AHashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(re) = guard.get(pattern) {
+            return Ok(re.clone());
+        }
+    }
+    let compiled = Regex::new(pattern).with_context(|| format!("invalid regex: {pattern}"))?;
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() > 1024 {
+            guard.clear();
+        }
+        guard.insert(pattern.to_string(), compiled.clone());
+    }
+    Ok(compiled)
+}
+
+/// Pre-monomorphized parallel UTF-8 file reader compiled inside `libboiler_prelude`.
+pub fn par_read_files(paths: &[PathBuf]) -> Vec<(PathBuf, String)> {
+    let res: Vec<(PathBuf, String)> = paths
+        .par_iter()
+        .filter_map(|p| fs::read_to_string(p).ok().map(|s| (p.clone(), s)))
+        .collect();
+    let total: usize = res.iter().map(|(_, s)| s.len()).sum();
+    if total > 0 || !res.is_empty() {
+        LOCAL_READ_BYTES.fetch_add(total as u64, Ordering::Relaxed);
+        LOCAL_READ_FILES.fetch_add(res.len() as u64, Ordering::Relaxed);
+    }
+    res
+}
+
+/// Pre-monomorphized parallel regex match counter using `regex_cached` + `rayon`.
+pub fn par_count_regex_matches(paths: &[PathBuf], pattern: &str) -> Result<usize> {
+    let re = regex_cached(pattern)?;
+    let bytes = AtomicU64::new(0);
+    let files_n = AtomicU64::new(0);
+    let sum = paths
+        .par_iter()
+        .map(|p| {
+            fs::read_to_string(p)
+                .map(|s| {
+                    bytes.fetch_add(s.len() as u64, Ordering::Relaxed);
+                    files_n.fetch_add(1, Ordering::Relaxed);
+                    re.find_iter(&s).count()
+                })
+                .unwrap_or(0)
+        })
+        .sum();
+    LOCAL_READ_BYTES.fetch_add(bytes.load(Ordering::Relaxed), Ordering::Relaxed);
+    LOCAL_READ_FILES.fetch_add(files_n.load(Ordering::Relaxed), Ordering::Relaxed);
+    Ok(sum)
+}
+
+/// Pre-monomorphized parallel `(path, raw_len, gz_len, sha256_hex)` audit using `zlib-rs` + `sha2`.
+/// `gz_len` is `gzip_compress(..).len()` (zlib-rs, level 6), not the `gzip` CLI's byte count.
+pub fn par_gzip_sizes(paths: &[PathBuf]) -> Result<Vec<(PathBuf, usize, usize, String)>> {
+    let bytes = AtomicU64::new(0);
+    let files_n = AtomicU64::new(0);
+    let out = paths
+        .par_iter()
+        .map(|p| {
+            let data = fs::read(p).with_context(|| format!("failed to read {}", p.display()))?;
+            let raw_len = data.len();
+            bytes.fetch_add(raw_len as u64, Ordering::Relaxed);
+            files_n.fetch_add(1, Ordering::Relaxed);
+            let digest = sha256_hex(&data);
+            let gz = gzip_compress(&data)?;
+            Ok((p.clone(), raw_len, gz.len(), digest))
+        })
+        .collect();
+    LOCAL_READ_BYTES.fetch_add(bytes.load(Ordering::Relaxed), Ordering::Relaxed);
+    LOCAL_READ_FILES.fetch_add(files_n.load(Ordering::Relaxed), Ordering::Relaxed);
+    out
+}
+
+/// Count frequencies of hashable items into a `HashMap<T, usize>`.
+pub fn counter<I, T>(iter: I) -> HashMap<T, usize>
+where
+    I: IntoIterator<Item = T>,
+    T: Eq + std::hash::Hash,
+{
+    let mut map = HashMap::new();
+    for item in iter {
+        *map.entry(item).or_insert(0) += 1;
+    }
+    map
+}
+
+/// Load a JSON Lines file into values, parsing lines in parallel. Blank lines are skipped; the
+/// first bad line (in file order) fails with `path:LINE: invalid JSON line` (1-based).
+pub fn jsonl_file(path: impl AsRef<Path>) -> Result<Vec<Value>> {
+    let p = path.as_ref();
+    let text = read(p)?;
+    let lines: Vec<(usize, &str)> = text
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| !l.trim().is_empty())
+        .collect();
+    let parsed: Vec<serde_json::Result<Value>> = lines
+        .par_iter()
+        .map(|(_, l)| serde_json::from_str(l))
+        .collect();
+    parsed
+        .into_iter()
+        .zip(&lines)
+        .map(|(r, (i, _))| {
+            r.with_context(|| format!("{}:{}: invalid JSON line", p.display(), i + 1))
+        })
+        .collect()
+}
+
+/// Mean and standard deviation. `ddof` is numpy's delta degrees of freedom: `0` = population
+/// std (`np.std` default), `1` = sample std (pandas `.std()`, `statistics.stdev`).
+/// Empty input gives NaN mean; `len <= ddof` gives NaN std.
+pub fn mean_std(xs: &[f64], ddof: usize) -> (f64, f64) {
+    let n = xs.len() as f64;
+    let mean = xs.iter().sum::<f64>() / n;
+    let ss: f64 = xs.iter().map(|x| (x - mean).powi(2)).sum();
+    (mean, (ss / (n - ddof as f64)).sqrt())
+}
+
+fn sorted_f64(xs: &[f64]) -> Vec<f64> {
+    let mut s = xs.to_vec();
+    s.sort_by(f64::total_cmp);
+    s
+}
+
+/// Percentile `p` (0..=100) with linear interpolation between closest ranks: numpy's default
+/// `np.percentile(xs, p)` (method "linear"), same arithmetic. Input need not be sorted.
+/// NaN for empty input.
+pub fn percentile(xs: &[f64], p: f64) -> f64 {
+    let s = sorted_f64(xs);
+    if s.is_empty() {
+        return f64::NAN;
+    }
+    let pos = (s.len() - 1) as f64 * (p.clamp(0.0, 100.0) / 100.0);
+    let lo = pos.floor() as usize;
+    let (a, b) = (s[lo], s[(lo + 1).min(s.len() - 1)]);
+    let t = pos - lo as f64;
+    if t >= 0.5 {
+        b - (b - a) * (1.0 - t)
+    } else {
+        a + (b - a) * t
+    }
+}
+
+/// Nearest-rank percentile `p` (0..=100): sorted element number `ceil(p/100 * n)` (1-based,
+/// `p = 0` gives the minimum), so the result is always a value from `xs`. NaN for empty input.
+pub fn percentile_nearest(xs: &[f64], p: f64) -> f64 {
+    let s = sorted_f64(xs);
+    if s.is_empty() {
+        return f64::NAN;
+    }
+    let rank = (p.clamp(0.0, 100.0) * s.len() as f64 / 100.0).ceil() as usize;
+    s[rank.clamp(1, s.len()) - 1]
+}
+
+/// Set `path` (`"table.key"`, `"a.b.key"`, or `"key"` for the root) in a `toml_edit` document
+/// without disturbing formatting. An existing value keeps its inline `# comment` and spacing;
+/// a new key goes right after the sibling key `after` (if given and present) or at the end of
+/// the table (root keys land above the first table header and its leading comments).
+/// Missing tables and non-value targets are errors.
+pub fn toml_set(
+    doc: &mut toml_edit::DocumentMut,
+    path: &str,
+    value: impl Into<toml_edit::Value>,
+    after: Option<&str>,
+) -> Result<()> {
+    let (table_path, key) = path.rsplit_once('.').unwrap_or(("", path));
+    let mut table = doc.as_table_mut();
+    for part in table_path.split('.').filter(|s| !s.is_empty()) {
+        table = table
+            .get_mut(part)
+            .and_then(|i| i.as_table_mut())
+            .with_context(|| format!("toml_set: no table `{part}` for `{path}`"))?;
+    }
+    let mut new = value.into();
+    if let Some(item) = table.get_mut(key) {
+        let old = item
+            .as_value_mut()
+            .with_context(|| format!("toml_set: `{path}` is a table, not a value"))?;
+        *new.decor_mut() = old.decor().clone();
+        *old = new;
+        return Ok(());
+    }
+    let keys: Vec<String> = table.iter().map(|(k, _)| k.to_string()).collect();
+    let tail: Vec<(toml_edit::Key, toml_edit::Item)> =
+        match after.and_then(|a| keys.iter().position(|k| k == a)) {
+            Some(pos) => keys[pos + 1..]
+                .iter()
+                .filter_map(|k| table.remove_entry(k))
+                .collect(),
+            None => Vec::new(),
+        };
+    table.insert(key, toml_edit::Item::Value(new));
+    for (k, item) in tail {
+        table.insert_formatted(&k, item);
+    }
+    Ok(())
+}
+
+fn xml_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Render a clean horizontal bar chart as a self-contained SVG string.
+pub fn svg_bar_chart(title: &str, items: &[(&str, f64)]) -> String {
+    let width = 720usize;
+    let pad_top = 56usize;
+    let row_h = 34usize;
+    let pad_bottom = 24usize;
+    let height = pad_top + items.len().max(1) * row_h + pad_bottom;
+    let label_x = 18usize;
+    let bar_x = 200usize;
+    let bar_max_w = 410usize;
+    let val_x = bar_x + bar_max_w + 14;
+
+    let max_val = items
+        .iter()
+        .map(|(_, v)| if v.is_finite() { v.max(0.0) } else { 0.0 })
+        .fold(0.0_f64, f64::max)
+        .max(1e-9);
+
+    let mut svg = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {width} {height}\" width=\"{width}\" height=\"{height}\" font-family=\"ui-sans-serif, -apple-system, sans-serif\">\n\
+         <rect width=\"100%\" height=\"100%\" rx=\"8\" fill=\"#faf9f6\"/>\n\
+         <text x=\"{label_x}\" y=\"32\" font-size=\"16\" font-weight=\"700\" fill=\"#141413\">{}</text>\n",
+        xml_escape(title)
+    );
+
+    if items.is_empty() {
+        svg.push_str(
+            "<text x=\"18\" y=\"76\" font-size=\"13\" fill=\"#57534e\">No data</text>\n</svg>",
+        );
+        return svg;
+    }
+
+    for (idx, (label, val)) in items.iter().enumerate() {
+        let v = if val.is_finite() { val.max(0.0) } else { 0.0 };
+        let y = pad_top + idx * row_h;
+        let bar_w = ((v / max_val) * bar_max_w as f64)
+            .round()
+            .max(if v > 0.0 { 2.0 } else { 0.0 });
+        let val_str = if (v - v.round()).abs() < 1e-6 {
+            format!("{:.0}", v)
+        } else {
+            format!("{:.2}", v)
+        };
+        svg.push_str(&format!(
+            "<text x=\"{label_x}\" y=\"{}\" font-size=\"13\" fill=\"#141413\">{}</text>\n\
+             <rect x=\"{bar_x}\" y=\"{}\" width=\"{bar_max_w}\" height=\"18\" rx=\"3\" fill=\"#ece9df\"/>\n\
+             <rect x=\"{bar_x}\" y=\"{}\" width=\"{bar_w:.1}\" height=\"18\" rx=\"3\" fill=\"#d9441a\"/>\n\
+             <text x=\"{val_x}\" y=\"{}\" font-size=\"12\" font-family=\"ui-monospace, monospace\" font-weight=\"600\" fill=\"#141413\">{val_str}</text>\n",
+            y + 15,
+            xml_escape(label),
+            y + 2,
+            y + 2,
+            y + 15,
+        ));
+    }
+    svg.push_str("</svg>");
+    svg
+}
+
+/// Render a multi-series line chart as a self-contained SVG string.
+pub fn svg_line_chart(title: &str, series: &[(&str, &[(f64, f64)])]) -> String {
+    let width = 720usize;
+    let height = 380usize;
+    let pl = 64.0_f64;
+    let pr = 24.0_f64;
+    let pt = 58.0_f64;
+    let pb = 48.0_f64;
+    let pw = width as f64 - pl - pr;
+    let ph = height as f64 - pt - pb;
+    let colors = [
+        "#d9441a", "#2563eb", "#059669", "#7c3aed", "#b45309", "#0f766e",
+    ];
+
+    let mut min_x = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    let mut any_pts = false;
+
+    for (_, pts) in series {
+        for &(x, y) in *pts {
+            if x.is_finite() && y.is_finite() {
+                any_pts = true;
+                min_x = min_x.min(x);
+                max_x = max_x.max(x);
+                min_y = min_y.min(y);
+                max_y = max_y.max(y);
+            }
+        }
+    }
+
+    let mut svg = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {width} {height}\" width=\"{width}\" height=\"{height}\" font-family=\"ui-sans-serif, -apple-system, sans-serif\">\n\
+         <rect width=\"100%\" height=\"100%\" rx=\"8\" fill=\"#faf9f6\"/>\n\
+         <text x=\"20\" y=\"32\" font-size=\"16\" font-weight=\"700\" fill=\"#141413\">{}</text>\n",
+        xml_escape(title)
+    );
+
+    if !any_pts {
+        svg.push_str("<text x=\"20\" y=\"76\" font-size=\"13\" fill=\"#57534e\">No series data</text>\n</svg>");
+        return svg;
+    }
+
+    if (max_x - min_x).abs() < 1e-12 {
+        min_x -= 1.0;
+        max_x += 1.0;
+    }
+    if (max_y - min_y).abs() < 1e-12 {
+        min_y -= 1.0;
+        max_y += 1.0;
+    }
+
+    for step in 0..=4 {
+        let frac = step as f64 / 4.0;
+        let gy = pt + ph * (1.0 - frac);
+        let yval = min_y + (max_y - min_y) * frac;
+        svg.push_str(&format!(
+            "<line x1=\"{pl}\" y1=\"{gy:.1}\" x2=\"{}\" y2=\"{gy:.1}\" stroke=\"#dfdcd3\" stroke-width=\"1\"/>\n\
+             <text x=\"{}\" y=\"{:.1}\" text-anchor=\"end\" font-size=\"11\" font-family=\"ui-monospace, monospace\" fill=\"#57534e\">{yval:.2}</text>\n",
+            pl + pw,
+            pl - 8.0,
+            gy + 4.0
+        ));
+    }
+
+    svg.push_str(&format!(
+        "<text x=\"{pl}\" y=\"{}\" font-size=\"11\" font-family=\"ui-monospace, monospace\" fill=\"#57534e\">{min_x:.2}</text>\n\
+         <text x=\"{}\" y=\"{}\" text-anchor=\"end\" font-size=\"11\" font-family=\"ui-monospace, monospace\" fill=\"#57534e\">{max_x:.2}</text>\n",
+        pt + ph + 20.0,
+        pl + pw,
+        pt + ph + 20.0
+    ));
+
+    for (idx, (name, pts)) in series.iter().enumerate() {
+        let color = colors[idx % colors.len()];
+        let mut coords = Vec::new();
+        for &(x, y) in *pts {
+            if !x.is_finite() || !y.is_finite() {
+                continue;
+            }
+            let px = pl + ((x - min_x) / (max_x - min_x)) * pw;
+            let py = pt + ph * (1.0 - (y - min_y) / (max_y - min_y));
+            coords.push(format!("{px:.1},{py:.1}"));
+        }
+        if coords.len() == 1 {
+            let parts: Vec<&str> = coords[0].split(',').collect();
+            svg.push_str(&format!(
+                "<circle cx=\"{}\" cy=\"{}\" r=\"4\" fill=\"{color}\"/>\n",
+                parts[0], parts[1]
+            ));
+        } else if !coords.is_empty() {
+            svg.push_str(&format!(
+                "<polyline fill=\"none\" stroke=\"{color}\" stroke-width=\"2.5\" stroke-linejoin=\"round\" stroke-linecap=\"round\" points=\"{}\"/>\n",
+                coords.join(" ")
+            ));
+        }
+        let lx = 220 + idx * 140;
+        if lx + 60 < width {
+            svg.push_str(&format!(
+                "<rect x=\"{lx}\" y=\"21\" width=\"12\" height=\"12\" rx=\"2\" fill=\"{color}\"/>\n\
+                 <text x=\"{}\" y=\"31\" font-size=\"12\" fill=\"#141413\">{}</text>\n",
+                lx + 17,
+                xml_escape(name)
+            ));
+        }
+    }
+
+    svg.push_str("</svg>");
+    svg
+}
+
+fn mem_worker_mode() -> bool {
+    std::env::var("BOILER_WORKER_MODE").as_deref() == Ok("1")
+}
+
+fn sanitize_mem_key(key: &str) -> Result<String> {
+    if key.is_empty()
+        || key.contains("..")
+        || !key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    {
+        bail!("invalid session memory key `{key}`");
+    }
+    Ok(key.to_string())
+}
+
+fn mem_session_dir() -> PathBuf {
+    #[cfg(test)]
+    if let Some(p) = TEST_SESSION_DIR_OVERRIDE.with(|c| c.borrow().clone()) {
+        return p;
+    }
+    env_var("BOILER_SESSION_DIR")
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(".boiler_cache/session"))
+}
+
+type LoadedFileEntry = (PathBuf, Option<String>, u64, u128, usize);
+
+static WORKER_KV: OnceLock<Mutex<BTreeMap<String, Vec<u8>>>> = OnceLock::new();
+static WORKER_SQL: OnceLock<Mutex<rusqlite::Connection>> = OnceLock::new();
+static WORKER_LOADED_FILES: OnceLock<Mutex<HashMap<String, LoadedFileEntry>>> = OnceLock::new();
+
+fn worker_kv() -> &'static Mutex<BTreeMap<String, Vec<u8>>> {
+    WORKER_KV.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+fn worker_loaded_files() -> &'static Mutex<HashMap<String, LoadedFileEntry>> {
+    WORKER_LOADED_FILES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn clear_loaded_file_cache() {
+    if let Ok(mut guard) = worker_loaded_files().lock() {
+        guard.clear();
+    }
+}
+
+fn with_mem_conn<F, R>(f: F) -> Result<R>
+where
+    F: FnOnce(&mut rusqlite::Connection) -> Result<R>,
+{
+    if mem_worker_mode() {
+        let mut init_err: Option<anyhow::Error> = None;
+        let lock = WORKER_SQL.get_or_init(|| match sqlite_memory() {
+            Ok(c) => Mutex::new(c),
+            Err(e) => {
+                init_err = Some(anyhow!("failed to open in-memory SQLite: {e}"));
+                Mutex::new(rusqlite::Connection::open_in_memory().unwrap())
+            }
+        });
+        if let Some(e) = init_err {
+            return Err(e);
+        }
+        let mut conn = lock
+            .lock()
+            .map_err(|_| anyhow!("session SQLite lock poisoned"))?;
+        f(&mut conn)
+    } else {
+        let dir = mem_session_dir();
+        fs::create_dir_all(&dir)?;
+        let mut conn = sqlite_open(dir.join("mem.db")).context("failed to open session SQLite")?;
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL; PRAGMA synchronous=OFF; PRAGMA mmap_size=268435456;",
+        )?;
+        f(&mut conn)
+    }
+}
+
+/// Store raw bytes in the live session KV store (RAM in worker mode, mmap/file-backed across CLI turns).
+pub fn mem_bytes_set(key: &str, data: &[u8]) -> Result<()> {
+    let k = sanitize_mem_key(key)?;
+    if mem_worker_mode() {
+        let mut guard = worker_kv()
+            .lock()
+            .map_err(|_| anyhow!("session KV lock poisoned"))?;
+        guard.insert(k, data.to_vec());
+        return Ok(());
+    }
+    let path = mem_session_dir().join("kv").join(format!("{k}.bin"));
+    write(path, data)
+}
+
+/// Retrieve raw bytes from the live session KV store.
+pub fn mem_bytes_get(key: &str) -> Result<Vec<u8>> {
+    let k = sanitize_mem_key(key)?;
+    if mem_worker_mode() {
+        let guard = worker_kv()
+            .lock()
+            .map_err(|_| anyhow!("session KV lock poisoned"))?;
+        return guard
+            .get(&k)
+            .cloned()
+            .ok_or_else(|| anyhow!("session key `{k}` not found"));
+    }
+    let path = mem_session_dir().join("kv").join(format!("{k}.bin"));
+    read_bytes(path)
+}
+
+/// Store a JSON value in the live session store.
+pub fn mem_set(key: &str, val: &Value) -> Result<()> {
+    let bytes = serde_json::to_vec(val)?;
+    mem_bytes_set(key, &bytes)
+}
+
+/// Retrieve a JSON value from the live session store.
+pub fn mem_get(key: &str) -> Result<Value> {
+    let bytes = mem_bytes_get(key)?;
+    serde_json::from_slice(&bytes).with_context(|| format!("invalid JSON at session key `{key}`"))
+}
+
+/// Memory-map a binary session key cleanly via `memmap2::Mmap`.
+pub fn mem_mmap(key: &str) -> Result<memmap2::Mmap> {
+    let k = sanitize_mem_key(key)?;
+    let path = mem_session_dir().join("kv").join(format!("{k}.bin"));
+    if mem_worker_mode() {
+        let bytes = mem_bytes_get(&k)?;
+        write(&path, &bytes)?;
+    }
+    mmap_file(path)
+}
+
+/// List all keys currently stored in the live session KV store.
+pub fn mem_keys() -> Result<Vec<String>> {
+    if mem_worker_mode() {
+        let guard = worker_kv()
+            .lock()
+            .map_err(|_| anyhow!("session KV lock poisoned"))?;
+        return Ok(guard.keys().cloned().collect());
+    }
+    let kv_dir = mem_session_dir().join("kv");
+    if !kv_dir.exists() {
+        return Ok(Vec::new());
+    }
+    let mut keys = Vec::new();
+    for e in fs::read_dir(kv_dir)?.flatten() {
+        let p = e.path();
+        if p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("bin") {
+            if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                keys.push(stem.to_string());
+            }
+        }
+    }
+    keys.sort();
+    Ok(keys)
+}
+
+/// Remove a key from the live session KV store. Returns `true` if it existed.
+pub fn mem_rm(key: &str) -> Result<bool> {
+    let k = sanitize_mem_key(key)?;
+    if mem_worker_mode() {
+        let mut guard = worker_kv()
+            .lock()
+            .map_err(|_| anyhow!("session KV lock poisoned"))?;
+        return Ok(guard.remove(&k).is_some());
+    }
+    let path = mem_session_dir().join("kv").join(format!("{k}.bin"));
+    if path.exists() {
+        fs::remove_file(path)?;
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
+
+/// Clear all KV entries and user tables in the live session store.
+pub fn mem_clear() -> Result<()> {
+    clear_loaded_file_cache();
+    if mem_worker_mode() {
+        if let Ok(mut guard) = worker_kv().lock() {
+            guard.clear();
+        }
+        let mut conn = sqlite_memory()?;
+        let lock = WORKER_SQL.get_or_init(|| Mutex::new(sqlite_memory().unwrap()));
+        if let Ok(mut sql_guard) = lock.lock() {
+            std::mem::swap(&mut *sql_guard, &mut conn);
+        }
+    }
+    let dir = mem_session_dir();
+    if dir.exists() {
+        let _ = fs::remove_dir_all(&dir);
+    }
+    Ok(())
+}
+
+/// Execute one or more SQL statements against the live session SQLite database, returning affected rows.
+pub fn mem_sql_exec(sql: &str) -> Result<usize> {
+    clear_loaded_file_cache();
+    with_mem_conn(|conn| {
+        let before = conn.total_changes();
+        conn.execute_batch(sql)
+            .map_err(|e| sql_error(conn, "mem_sql_exec", e))?;
+        let after = conn.total_changes();
+        Ok(after.saturating_sub(before) as usize)
+    })
+}
+
+fn sqlite_val_to_json(v: rusqlite::types::ValueRef<'_>) -> Value {
+    match v {
+        rusqlite::types::ValueRef::Null => Value::Null,
+        rusqlite::types::ValueRef::Integer(i) => serde_json::json!(i),
+        rusqlite::types::ValueRef::Real(f) => serde_json::Number::from_f64(f)
+            .map(Value::Number)
+            .unwrap_or(Value::Null),
+        rusqlite::types::ValueRef::Text(b) => {
+            Value::String(String::from_utf8_lossy(b).into_owned())
+        }
+        rusqlite::types::ValueRef::Blob(b) => Value::String(b64_encode(b)),
+    }
+}
+
+/// `{what} failed: <SQLite reason>`, plus every table with its columns when a table or column is unknown.
+fn sql_error(conn: &rusqlite::Connection, what: &str, e: rusqlite::Error) -> anyhow::Error {
+    let reason = e.to_string();
+    let mut msg = format!("{what} failed: {reason}");
+    if reason.contains("no such table") || reason.contains("no such column") {
+        let names: Vec<String> = conn
+            .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+            .and_then(|mut s| s.query_map([], |r| r.get(0))?.collect())
+            .unwrap_or_default();
+        let tables: Vec<String> = names
+            .iter()
+            .map(|t| {
+                let cols = sqlite_table_columns(conn, t)
+                    .map(|(_, c)| c)
+                    .unwrap_or_default();
+                format!("{t}({})", cols.join(", "))
+            })
+            .collect();
+        if tables.is_empty() {
+            msg.push_str("\nno tables loaded (pass `path`/`load`)");
+        } else {
+            msg.push_str(&format!("\ntables: {}", tables.join("; ")));
+        }
+    }
+    anyhow!(msg)
+}
+
+/// Run a SQL query against the live session SQLite database and return rows as JSON objects.
+pub fn mem_sql_query(sql: &str) -> Result<Vec<Value>> {
+    with_mem_conn(|conn| {
+        let mut stmt = conn
+            .prepare(sql)
+            .map_err(|e| sql_error(conn, "mem_sql_query prepare", e))?;
+        let col_names: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
+        let mut rows_out = Vec::new();
+        let mut rows = stmt.query([]).context("mem_sql_query execution failed")?;
+        while let Some(row) = rows.next()? {
+            let mut obj = serde_json::Map::with_capacity(col_names.len());
+            for (idx, name) in col_names.iter().enumerate() {
+                let val_ref = row.get_ref(idx)?;
+                obj.insert(name.clone(), sqlite_val_to_json(val_ref));
+            }
+            rows_out.push(Value::Object(obj));
+        }
+        Ok(rows_out)
+    })
+}
+
+fn validate_sql_ident(name: &str) -> Result<()> {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        bail!("SQL identifier must not be empty");
+    };
+    if !(first.is_ascii_alphabetic() || first == '_')
+        || !chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        bail!("invalid SQL identifier `{name}` (expected [A-Za-z_][A-Za-z0-9_]*)");
+    }
+    Ok(())
+}
+
+fn sanitize_sql_columns(headers: &[String]) -> Vec<String> {
+    let mut used = HashSet::new();
+    let mut cols = Vec::with_capacity(headers.len());
+    for (idx, raw) in headers.iter().enumerate() {
+        let mut clean: String = raw
+            .trim()
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        if clean.is_empty() || clean.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+            clean = format!("col_{idx}");
+        }
+        let base = clean.clone();
+        let mut suffix = 1usize;
+        while !used.insert(clean.clone()) {
+            suffix += 1;
+            clean = format!("{base}_{suffix}");
+        }
+        cols.push(clean);
+    }
+    cols
+}
+
+fn parse_csv_cell_value(raw: &str) -> rusqlite::types::Value {
+    let s = raw.trim();
+    if s.is_empty() {
+        return rusqlite::types::Value::Null;
+    }
+    let digits_part = s
+        .strip_prefix('-')
+        .or_else(|| s.strip_prefix('+'))
+        .unwrap_or(s);
+    let has_leading_zero_int = digits_part.len() > 1
+        && digits_part.starts_with('0')
+        && digits_part.as_bytes()[1].is_ascii_digit();
+    if !has_leading_zero_int {
+        if let Ok(i) = s.parse::<i64>() {
+            return rusqlite::types::Value::Integer(i);
+        }
+        if let Ok(x) = s.parse::<f64>() {
+            if x.is_finite() {
+                return rusqlite::types::Value::Real(x);
+            }
+        }
+    }
+    rusqlite::types::Value::Text(raw.to_string())
+}
+
+fn insert_tabular_rows(table: &str, cols: &[String], data_rows: &[Vec<String>]) -> Result<usize> {
+    if cols.is_empty() {
+        bail!("tabular file has no header columns");
+    }
+    with_mem_conn(|conn| {
+        let col_defs: Vec<String> = cols.iter().map(|c| format!("\"{c}\"")).collect();
+        let placeholders: Vec<&str> = cols.iter().map(|_| "?").collect();
+        let ddl = format!(
+            "DROP TABLE IF EXISTS \"{table}\"; CREATE TABLE \"{table}\" ({});",
+            col_defs.join(", ")
+        );
+        let insert_sql = format!(
+            "INSERT INTO \"{table}\" ({}) VALUES ({})",
+            col_defs.join(", "),
+            placeholders.join(", ")
+        );
+
+        conn.execute_batch(&ddl)?;
+        conn.execute_batch("BEGIN IMMEDIATE;")?;
+        let mut count = 0usize;
+        let res: Result<()> = (|| {
+            let mut stmt = conn.prepare(&insert_sql)?;
+            let mut params: Vec<rusqlite::types::Value> = Vec::with_capacity(cols.len());
+            for row in data_rows {
+                params.clear();
+                for c_idx in 0..cols.len() {
+                    let cell = row.get(c_idx).map(String::as_str).unwrap_or("");
+                    params.push(parse_csv_cell_value(cell));
+                }
+                stmt.execute(rusqlite::params_from_iter(params.iter()))?;
+                count += 1;
+            }
+            Ok(())
+        })();
+        if let Err(e) = res {
+            let _ = conn.execute_batch("ROLLBACK;");
+            return Err(e);
+        }
+        conn.execute_batch("COMMIT;")?;
+        Ok(count)
+    })
+}
+
+/// Bulk-load a CSV or TSV file (with header row and automatic numeric typing) into a session SQLite table inside one transaction.
+pub fn mem_sql_load_csv(table: &str, path: impl AsRef<Path>) -> Result<usize> {
+    mem_sql_load_csv_filtered(table, path, None)
+}
+
+fn mem_sql_load_csv_filtered(
+    table: &str,
+    path: impl AsRef<Path>,
+    filter_regex: Option<&str>,
+) -> Result<usize> {
+    validate_sql_ident(table)?;
+    let p = path.as_ref();
+    let text = read_text_auto(p)?;
+    let is_tsv = p
+        .extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("tsv"));
+    let rows: Vec<Vec<String>> = if is_tsv {
+        let mut rdr = csv::ReaderBuilder::new()
+            .delimiter(b'\t')
+            .has_headers(false)
+            .flexible(true)
+            .from_reader(text.as_bytes());
+        let mut out = Vec::new();
+        for rec in rdr.records() {
+            let rec = rec.context("invalid TSV row")?;
+            out.push(rec.iter().map(str::to_string).collect());
+        }
+        out
+    } else {
+        csv_rows(&text)
+    };
+    if rows.is_empty() {
+        bail!("CSV/TSV file is empty");
+    }
+    let cols = sanitize_sql_columns(&rows[0]);
+    if let Some(pat) = filter_regex.map(str::trim).filter(|s| !s.is_empty()) {
+        let re = regex_cached(pat)?;
+        let filtered: Vec<Vec<String>> = rows[1..]
+            .par_iter()
+            .filter(|r| re.is_match(&r.join(",")))
+            .cloned()
+            .collect();
+        insert_tabular_rows(table, &cols, &filtered)
+    } else {
+        insert_tabular_rows(table, &cols, &rows[1..])
+    }
+}
+
+fn json_to_rusqlite_value(v: &Value) -> rusqlite::types::Value {
+    match v {
+        Value::Null => rusqlite::types::Value::Null,
+        Value::Bool(b) => rusqlite::types::Value::Integer(if *b { 1 } else { 0 }),
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                rusqlite::types::Value::Integer(i)
+            } else if let Some(f) = n.as_f64() {
+                rusqlite::types::Value::Real(f)
+            } else {
+                rusqlite::types::Value::Text(n.to_string())
+            }
+        }
+        Value::String(s) => rusqlite::types::Value::Text(s.clone()),
+        other => rusqlite::types::Value::Text(other.to_string()),
+    }
+}
+
+fn insert_json_objects(table: &str, maps: &[serde_json::Map<String, Value>]) -> Result<usize> {
+    let mut key_set = BTreeSet::new();
+    for map in maps {
+        for k in map.keys() {
+            key_set.insert(k.clone());
+        }
+    }
+    if key_set.is_empty() {
+        key_set.insert("_raw".to_string());
+    }
+    let keys: Vec<String> = key_set.into_iter().collect();
+
+    with_mem_conn(|conn| {
+        let col_defs: Vec<String> = keys
+            .iter()
+            .map(|c| format!("\"{}\"", c.replace('"', "\"\"")))
+            .collect();
+        let placeholders: Vec<&str> = keys.iter().map(|_| "?").collect();
+        let ddl = format!(
+            "DROP TABLE IF EXISTS \"{table}\"; CREATE TABLE \"{table}\" ({});",
+            col_defs.join(", ")
+        );
+        let insert_sql = format!(
+            "INSERT INTO \"{table}\" ({}) VALUES ({})",
+            col_defs.join(", "),
+            placeholders.join(", ")
+        );
+
+        conn.execute_batch(&ddl)?;
+        conn.execute_batch("BEGIN IMMEDIATE;")?;
+        let mut count = 0usize;
+        let res: Result<()> = (|| {
+            let mut stmt = conn.prepare(&insert_sql)?;
+            let mut params: Vec<rusqlite::types::Value> = Vec::with_capacity(keys.len());
+            for map in maps {
+                params.clear();
+                for k in &keys {
+                    params.push(
+                        map.get(k)
+                            .map(json_to_rusqlite_value)
+                            .unwrap_or(rusqlite::types::Value::Null),
+                    );
+                }
+                stmt.execute(rusqlite::params_from_iter(params.iter()))?;
+                count += 1;
+            }
+            Ok(())
+        })();
+        if let Err(e) = res {
+            let _ = conn.execute_batch("ROLLBACK;");
+            return Err(e);
+        }
+        conn.execute_batch("COMMIT;")?;
+        Ok(count)
+    })
+}
+
+/// Bulk-load a JSONL file into a session SQLite table inside one transaction (parallel mmap JSON parse).
+pub fn mem_sql_load_jsonl(table: &str, path: impl AsRef<Path>) -> Result<usize> {
+    mem_sql_load_jsonl_filtered(table, path, None)
+}
+
+fn mem_sql_load_jsonl_filtered(
+    table: &str,
+    path: impl AsRef<Path>,
+    filter_regex: Option<&str>,
+) -> Result<usize> {
+    validate_sql_ident(table)?;
+    let p = path.as_ref();
+    let re_opt = match filter_regex.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(pat) => Some(regex_cached(pat)?),
+        None => None,
+    };
+    let meta = fs::metadata(p).with_context(|| format!("failed to stat {}", p.display()))?;
+    if meta.len() == 0 {
+        return insert_json_objects(table, &[]);
+    }
+    let mapped = mmap_file(p).ok();
+    let fallback_bytes = if mapped.is_none() {
+        Some(read_bytes(p)?)
+    } else {
+        None
+    };
+    let raw_bytes: &[u8] = match (&mapped, &fallback_bytes) {
+        (Some(m), _) => &m[..],
+        (None, Some(v)) => v.as_slice(),
+        _ => &[],
+    };
+    let lines: Vec<&[u8]> = raw_bytes
+        .split(|&b| b == b'\n')
+        .map(|l| l.strip_suffix(b"\r").unwrap_or(l).trim_ascii())
+        .filter(|l| !l.is_empty())
+        .collect();
+    let parsed: Result<Vec<Option<serde_json::Map<String, Value>>>> = lines
+        .par_iter()
+        .map(|line| {
+            if let Some(ref re) = re_opt {
+                if let Ok(s) = std::str::from_utf8(line) {
+                    if !re.is_match(s) {
+                        return Ok(None);
+                    }
+                }
+            }
+            let val: Value = serde_json::from_slice(line).context("invalid JSONL row")?;
+            match val {
+                Value::Object(map) => Ok(Some(map)),
+                _ => bail!("expected JSON object per JSONL line"),
+            }
+        })
+        .collect();
+    let maps: Vec<serde_json::Map<String, Value>> = parsed?.into_iter().flatten().collect();
+    insert_json_objects(table, &maps)
+}
+
+/// Bulk-load an Excel sheet (`sheet = None` uses the first sheet) into a session SQLite table inside one transaction.
+pub fn mem_sql_load_xlsx(
+    table: &str,
+    path: impl AsRef<Path>,
+    sheet: Option<&str>,
+) -> Result<usize> {
+    validate_sql_ident(table)?;
+    let p = path.as_ref();
+    let trimmed_sheet = sheet.map(str::trim).filter(|s| !s.is_empty());
+    if trimmed_sheet == Some("*") {
+        let sheets = xlsx_sheets(p)?;
+        if sheets.is_empty() {
+            bail!("workbook {} has no worksheets", p.display());
+        }
+        let mut all_cols: Vec<String> = vec!["_sheet".to_string()];
+        let mut per_sheet: Vec<(String, Vec<String>, Vec<Vec<String>>)> = Vec::new();
+        for s_name in sheets {
+            let rows = xlsx_rows(p, &s_name)?;
+            if rows.is_empty() || rows[0].is_empty() {
+                continue;
+            }
+            let raw_cols = sanitize_sql_columns(&rows[0]);
+            let s_cols: Vec<String> = raw_cols
+                .into_iter()
+                .map(|c| {
+                    if c == "_sheet" {
+                        "sheet_col".to_string()
+                    } else {
+                        c
+                    }
+                })
+                .collect();
+            for c in &s_cols {
+                if !all_cols.iter().any(|existing| existing == c) {
+                    all_cols.push(c.clone());
+                }
+            }
+            per_sheet.push((s_name, s_cols, rows[1..].to_vec()));
+        }
+        if per_sheet.is_empty() {
+            bail!("workbook {} has no non-empty worksheets", p.display());
+        }
+        let mut combined_rows: Vec<Vec<String>> = Vec::new();
+        for (s_name, s_cols, data_rows) in per_sheet {
+            let col_positions: Vec<usize> = s_cols
+                .iter()
+                .filter_map(|c| all_cols.iter().position(|ac| ac == c))
+                .collect();
+            for row in data_rows {
+                let mut aligned = vec![String::new(); all_cols.len()];
+                aligned[0] = s_name.clone();
+                for (src_idx, dst_idx) in col_positions.iter().copied().enumerate() {
+                    if let Some(cell) = row.get(src_idx) {
+                        aligned[dst_idx] = cell.clone();
+                    }
+                }
+                combined_rows.push(aligned);
+            }
+        }
+        return insert_tabular_rows(table, &all_cols, &combined_rows);
+    }
+
+    let chosen_sheet = match trimmed_sheet {
+        Some(s) => s.to_string(),
+        None => {
+            let sheets = xlsx_sheets(p)?;
+            sheets
+                .into_iter()
+                .next()
+                .ok_or_else(|| anyhow!("workbook {} has no worksheets", p.display()))?
+        }
+    };
+    let rows = xlsx_rows(p, &chosen_sheet)?;
+    if rows.is_empty() {
+        bail!("worksheet `{chosen_sheet}` in {} is empty", p.display());
+    }
+    let cols = sanitize_sql_columns(&rows[0]);
+    insert_tabular_rows(table, &cols, &rows[1..])
+}
+
+fn split_sql_path_and_sheet(raw: &Path) -> (PathBuf, Option<String>) {
+    let s = raw.to_string_lossy();
+    if let Some((left, right)) = s.rsplit_once('@') {
+        let low = left.to_ascii_lowercase();
+        if (low.ends_with(".xlsx") || low.ends_with(".xls") || low.ends_with(".ods"))
+            && !right.trim().is_empty()
+        {
+            return (PathBuf::from(left), Some(right.to_string()));
+        }
+    }
+    (raw.to_path_buf(), None)
+}
+
+fn expand_sql_path_spec(spec: &str) -> Result<Vec<PathBuf>> {
+    let trimmed = spec.trim();
+    if trimmed.is_empty() {
+        bail!("empty directory/glob path spec");
+    }
+    let has_glob = trimmed.contains('*') || trimmed.contains('?') || trimmed.contains('[');
+    let mut files: Vec<PathBuf> = if has_glob {
+        glob_files(trimmed)?
+            .into_iter()
+            .filter(|p| p.is_file())
+            .collect()
+    } else {
+        let p = Path::new(trimmed);
+        if p.is_dir() {
+            walk_files(p, &[])
+        } else if p.is_file() {
+            vec![p.to_path_buf()]
+        } else {
+            bail!("SQL loader path `{trimmed}` not found");
+        }
+    };
+    files.sort();
+    Ok(files)
+}
+
+fn bulk_insert_sqlite_rows(
+    table: &str,
+    cols: &[&str],
+    rows: &[Vec<rusqlite::types::Value>],
+) -> Result<usize> {
+    with_mem_conn(|conn| {
+        let col_defs: Vec<String> = cols.iter().map(|c| format!("\"{c}\"")).collect();
+        let placeholders: Vec<&str> = cols.iter().map(|_| "?").collect();
+        let ddl = format!(
+            "DROP TABLE IF EXISTS \"{table}\"; CREATE TABLE \"{table}\" ({});",
+            col_defs.join(", ")
+        );
+        let insert_sql = format!(
+            "INSERT INTO \"{table}\" ({}) VALUES ({})",
+            col_defs.join(", "),
+            placeholders.join(", ")
+        );
+
+        conn.execute_batch(&ddl)?;
+        conn.execute_batch("BEGIN IMMEDIATE;")?;
+        let mut count = 0usize;
+        let res: Result<()> = (|| {
+            let mut stmt = conn.prepare(&insert_sql)?;
+            for row in rows {
+                stmt.execute(rusqlite::params_from_iter(row.iter()))?;
+                count += 1;
+            }
+            Ok(())
+        })();
+        if let Err(e) = res {
+            let _ = conn.execute_batch("ROLLBACK;");
+            return Err(e);
+        }
+        conn.execute_batch("COMMIT;")?;
+        Ok(count)
+    })
+}
+
+fn mem_sql_load_fs(table: &str, spec: &str) -> Result<usize> {
+    validate_sql_ident(table)?;
+    let files = expand_sql_path_spec(spec)?;
+    let rows: Result<Vec<Vec<rusqlite::types::Value>>> = files
+        .par_iter()
+        .map(|p| {
+            let data = fs::read(p).with_context(|| format!("failed to read {}", p.display()))?;
+            let raw_bytes = data.len() as i64;
+            let gzip_bytes = gzip_compress(&data)?.len() as i64;
+            let digest = sha256_hex(&data);
+            let ext = p
+                .extension()
+                .and_then(|s| s.to_str())
+                .map(|s| s.to_ascii_lowercase())
+                .unwrap_or_default();
+            let name = p
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_string();
+            let (img_w, img_h) = if matches!(
+                ext.as_str(),
+                "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "ico"
+            ) {
+                match image::image_dimensions(p) {
+                    Ok((w, h)) => (
+                        rusqlite::types::Value::Integer(w as i64),
+                        rusqlite::types::Value::Integer(h as i64),
+                    ),
+                    Err(_) => (rusqlite::types::Value::Null, rusqlite::types::Value::Null),
+                }
+            } else {
+                (rusqlite::types::Value::Null, rusqlite::types::Value::Null)
+            };
+            Ok(vec![
+                rusqlite::types::Value::Text(p.to_string_lossy().into_owned()),
+                rusqlite::types::Value::Text(name),
+                rusqlite::types::Value::Text(ext),
+                rusqlite::types::Value::Integer(raw_bytes),
+                rusqlite::types::Value::Integer(gzip_bytes),
+                rusqlite::types::Value::Text(digest),
+                img_w,
+                img_h,
+            ])
+        })
+        .collect();
+    let rows = rows?;
+    bulk_insert_sqlite_rows(
+        table,
+        &[
+            "path",
+            "name",
+            "ext",
+            "raw_bytes",
+            "gzip_bytes",
+            "sha256",
+            "img_width",
+            "img_height",
+        ],
+        &rows,
+    )
+}
+
+fn mem_sql_load_text(table: &str, spec: &str) -> Result<usize> {
+    validate_sql_ident(table)?;
+    let files = expand_sql_path_spec(spec)?;
+    let rows: Result<Vec<Vec<rusqlite::types::Value>>> = files
+        .par_iter()
+        .map(|p| {
+            let content = match read_text_auto(p) {
+                Ok(t) => t,
+                Err(_) => {
+                    let bytes =
+                        fs::read(p).with_context(|| format!("failed to read {}", p.display()))?;
+                    String::from_utf8_lossy(&bytes).into_owned()
+                }
+            };
+            let bytes = content.len() as i64;
+            let lines = content.lines().count() as i64;
+            let ext = p
+                .extension()
+                .and_then(|s| s.to_str())
+                .map(|s| s.to_ascii_lowercase())
+                .unwrap_or_default();
+            let name = p
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_string();
+            Ok(vec![
+                rusqlite::types::Value::Text(p.to_string_lossy().into_owned()),
+                rusqlite::types::Value::Text(name),
+                rusqlite::types::Value::Text(ext),
+                rusqlite::types::Value::Integer(bytes),
+                rusqlite::types::Value::Integer(lines),
+                rusqlite::types::Value::Text(content),
+            ])
+        })
+        .collect();
+    let rows = rows?;
+    bulk_insert_sqlite_rows(
+        table,
+        &["path", "name", "ext", "bytes", "lines", "content"],
+        &rows,
+    )
+}
+
+fn expand_doc_paths(spec: &str, dir_ext: Option<&str>) -> Result<Vec<PathBuf>> {
+    let mut files = expand_sql_path_spec(spec)?;
+    if let Some(ext) = dir_ext {
+        if Path::new(spec.trim()).is_dir() {
+            files.retain(|p| {
+                p.extension()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case(ext))
+            });
+        }
+    }
+    Ok(files)
+}
+
+fn mem_sql_load_pdf(table: &str, spec: &str) -> Result<usize> {
+    validate_sql_ident(table)?;
+    let files = expand_doc_paths(spec, Some("pdf"))?;
+    let rows: Result<Vec<Vec<rusqlite::types::Value>>> = files
+        .par_iter()
+        .map(|p| {
+            let pages = pdf_pages(p)? as i64;
+            let content = pdf_text(p)?;
+            let bytes = fs::metadata(p)
+                .map(|m| m.len() as i64)
+                .unwrap_or(content.len() as i64);
+            let name = p
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_string();
+            Ok(vec![
+                rusqlite::types::Value::Text(p.to_string_lossy().into_owned()),
+                rusqlite::types::Value::Text(name),
+                rusqlite::types::Value::Integer(pages),
+                rusqlite::types::Value::Integer(bytes),
+                rusqlite::types::Value::Text(content),
+            ])
+        })
+        .collect();
+    let rows = rows?;
+    bulk_insert_sqlite_rows(table, &["path", "name", "pages", "bytes", "content"], &rows)
+}
+
+fn mem_sql_load_docx(table: &str, spec: &str) -> Result<usize> {
+    validate_sql_ident(table)?;
+    let files = expand_doc_paths(spec, Some("docx"))?;
+    let rows: Result<Vec<Vec<rusqlite::types::Value>>> = files
+        .par_iter()
+        .map(|p| {
+            let content = docx_text(p)?;
+            let bytes = fs::metadata(p)
+                .map(|m| m.len() as i64)
+                .unwrap_or(content.len() as i64);
+            let name = p
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_string();
+            Ok(vec![
+                rusqlite::types::Value::Text(p.to_string_lossy().into_owned()),
+                rusqlite::types::Value::Text(name),
+                rusqlite::types::Value::Integer(bytes),
+                rusqlite::types::Value::Text(content),
+            ])
+        })
+        .collect();
+    let rows = rows?;
+    bulk_insert_sqlite_rows(table, &["path", "name", "bytes", "content"], &rows)
+}
+
+fn mem_sql_load_env(table: &str, spec: &str) -> Result<usize> {
+    type EnvRow = (String, String, String, String);
+    validate_sql_ident(table)?;
+    let files = expand_doc_paths(spec, None)?;
+    let per_file: Result<Vec<Vec<EnvRow>>> = files
+        .par_iter()
+        .map(|p| {
+            let map = dotenv_file(p)?;
+            let p_str = p.to_string_lossy().into_owned();
+            let name = p
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_string();
+            let entries = map
+                .into_iter()
+                .map(|(k, v)| (p_str.clone(), name.clone(), k, v))
+                .collect();
+            Ok(entries)
+        })
+        .collect();
+    let mut flat: Vec<(String, String, String, String)> = per_file?.into_iter().flatten().collect();
+    flat.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.2.cmp(&b.2)));
+    let rows: Vec<Vec<rusqlite::types::Value>> = flat
+        .into_iter()
+        .map(|(p_str, name, k, v)| {
+            vec![
+                rusqlite::types::Value::Text(p_str),
+                rusqlite::types::Value::Text(name),
+                rusqlite::types::Value::Text(k),
+                rusqlite::types::Value::Text(v),
+            ]
+        })
+        .collect();
+    bulk_insert_sqlite_rows(table, &["path", "name", "key", "value"], &rows)
+}
+
+fn mem_sql_load_pptx(table: &str, spec: &str) -> Result<usize> {
+    validate_sql_ident(table)?;
+    let files = expand_doc_paths(spec, Some("pptx"))?;
+    let rows: Result<Vec<Vec<rusqlite::types::Value>>> = files
+        .par_iter()
+        .map(|p| {
+            let slides_vec = pptx_slides(p)?;
+            let slide_count = slides_vec.len() as i64;
+            let content = slides_vec
+                .iter()
+                .enumerate()
+                .map(|(i, s)| format!("--- Slide {} ---\n{}", i + 1, s))
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            let bytes = fs::metadata(p)
+                .map(|m| m.len() as i64)
+                .unwrap_or(content.len() as i64);
+            let name = p
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_string();
+            Ok(vec![
+                rusqlite::types::Value::Text(p.to_string_lossy().into_owned()),
+                rusqlite::types::Value::Text(name),
+                rusqlite::types::Value::Integer(slide_count),
+                rusqlite::types::Value::Integer(bytes),
+                rusqlite::types::Value::Text(content),
+            ])
+        })
+        .collect();
+    let rows = rows?;
+    bulk_insert_sqlite_rows(
+        table,
+        &["path", "name", "slides", "bytes", "content"],
+        &rows,
+    )
+}
+
+fn mem_sql_load_logs(table: &str, spec: &str, filter_regex: Option<&str>) -> Result<usize> {
+    validate_sql_ident(table)?;
+    let files = expand_doc_paths(spec, None)?;
+    let re_opt = match filter_regex.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(pat) => Some(regex_cached(pat)?),
+        None => None,
+    };
+    let per_file: Result<Vec<Vec<Vec<rusqlite::types::Value>>>> = files
+        .par_iter()
+        .map(|p| {
+            let raw = read_text_auto(p)?;
+            let f_str = p.to_string_lossy().into_owned();
+            let mut local_rows = Vec::new();
+            for (idx, line) in raw.lines().enumerate() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if let Some(ref re) = re_opt {
+                    if !re.is_match(trimmed) {
+                        continue;
+                    }
+                }
+                let parsed = parse_log_line(trimmed);
+                let opt_str = |k: &str| {
+                    parsed
+                        .get(k)
+                        .and_then(|v| v.as_str())
+                        .map(|s| rusqlite::types::Value::Text(s.to_string()))
+                        .unwrap_or(rusqlite::types::Value::Null)
+                };
+                let opt_i64 = |k: &str| {
+                    parsed
+                        .get(k)
+                        .and_then(|v| v.as_i64())
+                        .map(rusqlite::types::Value::Integer)
+                        .unwrap_or(rusqlite::types::Value::Null)
+                };
+                let opt_f64 = |k: &str| {
+                    parsed
+                        .get(k)
+                        .and_then(|v| v.as_f64())
+                        .map(rusqlite::types::Value::Real)
+                        .unwrap_or(rusqlite::types::Value::Null)
+                };
+                local_rows.push(vec![
+                    rusqlite::types::Value::Text(f_str.clone()),
+                    rusqlite::types::Value::Integer((idx + 1) as i64),
+                    opt_str("format"),
+                    opt_str("ts"),
+                    opt_str("level"),
+                    opt_str("method"),
+                    opt_str("path"),
+                    opt_i64("status"),
+                    opt_i64("bytes"),
+                    opt_f64("latency_ms"),
+                    opt_str("ip"),
+                    opt_str("service"),
+                    opt_str("msg"),
+                    rusqlite::types::Value::Text(trimmed.to_string()),
+                ]);
+            }
+            Ok(local_rows)
+        })
+        .collect();
+    let rows: Vec<Vec<rusqlite::types::Value>> = per_file?.into_iter().flatten().collect();
+    bulk_insert_sqlite_rows(
+        table,
+        &[
+            "file",
+            "line_no",
+            "format",
+            "ts",
+            "level",
+            "method",
+            "path",
+            "status",
+            "bytes",
+            "latency_ms",
+            "ip",
+            "service",
+            "msg",
+            "raw",
+        ],
+        &rows,
+    )
+}
+
+/// Load a JSONL, NDJSON, CSV, TSV, Excel (`path.xlsx`, `path.xlsx@Sheet`, or `path.xlsx@*`), JSON, `fs:<dir|glob>`, `text:<dir|glob>`, `pdf:<file|glob>`, `docx:<file|glob>`, `pptx:<file|glob>`, `logs:<file|glob>`, or `env:<file|glob>` source into a session SQLite table.
+pub fn mem_sql_load_file(table: &str, path: impl AsRef<Path>) -> Result<usize> {
+    validate_sql_ident(table)?;
+    let raw = path.as_ref().to_string_lossy();
+    if let Some(spec) = raw.strip_prefix("fs:") {
+        return mem_sql_load_fs(table, spec);
+    }
+    if let Some(spec) = raw.strip_prefix("text:") {
+        return mem_sql_load_text(table, spec);
+    }
+    if let Some(spec) = raw.strip_prefix("pdf:") {
+        return mem_sql_load_pdf(table, spec);
+    }
+    if let Some(spec) = raw.strip_prefix("docx:") {
+        return mem_sql_load_docx(table, spec);
+    }
+    if let Some(spec) = raw.strip_prefix("pptx:") {
+        return mem_sql_load_pptx(table, spec);
+    }
+    if let Some(spec) = raw.strip_prefix("logs:") {
+        return mem_sql_load_logs(table, spec, None);
+    }
+    if let Some(spec) = raw.strip_prefix("env:") {
+        return mem_sql_load_env(table, spec);
+    }
+    let (actual_path, sheet) = split_sql_path_and_sheet(path.as_ref());
+    load_file_with_sheet(table, &actual_path, sheet.as_deref())
+}
+
+fn load_file_with_opts(
+    table: &str,
+    path: &Path,
+    sheet: Option<&str>,
+    filter_regex: Option<&str>,
+) -> Result<usize> {
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "jsonl" | "ndjson" => mem_sql_load_jsonl_filtered(table, path, filter_regex),
+        "csv" | "tsv" => mem_sql_load_csv_filtered(table, path, filter_regex),
+        "xlsx" | "xls" | "ods" => mem_sql_load_xlsx(table, path, sheet),
+        "json" => {
+            let val = json_file(path)?;
+            let maps = match val {
+                Value::Array(items) => items
+                    .into_iter()
+                    .map(|item| match item {
+                        Value::Object(map) => Ok(map),
+                        _ => bail!("expected JSON array of objects in {}", path.display()),
+                    })
+                    .collect::<Result<Vec<_>>>()?,
+                Value::Object(map) => vec![map],
+                _ => bail!("expected JSON object or array of objects in {}", path.display()),
+            };
+            insert_json_objects(table, &maps)
+        }
+        other => bail!(
+            "unsupported SQL load extension `.{other}` for `{}` (expected jsonl, ndjson, csv, tsv, xlsx, xls, ods, json, fs:, or text:)",
+            path.display()
+        ),
+    }
+}
+
+fn load_file_with_sheet(table: &str, path: &Path, sheet: Option<&str>) -> Result<usize> {
+    load_file_with_opts(table, path, sheet, None)
+}
+
+#[doc(hidden)]
+pub fn derive_sql_table_name(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let stripped = raw
+        .strip_prefix("fs:")
+        .or_else(|| raw.strip_prefix("text:"))
+        .or_else(|| raw.strip_prefix("pdf:"))
+        .or_else(|| raw.strip_prefix("docx:"))
+        .or_else(|| raw.strip_prefix("pptx:"))
+        .or_else(|| raw.strip_prefix("logs:"))
+        .or_else(|| raw.strip_prefix("env:"))
+        .unwrap_or(&raw)
+        .trim_end_matches(['/', '\\']);
+    let stem_str: String =
+        if stripped.contains('*') || stripped.contains('?') || stripped.contains('[') {
+            Path::new(stripped)
+                .ancestors()
+                .skip(1)
+                .find_map(|anc| {
+                    let s = anc.to_string_lossy();
+                    if s.is_empty() || s.contains('*') || s.contains('?') || s.contains('[') {
+                        None
+                    } else {
+                        anc.file_name().and_then(|n| n.to_str()).map(str::to_string)
+                    }
+                })
+                .unwrap_or_else(|| "data".to_string())
+        } else {
+            let (actual_path, _) = split_sql_path_and_sheet(Path::new(stripped));
+            actual_path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("data")
+                .to_string()
+        };
+    let mut name: String = stem_str
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if name.is_empty() || name.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+        name.insert_str(0, "t_");
+    }
+    name
+}
+
+fn sqlite_table_columns(conn: &rusqlite::Connection, table: &str) -> Result<(bool, Vec<String>)> {
+    let exists: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1 LIMIT 1",
+            [table],
+            |row| row.get(0),
+        )
+        .ok();
+    if exists.is_none() {
+        return Ok((false, Vec::new()));
+    }
+    let escaped = table.replace('"', "\"\"");
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info(\"{escaped}\")"))?;
+    let mut cols = Vec::new();
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let col_name: String = row.get(1)?;
+        cols.push(col_name);
+    }
+    Ok((true, cols))
+}
+
+fn create_table_indexes(table: &str, indexes: &[String]) -> Result<()> {
+    if indexes.is_empty() {
+        return Ok(());
+    }
+    let mut stmts = String::new();
+    for col in indexes {
+        let trimmed = col.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        validate_sql_ident(trimmed)?;
+        stmts.push_str(&format!(
+            "CREATE INDEX IF NOT EXISTS \"idx_{table}_{trimmed}\" ON \"{table}\"(\"{trimmed}\");\n"
+        ));
+    }
+    if !stmts.is_empty() {
+        with_mem_conn(|conn| {
+            conn.execute_batch(&stmts)
+                .context("failed creating SQLite index")?;
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+#[doc(hidden)]
+pub fn mem_sql_load_cached(
+    table: &str,
+    path: impl AsRef<Path>,
+    sheet: Option<&str>,
+) -> Result<(usize, bool, Vec<String>)> {
+    mem_sql_load_cached_opts(table, path, sheet, None, &[])
+}
+
+#[doc(hidden)]
+pub fn mem_sql_load_cached_opts(
+    table: &str,
+    path: impl AsRef<Path>,
+    sheet: Option<&str>,
+    filter_regex: Option<&str>,
+    indexes: &[String],
+) -> Result<(usize, bool, Vec<String>)> {
+    validate_sql_ident(table)?;
+    let filter_norm = filter_regex.map(str::trim).filter(|s| !s.is_empty());
+    let raw_str = path.as_ref().to_string_lossy();
+    if let Some(spec) = raw_str.strip_prefix("fs:") {
+        let count = mem_sql_load_fs(table, spec)?;
+        create_table_indexes(table, indexes)?;
+        let (_, cols) = with_mem_conn(|conn| sqlite_table_columns(conn, table))?;
+        return Ok((count, false, cols));
+    }
+    if let Some(spec) = raw_str.strip_prefix("text:") {
+        let count = mem_sql_load_text(table, spec)?;
+        create_table_indexes(table, indexes)?;
+        let (_, cols) = with_mem_conn(|conn| sqlite_table_columns(conn, table))?;
+        return Ok((count, false, cols));
+    }
+    if let Some(spec) = raw_str.strip_prefix("pdf:") {
+        let count = mem_sql_load_pdf(table, spec)?;
+        create_table_indexes(table, indexes)?;
+        let (_, cols) = with_mem_conn(|conn| sqlite_table_columns(conn, table))?;
+        return Ok((count, false, cols));
+    }
+    if let Some(spec) = raw_str.strip_prefix("docx:") {
+        let count = mem_sql_load_docx(table, spec)?;
+        create_table_indexes(table, indexes)?;
+        let (_, cols) = with_mem_conn(|conn| sqlite_table_columns(conn, table))?;
+        return Ok((count, false, cols));
+    }
+    if let Some(spec) = raw_str.strip_prefix("pptx:") {
+        let count = mem_sql_load_pptx(table, spec)?;
+        create_table_indexes(table, indexes)?;
+        let (_, cols) = with_mem_conn(|conn| sqlite_table_columns(conn, table))?;
+        return Ok((count, false, cols));
+    }
+    if let Some(spec) = raw_str.strip_prefix("logs:") {
+        let count = mem_sql_load_logs(table, spec, filter_norm)?;
+        create_table_indexes(table, indexes)?;
+        let (_, cols) = with_mem_conn(|conn| sqlite_table_columns(conn, table))?;
+        return Ok((count, false, cols));
+    }
+    if let Some(spec) = raw_str.strip_prefix("env:") {
+        let count = mem_sql_load_env(table, spec)?;
+        create_table_indexes(table, indexes)?;
+        let (_, cols) = with_mem_conn(|conn| sqlite_table_columns(conn, table))?;
+        return Ok((count, false, cols));
+    }
+    let (actual_path, path_sheet) = split_sql_path_and_sheet(path.as_ref());
+    let effective_sheet = sheet
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or(path_sheet);
+    let canon = fs::canonicalize(&actual_path).unwrap_or_else(|_| actual_path.clone());
+    let meta = fs::metadata(&canon)
+        .with_context(|| format!("failed to stat `{}` for SQL load", actual_path.display()))?;
+    let len = meta.len();
+    let mtime_nanos = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+
+    if mem_worker_mode() && filter_norm.is_none() {
+        let cached_entry = {
+            let guard = worker_loaded_files()
+                .lock()
+                .map_err(|_| anyhow!("loaded-file cache lock poisoned"))?;
+            guard.get(table).cloned()
+        };
+        if let Some((c_path, c_sheet, c_len, c_mtime, c_rows)) = cached_entry {
+            if c_path == canon
+                && c_sheet == effective_sheet
+                && c_len == len
+                && c_mtime == mtime_nanos
+            {
+                let (exists, cols) = with_mem_conn(|conn| sqlite_table_columns(conn, table))?;
+                if exists {
+                    create_table_indexes(table, indexes)?;
+                    return Ok((c_rows, true, cols));
+                }
+            }
+        }
+    }
+
+    let count = load_file_with_opts(table, &actual_path, effective_sheet.as_deref(), filter_norm)?;
+    create_table_indexes(table, indexes)?;
+    let (_, cols) = with_mem_conn(|conn| sqlite_table_columns(conn, table))?;
+    if mem_worker_mode() && filter_norm.is_none() {
+        if let Ok(mut guard) = worker_loaded_files().lock() {
+            guard.insert(
+                table.to_string(),
+                (canon, effective_sheet, len, mtime_nanos, count),
+            );
+        }
+    }
+    Ok((count, false, cols))
+}
+
+#[doc(hidden)]
+pub fn mem_sql_list_tables() -> Result<Vec<Value>> {
+    with_mem_conn(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+        )?;
+        let mut names = Vec::new();
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let name: String = row.get(0)?;
+            names.push(name);
+        }
+        drop(rows);
+        drop(stmt);
+
+        let mut out = Vec::with_capacity(names.len());
+        for name in names {
+            let (_, cols) = sqlite_table_columns(conn, &name)?;
+            out.push(serde_json::json!({
+                "table": name,
+                "columns": cols,
+            }));
+        }
+        Ok(out)
+    })
+}
+
+fn sqlite_val_to_csv_cell(v: rusqlite::types::ValueRef<'_>) -> String {
+    match v {
+        rusqlite::types::ValueRef::Null => String::new(),
+        rusqlite::types::ValueRef::Integer(i) => i.to_string(),
+        rusqlite::types::ValueRef::Real(f) => f.to_string(),
+        rusqlite::types::ValueRef::Text(b) => String::from_utf8_lossy(b).into_owned(),
+        rusqlite::types::ValueRef::Blob(b) => b64_encode(b),
+    }
+}
+
+#[doc(hidden)]
+pub fn mem_sql_write_query(sql: &str, out_path: impl AsRef<Path>) -> Result<usize> {
+    mem_sql_write_query_opts(sql, out_path, None)
+}
+
+#[doc(hidden)]
+pub fn mem_sql_write_query_opts(
+    sql: &str,
+    out_path: impl AsRef<Path>,
+    title: Option<&str>,
+) -> Result<usize> {
+    let out = out_path.as_ref();
+    if check_write_allowed("mem_sql_write_query", out)? {
+        println!("[dry-run] would write query result to {}", out.display());
+        return Ok(0);
+    }
+    if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
+    }
+    let ext = out
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+
+    with_mem_conn(|conn| {
+        let mut stmt = conn
+            .prepare(sql)
+            .map_err(|e| sql_error(conn, "mem_sql_write_query prepare", e))?;
+        let col_names: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
+        let mut rows = stmt
+            .query([])
+            .context("mem_sql_write_query execution failed")?;
+
+        let mut count = 0usize;
+        match ext.as_str() {
+            "svg" => {
+                if col_names.len() < 2 {
+                    bail!("SVG bar chart query must return at least 2 columns (label, value)");
+                }
+                let mut items = Vec::new();
+                while let Some(row) = rows.next()? {
+                    let label = sqlite_val_to_csv_cell(row.get_ref(0)?);
+                    let val = sqlite_val_to_f64(row.get_ref(1)?).unwrap_or(0.0);
+                    items.push((label, val));
+                }
+                count = items.len();
+                let refs: Vec<(&str, f64)> = items.iter().map(|(l, v)| (l.as_str(), *v)).collect();
+                let chart_title = title
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Query Results");
+                let svg = svg_bar_chart(chart_title, &refs);
+                write(out, svg.as_bytes())?;
+            }
+            "jsonl" | "ndjson" => {
+                let file = fs::File::create(out)
+                    .with_context(|| format!("failed to create {}", out.display()))?;
+                let mut w = BufWriter::new(file);
+                while let Some(row) = rows.next()? {
+                    let mut obj = serde_json::Map::with_capacity(col_names.len());
+                    for (idx, name) in col_names.iter().enumerate() {
+                        obj.insert(name.clone(), sqlite_val_to_json(row.get_ref(idx)?));
+                    }
+                    serde_json::to_writer(&mut w, &Value::Object(obj))?;
+                    w.write_all(b"\n")?;
+                    count += 1;
+                }
+                w.flush()?;
+            }
+            "csv" => {
+                let file = fs::File::create(out)
+                    .with_context(|| format!("failed to create {}", out.display()))?;
+                let mut wtr = csv::Writer::from_writer(BufWriter::new(file));
+                wtr.write_record(&col_names)?;
+                let mut cells = Vec::with_capacity(col_names.len());
+                while let Some(row) = rows.next()? {
+                    cells.clear();
+                    for idx in 0..col_names.len() {
+                        cells.push(sqlite_val_to_csv_cell(row.get_ref(idx)?));
+                    }
+                    wtr.write_record(&cells)?;
+                    count += 1;
+                }
+                wtr.flush()?;
+            }
+            _ => {
+                let mut rows_out = Vec::new();
+                while let Some(row) = rows.next()? {
+                    let mut obj = serde_json::Map::with_capacity(col_names.len());
+                    for (idx, name) in col_names.iter().enumerate() {
+                        obj.insert(name.clone(), sqlite_val_to_json(row.get_ref(idx)?));
+                    }
+                    rows_out.push(Value::Object(obj));
+                    count += 1;
+                }
+                let file = fs::File::create(out)
+                    .with_context(|| format!("failed to create {}", out.display()))?;
+                let mut w = BufWriter::new(file);
+                serde_json::to_writer_pretty(&mut w, &rows_out)?;
+                w.write_all(b"\n")?;
+                w.flush()?;
+            }
+        }
+        Ok(count)
+    })
+}
+
+#[doc(hidden)]
+pub fn mem_sql_run_queries(
+    queries: &BTreeMap<String, String>,
+    flatten_single_col: bool,
+    out_path: Option<&Path>,
+) -> Result<Value> {
+    let (assembled, counts) = with_mem_conn(|conn| {
+        let mut assembled = serde_json::Map::with_capacity(queries.len());
+        let mut counts = serde_json::Map::with_capacity(queries.len());
+        for (key, sql) in queries {
+            let mut stmt = conn
+                .prepare(sql)
+                .map_err(|e| sql_error(conn, &format!("query `{key}` prepare"), e))?;
+            let col_names: Vec<String> =
+                stmt.column_names().iter().map(|s| s.to_string()).collect();
+            let mut rows = stmt
+                .query([])
+                .with_context(|| format!("query `{key}` execution failed"))?;
+            let mut arr = Vec::new();
+            if flatten_single_col && col_names.len() == 1 {
+                while let Some(row) = rows.next()? {
+                    arr.push(sqlite_val_to_json(row.get_ref(0)?));
+                }
+            } else {
+                while let Some(row) = rows.next()? {
+                    let mut obj = serde_json::Map::with_capacity(col_names.len());
+                    for (idx, name) in col_names.iter().enumerate() {
+                        obj.insert(name.clone(), sqlite_val_to_json(row.get_ref(idx)?));
+                    }
+                    arr.push(Value::Object(obj));
+                }
+            }
+            counts.insert(key.clone(), serde_json::json!(arr.len()));
+            // One row, one column holding JSON object/array text (e.g. json_group_object): emit it parsed.
+            let parsed = match arr.as_slice() {
+                [Value::String(s)] if flatten_single_col && col_names.len() == 1 => {
+                    serde_json::from_str::<Value>(s)
+                        .ok()
+                        .filter(|v| v.is_object() || v.is_array())
+                }
+                _ => None,
+            };
+            assembled.insert(key.clone(), parsed.unwrap_or(Value::Array(arr)));
+        }
+        Ok((assembled, counts))
+    })?;
+
+    if let Some(out) = out_path {
+        if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
+            fs::create_dir_all(parent)?;
+        }
+        let file =
+            fs::File::create(out).with_context(|| format!("failed to create {}", out.display()))?;
+        let mut w = BufWriter::new(file);
+        serde_json::to_writer_pretty(&mut w, &Value::Object(assembled))?;
+        w.write_all(b"\n")?;
+        w.flush()?;
+        Ok(serde_json::json!({
+            "written_path": out.to_string_lossy(),
+            "counts": Value::Object(counts),
+        }))
+    } else {
+        Ok(serde_json::json!({
+            "results": Value::Object(assembled),
+        }))
+    }
+}
+
+fn inspect_single_file(p: &Path) -> Value {
+    let ext = p
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let bytes = fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+    let mut info = serde_json::Map::new();
+    info.insert("path".to_string(), serde_json::json!(p.to_string_lossy()));
+    info.insert("ext".to_string(), serde_json::json!(ext));
+    info.insert("bytes".to_string(), serde_json::json!(bytes));
+
+    match ext.as_str() {
+        "jsonl" | "ndjson" => {
+            if let Ok(mm) = mmap_file(p) {
+                let lines: Vec<&[u8]> = mm[..]
+                    .split(|&b| b == b'\n')
+                    .map(|l| l.strip_suffix(b"\r").unwrap_or(l).trim_ascii())
+                    .filter(|l| !l.is_empty())
+                    .collect();
+                info.insert("rows".to_string(), serde_json::json!(lines.len()));
+                let mut sample = Vec::new();
+                for l in lines.iter().take(2) {
+                    if let Ok(v) = serde_json::from_slice::<Value>(l) {
+                        if let (true, Some(obj)) = (sample.is_empty(), v.as_object()) {
+                            let keys: Vec<String> = obj.keys().cloned().collect();
+                            info.insert("keys".to_string(), serde_json::json!(keys));
+                        }
+                        sample.push(v);
+                    }
+                }
+                info.insert("sample".to_string(), Value::Array(sample));
+            }
+        }
+        "csv" | "tsv" => {
+            if let Ok(file) = fs::File::open(p) {
+                let mut rdr = BufReader::new(file);
+                let mut first = String::new();
+                let mut lines_buf = Vec::new();
+                for _ in 0..3 {
+                    first.clear();
+                    if rdr.read_line(&mut first).unwrap_or(0) == 0 {
+                        break;
+                    }
+                    lines_buf.push(first.trim_end_matches(&['\r', '\n'][..]).to_string());
+                }
+                if !lines_buf.is_empty() {
+                    let delim = if ext == "tsv" { '\t' } else { ',' };
+                    let cols: Vec<String> = lines_buf[0].split(delim).map(str::to_string).collect();
+                    info.insert("columns".to_string(), serde_json::json!(cols));
+                    info.insert(
+                        "sample_lines".to_string(),
+                        serde_json::json!(&lines_buf[1..]),
+                    );
+                }
+                if let Ok(mm) = mmap_file(p) {
+                    let line_count = mm[..].iter().filter(|&&b| b == b'\n').count();
+                    info.insert(
+                        "approx_rows".to_string(),
+                        serde_json::json!(line_count.saturating_sub(1)),
+                    );
+                }
+            }
+        }
+        "xlsx" | "xls" | "ods" => {
+            if let Ok(sheets) = xlsx_sheets(p) {
+                info.insert("sheets".to_string(), serde_json::json!(sheets));
+                if let Some(first_sheet) = sheets.first() {
+                    if let Ok(rows) = xlsx_rows(p, first_sheet) {
+                        info.insert(
+                            "first_sheet_rows".to_string(),
+                            serde_json::json!(rows.len().saturating_sub(1)),
+                        );
+                        if let Some(hdr) = rows.first() {
+                            info.insert("columns".to_string(), serde_json::json!(hdr));
+                        }
+                        if rows.len() > 1 {
+                            let end = rows.len().min(3);
+                            info.insert("sample".to_string(), serde_json::json!(&rows[1..end]));
+                        }
+                    }
+                }
+            }
+        }
+        "json" => {
+            if let Ok(v) = json_file(p) {
+                match &v {
+                    Value::Object(map) => {
+                        let keys: Vec<String> = map.keys().cloned().collect();
+                        info.insert("keys".to_string(), serde_json::json!(keys));
+                    }
+                    Value::Array(arr) => {
+                        info.insert("array_len".to_string(), serde_json::json!(arr.len()));
+                        if let Some(Value::Object(map)) = arr.first() {
+                            let keys: Vec<String> = map.keys().cloned().collect();
+                            info.insert("item_keys".to_string(), serde_json::json!(keys));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        "yaml" | "yml" => {
+            if let Ok(s) = read_text_auto(p) {
+                if let Ok(v) = yaml_to_json(&s) {
+                    if let Some(map) = v.as_object() {
+                        let keys: Vec<String> = map.keys().cloned().collect();
+                        info.insert("keys".to_string(), serde_json::json!(keys));
+                    }
+                }
+            }
+        }
+        "toml" => {
+            if let Ok(v) = toml_file(p) {
+                if let Some(tbl) = v.as_table() {
+                    let keys: Vec<String> = tbl.keys().cloned().collect();
+                    info.insert("keys".to_string(), serde_json::json!(keys));
+                }
+            }
+        }
+        "pdf" => {
+            if let Ok(pages) = pdf_pages(p) {
+                info.insert("pages".to_string(), serde_json::json!(pages));
+            }
+            if let Ok(txt) = pdf_text(p) {
+                let preview: String = txt.chars().take(250).collect();
+                info.insert("preview".to_string(), serde_json::json!(preview));
+            }
+        }
+        "html" | "htm" => {
+            if let Ok(txt) = read_text_auto(p) {
+                if let Ok(titles) = html_select(&txt, "title") {
+                    info.insert("title".to_string(), serde_json::json!(titles.first()));
+                }
+                if let Ok(metas) = html_select_attr(&txt, "meta[name=\"description\"]", "content") {
+                    info.insert(
+                        "meta_description".to_string(),
+                        serde_json::json!(metas.first()),
+                    );
+                }
+                info.insert(
+                    "links".to_string(),
+                    serde_json::json!(html_select_attr(&txt, "a[href]", "href")
+                        .map(|v| v.len())
+                        .unwrap_or(0)),
+                );
+                info.insert(
+                    "imgs".to_string(),
+                    serde_json::json!(html_select(&txt, "img").map(|v| v.len()).unwrap_or(0)),
+                );
+                info.insert(
+                    "scripts".to_string(),
+                    serde_json::json!(html_select(&txt, "script").map(|v| v.len()).unwrap_or(0)),
+                );
+            }
+        }
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "ico" => {
+            if let Ok((w, h, fmt)) = img_info(p) {
+                info.insert("width".to_string(), serde_json::json!(w));
+                info.insert("height".to_string(), serde_json::json!(h));
+                info.insert("format".to_string(), serde_json::json!(fmt));
+            }
+        }
+        _ => {}
+    }
+
+    Value::Object(info)
+}
+
+#[doc(hidden)]
+pub fn mem_inspect_path(path: impl AsRef<Path>) -> Result<Value> {
+    let p = path.as_ref();
+    if !p.exists() {
+        bail!("path `{}` does not exist", p.display());
+    }
+    if p.is_file() {
+        return Ok(inspect_single_file(p));
+    }
+
+    let mut entries = Vec::new();
+    if let Ok(rd) = fs::read_dir(p) {
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if matches!(
+                name.as_str(),
+                ".git" | "node_modules" | ".boiler_cache" | "target"
+            ) {
+                continue;
+            }
+            if e.path().is_dir() {
+                entries.push(format!("{name}/"));
+            } else {
+                entries.push(name);
+            }
+        }
+    }
+    entries.sort();
+
+    let mut by_ext: BTreeMap<String, usize> = BTreeMap::new();
+    let mut data_candidates: Vec<PathBuf> = Vec::new();
+    let mut total_files = 0usize;
+
+    let walker = walkdir::WalkDir::new(p).into_iter().filter_entry(|e| {
+        !matches!(
+            e.file_name().to_str(),
+            Some(".git" | "node_modules" | ".boiler_cache" | "target")
+        )
+    });
+    for entry in walker.flatten() {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        total_files += 1;
+        let ep = entry.path();
+        let ext = ep
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_else(|| "(none)".to_string());
+        *by_ext.entry(ext.clone()).or_insert(0) += 1;
+        if matches!(
+            ext.as_str(),
+            "jsonl"
+                | "ndjson"
+                | "csv"
+                | "tsv"
+                | "xlsx"
+                | "xls"
+                | "ods"
+                | "json"
+                | "yaml"
+                | "yml"
+                | "toml"
+                | "pdf"
+        ) {
+            data_candidates.push(ep.to_path_buf());
+        }
+    }
+    data_candidates.sort();
+    let data_files: Vec<Value> = data_candidates
+        .into_iter()
+        .take(10)
+        .map(|dp| inspect_single_file(&dp))
+        .collect();
+
+    Ok(serde_json::json!({
+        "path": p.to_string_lossy(),
+        "total_files": total_files,
+        "by_ext": by_ext,
+        "entries": entries,
+        "data_files": data_files,
+    }))
+}
+
+/// Dispatch Python code transparently via `python3` (when `packages` is empty) or `uv run --with ...`.
+pub fn py_run(code: &str, packages: &[&str]) -> Result<String> {
+    py_run_with_stdin(code, packages, None)
+}
+
+fn py_run_with_stdin(code: &str, packages: &[&str], input_json: Option<&str>) -> Result<String> {
+    let mut command = if packages.is_empty() {
+        let mut c = Command::new("python3");
+        c.arg("-c").arg(code);
+        c
+    } else {
+        let uv_bin = env_var("BOILER_UV_BIN")
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "uv".to_string());
+        let mut c = Command::new(uv_bin);
+        c.arg("run").arg("--no-project");
+        for pkg in packages {
+            c.arg("--with").arg(pkg);
+        }
+        c.arg("python").arg("-c").arg(code);
+        c
+    };
+
+    if let Some(json_str) = input_json {
+        command.env("BOILER_PY_INPUT", json_str);
+        command.stdin(std::process::Stdio::piped());
+    }
+    command.stdout(std::process::Stdio::piped());
+    command.stderr(std::process::Stdio::piped());
+
+    let mut child = command
+        .spawn()
+        .context("failed to spawn Python / uv runner")?;
+    if let Some(json_str) = input_json {
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(json_str.as_bytes())?;
+        }
+    }
+    let out = child.wait_with_output()?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        bail!("python exited with {}: {}", out.status, stderr.trim());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
+}
+
+/// Execute Python code receiving JSON on stdin (`sys.stdin` and `$BOILER_PY_INPUT`), returning parsed JSON stdout.
+pub fn py_json(code: &str, packages: &[&str], input: &Value) -> Result<Value> {
+    let payload = serde_json::to_string(input)?;
+    let out = py_run_with_stdin(code, packages, Some(&payload))?;
+    serde_json::from_str(&out).with_context(|| format!("Python did not emit valid JSON: {out}"))
+}
+
+/// Write a UTF-8 string cleanly to a file (creating parent directories, honoring `--read-only`/`--dry-run`).
+pub fn write_text(path: impl AsRef<Path>, text: &str) -> Result<()> {
+    write(path, text.as_bytes())
+}
+
+/// Match repository files respecting `.gitignore` via `globset` (falls back to `glob_files` for relative dot/absolute patterns).
+pub fn files(pattern: &str) -> Result<Vec<PathBuf>> {
+    if pattern.starts_with('.') || pattern.starts_with('/') {
+        return glob_files(pattern);
+    }
+    let normalized = pattern.replace('\\', "/");
+    let normalized = normalized.strip_prefix("./").unwrap_or(&normalized);
+    let glob = globset::Glob::new(normalized)
+        .with_context(|| format!("invalid glob pattern: {pattern}"))?
+        .compile_matcher();
+    let mut hits = Vec::new();
+    for entry in walk_repo(".", &[]) {
+        let rel = entry.strip_prefix("./").unwrap_or(&entry);
+        let rel_s = rel.to_string_lossy().replace('\\', "/");
+        if glob.is_match(rel_s.as_str()) {
+            hits.push(rel.to_path_buf());
+        }
+    }
+    hits.sort();
+    Ok(hits)
+}
+
+/// Alias for `print_table`.
+pub fn table(headers: &[&str], rows: &[Vec<String>]) {
+    print_table(headers, rows);
+}
+
+/// Alias for `diff_text`.
+pub fn diff(old: &str, new: &str) -> String {
+    diff_text(old, new)
+}
+
+/// Convert HTML into compact, readable Markdown (stripping `<script>`, `<style>`, `<nav>`, `<footer>`, `<svg>`).
+pub fn html_to_md(html: &str) -> String {
+    use scraper::{ElementRef, Html, Node};
+
+    fn render_inline_el(c_el: ElementRef<'_>, out: &mut String) {
+        let e = c_el.value();
+        match e.name() {
+            "script" | "style" | "noscript" | "svg" | "template" | "nav" | "footer" => {}
+            "br" => out.push('\n'),
+            "code" => {
+                let inner: String = c_el.text().collect();
+                let trimmed = inner.trim();
+                if !trimmed.is_empty() {
+                    out.push('`');
+                    out.push_str(trimmed);
+                    out.push('`');
+                }
+            }
+            "a" => {
+                let mut txt = String::new();
+                render_inline(c_el, &mut txt);
+                let txt = txt.split_whitespace().collect::<Vec<_>>().join(" ");
+                if let Some(href) = e
+                    .attr("href")
+                    .filter(|h| !h.trim().is_empty() && !h.starts_with("javascript:"))
+                {
+                    if !txt.is_empty() {
+                        out.push('[');
+                        out.push_str(&txt);
+                        out.push_str("](");
+                        out.push_str(href.trim());
+                        out.push(')');
+                    }
+                } else {
+                    out.push_str(&txt);
+                }
+            }
+            "strong" | "b" => {
+                let mut txt = String::new();
+                render_inline(c_el, &mut txt);
+                let t = txt.trim();
+                if !t.is_empty() {
+                    out.push_str("**");
+                    out.push_str(t);
+                    out.push_str("**");
+                }
+            }
+            "em" | "i" => {
+                let mut txt = String::new();
+                render_inline(c_el, &mut txt);
+                let t = txt.trim();
+                if !t.is_empty() {
+                    out.push('*');
+                    out.push_str(t);
+                    out.push('*');
+                }
+            }
+            _ => render_inline(c_el, out),
+        }
+    }
+
+    fn render_inline(el: ElementRef<'_>, out: &mut String) {
+        for child in el.children() {
+            match child.value() {
+                Node::Text(t) => out.push_str(&t.text),
+                Node::Element(_) => {
+                    if let Some(c_el) = ElementRef::wrap(child) {
+                        render_inline_el(c_el, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn walk_el(el: ElementRef<'_>, out: &mut String, list_depth: usize) {
+        let e = el.value();
+        let tag = e.name();
+        if matches!(
+            tag,
+            "script" | "style" | "noscript" | "svg" | "template" | "nav" | "footer"
+        ) {
+            return;
+        }
+        match tag {
+            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+                let lvl = tag[1..].parse::<usize>().unwrap_or(1);
+                let mut txt = String::new();
+                render_inline(el, &mut txt);
+                let txt = txt.split_whitespace().collect::<Vec<_>>().join(" ");
+                if !txt.is_empty() {
+                    if !out.ends_with("\n\n") {
+                        if !out.is_empty() && !out.ends_with('\n') {
+                            out.push('\n');
+                        }
+                        if !out.is_empty() {
+                            out.push('\n');
+                        }
+                    }
+                    for _ in 0..lvl {
+                        out.push('#');
+                    }
+                    out.push(' ');
+                    out.push_str(&txt);
+                    out.push_str("\n\n");
+                }
+            }
+            "pre" => {
+                let raw: String = el.text().collect();
+                let trimmed = raw.trim_matches('\n');
+                if !trimmed.is_empty() {
+                    if !out.is_empty() && !out.ends_with('\n') {
+                        out.push('\n');
+                    }
+                    out.push_str("\n```\n");
+                    out.push_str(trimmed);
+                    out.push_str("\n```\n\n");
+                }
+            }
+            "li" => {
+                if !out.is_empty() && !out.ends_with('\n') {
+                    out.push('\n');
+                }
+                for _ in 0..list_depth.saturating_sub(1) {
+                    out.push_str("  ");
+                }
+                out.push_str("- ");
+                let mut txt = String::new();
+                render_inline(el, &mut txt);
+                out.push_str(&txt.split_whitespace().collect::<Vec<_>>().join(" "));
+                out.push('\n');
+            }
+            "ul" | "ol" => {
+                if !out.is_empty() && !out.ends_with('\n') {
+                    out.push('\n');
+                }
+                walk_children(el, out, list_depth + 1);
+                if !out.ends_with('\n') {
+                    out.push('\n');
+                }
+            }
+            "p" | "div" | "section" | "article" | "main" | "blockquote" | "tr" => {
+                let before_len = out.len();
+                walk_children(el, out, list_depth);
+                if out.len() > before_len && !out.ends_with("\n\n") {
+                    if !out.ends_with('\n') {
+                        out.push('\n');
+                    }
+                    if matches!(tag, "p" | "blockquote") {
+                        out.push('\n');
+                    }
+                }
+            }
+            "a" | "code" | "strong" | "b" | "em" | "i" => {
+                if !out.is_empty() && !out.ends_with(['\n', ' ']) {
+                    out.push(' ');
+                }
+                let mut tmp = String::new();
+                render_inline_el(el, &mut tmp);
+                out.push_str(tmp.trim());
+            }
+            _ => walk_children(el, out, list_depth),
+        }
+    }
+
+    fn walk_children(el: ElementRef<'_>, out: &mut String, list_depth: usize) {
+        for c in el.children() {
+            match c.value() {
+                Node::Text(t) => {
+                    let collapsed = t.text.split_whitespace().collect::<Vec<_>>().join(" ");
+                    if !collapsed.is_empty() {
+                        if !out.is_empty() && !out.ends_with(['\n', ' ']) {
+                            out.push(' ');
+                        }
+                        out.push_str(&collapsed);
+                    }
+                }
+                Node::Element(_) => {
+                    if let Some(child_el) = ElementRef::wrap(c) {
+                        walk_el(child_el, out, list_depth);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let doc = Html::parse_document(html);
+    let mut raw_md = String::new();
+    walk_el(doc.root_element(), &mut raw_md, 0);
+    let mut cleaned = String::with_capacity(raw_md.len());
+    let mut blank_run = 0usize;
+    for line in raw_md.lines() {
+        let t = line.trim_end();
+        if t.is_empty() {
+            blank_run += 1;
+            if blank_run <= 1 && !cleaned.is_empty() {
+                cleaned.push('\n');
+            }
+        } else {
+            blank_run = 0;
+            cleaned.push_str(t);
+            cleaned.push('\n');
+        }
+    }
+    cleaned.trim().to_string()
+}
+
+/// Fetch an HTTP(S) web page and convert HTML into clean Markdown.
+pub fn fetch_md(url: &str) -> Result<String> {
+    let html = http_get_sync(url)?;
+    Ok(html_to_md(&html))
+}
+
+fn summarize_json_depth(val: &Value, depth: usize) -> Value {
+    if depth >= 6 {
+        return json!("...");
+    }
+    match val {
+        Value::Null => json!("null"),
+        Value::Bool(_) => json!("bool"),
+        Value::Number(_) => json!("number"),
+        Value::String(_) => json!("string"),
+        Value::Array(arr) => {
+            if let Some(first) = arr.first() {
+                json!({
+                    "_type": "array",
+                    "len": arr.len(),
+                    "sample": summarize_json_depth(first, depth + 1),
+                })
+            } else {
+                json!({"_type": "array", "len": 0})
+            }
+        }
+        Value::Object(map) => {
+            let mut out = serde_json::Map::new();
+            for (idx, (k, v)) in map.iter().enumerate() {
+                if idx >= 50 {
+                    out.insert("_truncated_keys".to_string(), json!(map.len() - 50));
+                    break;
+                }
+                out.insert(k.clone(), summarize_json_depth(v, depth + 1));
+            }
+            Value::Object(out)
+        }
+    }
+}
+
+/// Produce a compact structural schema summary of any JSON value (capping arrays & deep objects).
+pub fn summarize_json(val: &Value) -> Value {
+    summarize_json_depth(val, 0)
+}
+
+fn run_git_read_only(args: &[&str]) -> Result<String> {
+    let out = Command::new("git")
+        .args(args)
+        .output()
+        .context("failed to spawn git")?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        bail!("git {} failed: {}", args.join(" "), stderr.trim());
+    }
+    let s = String::from_utf8_lossy(&out.stdout).into_owned();
+    __boiler_record_read(s.len());
+    Ok(s)
+}
+
+/// Return structured `git status --porcelain=v1` entries.
+pub fn git_status() -> Result<Vec<Value>> {
+    let out = run_git_read_only(&["status", "--porcelain=v1"])?;
+    let mut items = Vec::new();
+    for line in out.lines() {
+        if line.len() < 4 {
+            continue;
+        }
+        let index = &line[0..1];
+        let worktree = &line[1..2];
+        let path = line[3..].trim();
+        items.push(json!({
+            "index": index,
+            "worktree": worktree,
+            "status": &line[0..2],
+            "path": path,
+        }));
+    }
+    Ok(items)
+}
+
+/// Return structured per-file insertions/deletions from `git diff --numstat`.
+pub fn git_diff_files(rev_range: Option<&str>) -> Result<Vec<Value>> {
+    let mut args = vec!["diff", "--numstat"];
+    if let Some(r) = rev_range.map(str::trim).filter(|s| !s.is_empty()) {
+        args.push(r);
+    }
+    let out = run_git_read_only(&args)?;
+    let mut items = Vec::new();
+    for line in out.lines() {
+        let parts: Vec<&str> = line.split('\t').collect();
+        if parts.len() >= 3 {
+            let ins = parts[0].parse::<u64>().unwrap_or(0);
+            let del = parts[1].parse::<u64>().unwrap_or(0);
+            items.push(json!({
+                "path": parts[2..].join("\t"),
+                "insertions": ins,
+                "deletions": del,
+            }));
+        }
+    }
+    Ok(items)
+}
+
+/// Return structured git commit history (`hash`, `short_hash`, `author`, `date`, `subject`).
+pub fn git_log(limit: usize, path: Option<&str>) -> Result<Vec<Value>> {
+    let n_str = limit.max(1).to_string();
+    let mut args = vec!["log", "-n", &n_str, "--format=%H%x1f%h%x1f%an%x1f%aI%x1f%s"];
+    if let Some(p) = path.map(str::trim).filter(|s| !s.is_empty()) {
+        args.push("--");
+        args.push(p);
+    }
+    let out = run_git_read_only(&args)?;
+    let mut items = Vec::new();
+    for line in out.lines() {
+        let cols: Vec<&str> = line.split('\x1f').collect();
+        if cols.len() >= 5 {
+            items.push(json!({
+                "hash": cols[0],
+                "short_hash": cols[1],
+                "author": cols[2],
+                "date": cols[3],
+                "subject": cols[4],
+            }));
+        }
+    }
+    Ok(items)
+}
+
+/// Return structured line-by-line blame (`line`, `hash`, `author`, `text`) for a file.
+pub fn git_blame_lines(path: impl AsRef<Path>) -> Result<Vec<Value>> {
+    let p_str = path.as_ref().to_string_lossy().into_owned();
+    let out = run_git_read_only(&["blame", "--line-porcelain", "--", &p_str])?;
+    let mut items = Vec::new();
+    let mut cur_hash = String::new();
+    let mut cur_author = String::new();
+    let mut cur_line: usize = 0;
+
+    for raw_line in out.lines() {
+        if let Some(rest) = raw_line.strip_prefix('\t') {
+            if cur_line > 0 {
+                items.push(json!({
+                    "line": cur_line,
+                    "hash": cur_hash,
+                    "author": cur_author,
+                    "text": rest,
+                }));
+            }
+        } else if let Some(a) = raw_line.strip_prefix("author ") {
+            cur_author = a.to_string();
+        } else if raw_line.len() >= 42 {
+            let mut toks = raw_line.split_whitespace();
+            if let (Some(h), Some(_orig), Some(final_ln)) = (toks.next(), toks.next(), toks.next())
+            {
+                if h.len() == 40 && h.chars().all(|c| c.is_ascii_hexdigit()) {
+                    if let Ok(ln) = final_ln.parse::<usize>() {
+                        cur_hash = h[..8.min(h.len())].to_string();
+                        cur_line = ln;
+                    }
+                }
+            }
+        }
+    }
+    Ok(items)
+}
+
+/// Return top `limit` most frequently modified files in the last `days` days.
+pub fn git_hot_files(days: usize, limit: usize) -> Result<Vec<(String, usize)>> {
+    let since = format!("{}.days", days.max(1));
+    let out = run_git_read_only(&["log", "--since", &since, "--name-only", "--pretty=format:"])?;
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for line in out.lines() {
+        let t = line.trim();
+        if !t.is_empty() {
+            *counts.entry(t.to_string()).or_insert(0) += 1;
+        }
+    }
+    Ok(top_n(counts, limit))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CodeLang {
+    Rust,
+    JsTs,
+    Python,
+    Go,
+    CStyle,
+}
+
+fn detect_code_lang(path: &Path) -> CodeLang {
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "rs" => CodeLang::Rust,
+        "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" => CodeLang::JsTs,
+        "py" | "pyi" => CodeLang::Python,
+        "go" => CodeLang::Go,
+        _ => CodeLang::CStyle,
+    }
+}
+
+fn sanitize_code_mask_comments_and_strings(src: &str, hash_comments: bool) -> String {
+    let b = src.as_bytes();
+    let n = b.len();
+    let mut out = vec![b' '; n];
+    let mut i = 0;
+    let mut in_block = false;
+    let mut quote: Option<u8> = None;
+
+    while i < n {
+        if let Some(q) = quote {
+            if b[i] == b'\n' {
+                out[i] = b'\n';
+                if q != b'`' {
+                    quote = None;
+                }
+            } else if b[i] == b'\\' && i + 1 < n {
+                i += 1;
+            } else if b[i] == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if in_block {
+            if b[i] == b'\n' {
+                out[i] = b'\n';
+            } else if b[i] == b'*' && i + 1 < n && b[i + 1] == b'/' {
+                in_block = false;
+                i += 2;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        if hash_comments && b[i] == b'#' {
+            while i < n && b[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if !hash_comments && b[i] == b'/' && i + 1 < n && b[i + 1] == b'/' {
+            while i < n && b[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if !hash_comments && b[i] == b'/' && i + 1 < n && b[i + 1] == b'*' {
+            in_block = true;
+            i += 2;
+            continue;
+        }
+        if matches!(b[i], b'"' | b'\'' | b'`') {
+            quote = Some(b[i]);
+            i += 1;
+            continue;
+        }
+        out[i] = b[i];
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn first_ident_token(s: &str) -> Option<String> {
+    let trimmed = s.trim_start();
+    let mut end = 0;
+    for (idx, ch) in trimmed.char_indices() {
+        if (idx == 0 && (ch.is_ascii_alphabetic() || ch == '_' || ch == '$'))
+            || (idx > 0 && (ch.is_ascii_alphanumeric() || ch == '_' || ch == '$'))
+        {
+            end = idx + ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    if end > 0 {
+        Some(trimmed[..end].to_string())
+    } else {
+        None
+    }
+}
+
+fn find_brace_end_line(clean_lines: &[&str], start_idx: usize) -> usize {
+    let mut depth: i32 = 0;
+    let mut seen_open = false;
+    for (offset, line) in clean_lines[start_idx..].iter().enumerate() {
+        for ch in line.chars() {
+            if ch == '{' {
+                depth += 1;
+                seen_open = true;
+            } else if ch == '}' && seen_open {
+                depth -= 1;
+                if depth <= 0 {
+                    return start_idx + offset + 1;
+                }
+            }
+        }
+        if !seen_open && line.trim_end().ends_with(';') {
+            return start_idx + offset + 1;
+        }
+    }
+    clean_lines.len().max(start_idx + 1)
+}
+
+fn find_python_end_line(raw_lines: &[&str], start_idx: usize) -> usize {
+    let base_indent = raw_lines[start_idx]
+        .chars()
+        .take_while(|c| *c == ' ' || *c == '\t')
+        .count();
+    let mut last_body = start_idx + 1;
+    for (offset, line) in raw_lines[start_idx + 1..].iter().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let indent = line.chars().take_while(|c| *c == ' ' || *c == '\t').count();
+        if indent <= base_indent {
+            return last_body;
+        }
+        last_body = start_idx + 1 + offset + 1;
+    }
+    last_body
+}
+
+/// Extract structural symbols (`fn`, `struct`, `enum`, `trait`, `impl`, `class`, `interface`, `type`, `const`) from a source file.
+pub fn code_symbols(path: impl AsRef<Path>) -> Result<Vec<Value>> {
+    let p = path.as_ref();
+    let src = read(p)?;
+    let lang = detect_code_lang(p);
+    let masked = sanitize_code_mask_comments_and_strings(&src, lang == CodeLang::Python);
+    let raw_lines: Vec<&str> = src.lines().collect();
+    let clean_lines: Vec<&str> = masked.lines().collect();
+    let mut syms = Vec::new();
+
+    for (idx, clean) in clean_lines.iter().enumerate() {
+        let trimmed = clean.trim_start();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let raw_sig = raw_lines.get(idx).map(|s| s.trim()).unwrap_or(trimmed);
+        let mut vis = "private";
+        let mut kind: Option<&str> = None;
+        let mut name: Option<String> = None;
+
+        match lang {
+            CodeLang::Rust => {
+                let mut rest = trimmed;
+                if let Some(r) = rest.strip_prefix("pub(crate) ") {
+                    vis = "pub";
+                    rest = r.trim_start();
+                } else if let Some(r) = rest.strip_prefix("pub(super) ") {
+                    vis = "pub";
+                    rest = r.trim_start();
+                } else if let Some(r) = rest.strip_prefix("pub ") {
+                    vis = "pub";
+                    rest = r.trim_start();
+                }
+                for prefix in ["async ", "unsafe ", "const ", "extern \"C\" "] {
+                    if let Some(r) = rest.strip_prefix(prefix) {
+                        if prefix == "const " && !r.starts_with("fn ") {
+                            kind = Some("const");
+                            name = first_ident_token(r);
+                            break;
+                        }
+                        rest = r.trim_start();
+                    }
+                }
+                if kind.is_none() {
+                    if let Some(r) = rest.strip_prefix("fn ") {
+                        kind = Some("fn");
+                        name = first_ident_token(r);
+                    } else if let Some(r) = rest.strip_prefix("struct ") {
+                        kind = Some("struct");
+                        name = first_ident_token(r);
+                    } else if let Some(r) = rest.strip_prefix("enum ") {
+                        kind = Some("enum");
+                        name = first_ident_token(r);
+                    } else if let Some(r) = rest.strip_prefix("trait ") {
+                        kind = Some("trait");
+                        name = first_ident_token(r);
+                    } else if let Some(r) = rest.strip_prefix("type ") {
+                        kind = Some("type");
+                        name = first_ident_token(r);
+                    } else if let Some(r) = rest.strip_prefix("impl ") {
+                        kind = Some("impl");
+                        let hdr = r.split('{').next().unwrap_or(r).trim();
+                        if !hdr.is_empty() {
+                            name = Some(hdr.to_string());
+                        }
+                    } else if let Some(r) = rest.strip_prefix("mod ") {
+                        kind = Some("mod");
+                        name = first_ident_token(r);
+                    }
+                }
+            }
+            CodeLang::JsTs => {
+                let mut rest = trimmed;
+                if let Some(r) = rest.strip_prefix("export ") {
+                    vis = "export";
+                    rest = r.trim_start();
+                }
+                if let Some(r) = rest.strip_prefix("default ") {
+                    rest = r.trim_start();
+                }
+                if let Some(r) = rest.strip_prefix("async ") {
+                    rest = r.trim_start();
+                }
+                if let Some(r) = rest.strip_prefix("function ") {
+                    kind = Some("fn");
+                    name = first_ident_token(r);
+                } else if let Some(r) = rest.strip_prefix("class ") {
+                    kind = Some("class");
+                    name = first_ident_token(r);
+                } else if let Some(r) = rest.strip_prefix("interface ") {
+                    kind = Some("interface");
+                    name = first_ident_token(r);
+                } else if let Some(r) = rest.strip_prefix("type ") {
+                    kind = Some("type");
+                    name = first_ident_token(r);
+                } else if let Some(r) = rest.strip_prefix("enum ") {
+                    kind = Some("enum");
+                    name = first_ident_token(r);
+                } else if let Some(r) = rest.strip_prefix("const ") {
+                    if let Some(ident) = first_ident_token(r) {
+                        if r.contains("=>") || r.contains("function(") {
+                            kind = Some("fn");
+                        } else {
+                            kind = Some("const");
+                        }
+                        name = Some(ident);
+                    }
+                }
+            }
+            CodeLang::Python => {
+                let mut rest = trimmed;
+                if let Some(r) = rest.strip_prefix("async ") {
+                    rest = r.trim_start();
+                }
+                if let Some(r) = rest.strip_prefix("def ") {
+                    kind = Some("fn");
+                    name = first_ident_token(r);
+                    if name.as_deref().is_some_and(|n| !n.starts_with('_')) {
+                        vis = "pub";
+                    }
+                } else if let Some(r) = rest.strip_prefix("class ") {
+                    kind = Some("class");
+                    name = first_ident_token(r);
+                    if name.as_deref().is_some_and(|n| !n.starts_with('_')) {
+                        vis = "pub";
+                    }
+                }
+            }
+            CodeLang::Go => {
+                if let Some(r) = trimmed.strip_prefix("func ") {
+                    kind = Some("fn");
+                    let after_recv = if r.starts_with('(') {
+                        r.split_once(')')
+                            .map(|(_, tail)| tail.trim_start())
+                            .unwrap_or(r)
+                    } else {
+                        r
+                    };
+                    name = first_ident_token(after_recv);
+                } else if let Some(r) = trimmed.strip_prefix("type ") {
+                    if let Some(ident) = first_ident_token(r) {
+                        kind = Some(if r.contains(" struct") {
+                            "struct"
+                        } else if r.contains(" interface") {
+                            "interface"
+                        } else {
+                            "type"
+                        });
+                        name = Some(ident);
+                    }
+                }
+                if name
+                    .as_deref()
+                    .is_some_and(|n| n.chars().next().is_some_and(|c| c.is_ascii_uppercase()))
+                {
+                    vis = "pub";
+                }
+            }
+            CodeLang::CStyle => {
+                if let Some(r) = trimmed.strip_prefix("class ") {
+                    kind = Some("class");
+                    name = first_ident_token(r);
+                } else if let Some(r) = trimmed.strip_prefix("struct ") {
+                    kind = Some("struct");
+                    name = first_ident_token(r);
+                } else if let Some(r) = trimmed.strip_prefix("enum ") {
+                    kind = Some("enum");
+                    name = first_ident_token(r);
+                } else if let Some(r) = trimmed.strip_prefix("interface ") {
+                    kind = Some("interface");
+                    name = first_ident_token(r);
+                }
+            }
+        }
+
+        if let (Some(k), Some(n)) = (kind, name) {
+            let end_line = if lang == CodeLang::Python {
+                find_python_end_line(&raw_lines, idx)
+            } else {
+                find_brace_end_line(&clean_lines, idx)
+            };
+            syms.push(json!({
+                "kind": k,
+                "name": n,
+                "line": idx + 1,
+                "end_line": end_line,
+                "visibility": vis,
+                "signature": raw_sig.chars().take(160).collect::<String>(),
+            }));
+        }
+    }
+    Ok(syms)
+}
+
+/// Extract import/`use`/`require` statements from a source file.
+pub fn code_imports(path: impl AsRef<Path>) -> Result<Vec<String>> {
+    let p = path.as_ref();
+    let src = read(p)?;
+    let lang = detect_code_lang(p);
+    let mut out = Vec::new();
+    for line in src.lines() {
+        let t = line.trim();
+        let matched = match lang {
+            CodeLang::Rust => t.starts_with("use ") || t.starts_with("pub use "),
+            CodeLang::JsTs => {
+                t.starts_with("import ") || (t.contains("require(") && !t.starts_with("//"))
+            }
+            CodeLang::Python => t.starts_with("import ") || t.starts_with("from "),
+            CodeLang::Go => t.starts_with("import "),
+            CodeLang::CStyle => t.starts_with("import ") || t.starts_with("#include "),
+        };
+        if matched {
+            out.push(t.to_string());
+        }
+    }
+    Ok(out)
+}
+
+/// Build a parallel symbol outline across source files in `dir`. Empty `exts` defaults to common code extensions.
+pub fn code_outline(dir: impl AsRef<Path>, exts: &[&str]) -> Result<Vec<Value>> {
+    let default_exts = ["rs", "ts", "tsx", "js", "jsx", "py", "go"];
+    let effective = if exts.is_empty() {
+        &default_exts[..]
+    } else {
+        exts
+    };
+    let mut paths = walk_repo(dir, effective);
+    paths.sort();
+    let entries: Vec<Value> = paths
+        .par_iter()
+        .filter_map(|p| {
+            let syms = code_symbols(p).ok()?;
+            if syms.is_empty() {
+                return None;
+            }
+            Some(json!({
+                "file": p.to_string_lossy(),
+                "symbols": syms,
+            }))
+        })
+        .collect();
+    Ok(entries)
+}
+
+/// Find word-boundary identifier references across repository files (skipping comments and string literals).
+pub fn code_find_refs(dir: impl AsRef<Path>, symbol: &str, exts: &[&str]) -> Result<Vec<Value>> {
+    let sym = symbol.trim();
+    if sym.is_empty() {
+        bail!("symbol must not be empty");
+    }
+    let pattern = format!(r"\b{}\b", regex::escape(sym));
+    let re = regex_cached(&pattern)?;
+    let default_exts = ["rs", "ts", "tsx", "js", "jsx", "py", "go"];
+    let effective = if exts.is_empty() {
+        &default_exts[..]
+    } else {
+        exts
+    };
+    let paths = walk_repo(dir, effective);
+
+    let mut hits: Vec<(String, usize, usize, String)> = paths
+        .par_iter()
+        .flat_map(|p| {
+            let Ok(raw) = fs::read_to_string(p) else {
+                return Vec::new();
+            };
+            LOCAL_READ_BYTES.fetch_add(raw.len() as u64, Ordering::Relaxed);
+            LOCAL_READ_FILES.fetch_add(1, Ordering::Relaxed);
+            let lang = detect_code_lang(p);
+            let masked = sanitize_code_mask_comments_and_strings(&raw, lang == CodeLang::Python);
+            let raw_lines: Vec<&str> = raw.lines().collect();
+            let mut local = Vec::new();
+            let f_str = p.to_string_lossy().into_owned();
+            for (idx, clean_line) in masked.lines().enumerate() {
+                for m in re.find_iter(clean_line) {
+                    let ctx = raw_lines
+                        .get(idx)
+                        .map(|s| s.trim())
+                        .unwrap_or("")
+                        .to_string();
+                    local.push((f_str.clone(), idx + 1, m.start() + 1, ctx));
+                }
+            }
+            local
+        })
+        .collect();
+
+    hits.sort();
+    Ok(hits
+        .into_iter()
+        .map(|(file, line, col, context)| {
+            json!({
+                "file": file,
+                "line": line,
+                "col": col,
+                "context": context,
+            })
+        })
+        .collect())
+}
+
+fn extract_xml_runs_text(xml: &str) -> Result<String> {
+    use quick_xml::events::Event;
+    let mut reader = quick_xml::Reader::from_str(xml);
+    let mut out = String::new();
+    let mut in_text = false;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e)) => match e.local_name().as_ref() {
+                b"t" => in_text = true,
+                b"tab" => out.push('\t'),
+                b"br" | b"cr" => out.push('\n'),
+                _ => {}
+            },
+            Ok(Event::Empty(e)) => match e.local_name().as_ref() {
+                b"tab" => out.push('\t'),
+                b"br" | b"cr" => out.push('\n'),
+                _ => {}
+            },
+            Ok(Event::End(e)) => match e.local_name().as_ref() {
+                b"t" => in_text = false,
+                b"p" if !out.is_empty() && !out.ends_with('\n') => {
+                    out.push('\n');
+                }
+                _ => {}
+            },
+            Ok(Event::Text(t)) if in_text => {
+                let s = String::from_utf8_lossy(t.as_ref());
+                match quick_xml::escape::unescape(&s) {
+                    Ok(decoded) => out.push_str(&decoded),
+                    Err(_) => out.push_str(&s),
+                }
+            }
+            Ok(Event::GeneralRef(e)) if in_text => {
+                let name = String::from_utf8_lossy(e.as_ref());
+                match name.as_ref() {
+                    "amp" => out.push('&'),
+                    "lt" => out.push('<'),
+                    "gt" => out.push('>'),
+                    "quot" => out.push('"'),
+                    "apos" => out.push('\''),
+                    _ => {
+                        if let Ok(Some(ch)) = e.resolve_char_ref() {
+                            out.push(ch);
+                        }
+                    }
+                }
+            }
+            Ok(Event::Eof) => break,
+            Err(e) => bail!("failed to parse slide XML: {e}"),
+            _ => {}
+        }
+    }
+    Ok(out.trim().to_string())
+}
+
+/// Extract slide-by-slide plain text from a PowerPoint `.pptx` file via bundled `zip` + `quick_xml`.
+pub fn pptx_slides(path: impl AsRef<Path>) -> Result<Vec<String>> {
+    let p = path.as_ref();
+    let file = fs::File::open(p).with_context(|| format!("failed to open {}", p.display()))?;
+    let mut archive = zip::ZipArchive::new(file)
+        .with_context(|| format!("invalid zip archive {}", p.display()))?;
+
+    let mut slide_entries: Vec<(usize, String)> = Vec::new();
+    for i in 0..archive.len() {
+        if let Ok(entry) = archive.by_index(i) {
+            let name = entry.name().to_string();
+            if let Some(rest) = name.strip_prefix("ppt/slides/slide") {
+                if let Some(num_str) = rest.strip_suffix(".xml") {
+                    if let Ok(num) = num_str.parse::<usize>() {
+                        slide_entries.push((num, name));
+                    }
+                }
+            }
+        }
+    }
+    slide_entries.sort_by_key(|(n, _)| *n);
+
+    let mut total_bytes = 0usize;
+    let mut out = Vec::with_capacity(slide_entries.len());
+    for (_, name) in slide_entries {
+        let mut entry = archive.by_name(&name)?;
+        let mut xml = String::new();
+        entry.read_to_string(&mut xml)?;
+        total_bytes += xml.len();
+        out.push(extract_xml_runs_text(&xml)?);
+    }
+    __boiler_record_read(total_bytes);
+    Ok(out)
+}
+
+/// Extract all slides from a PowerPoint `.pptx` file as formatted plain text.
+pub fn pptx_text(path: impl AsRef<Path>) -> Result<String> {
+    let slides = pptx_slides(path)?;
+    Ok(slides
+        .into_iter()
+        .enumerate()
+        .map(|(i, s)| format!("--- Slide {} ---\n{}", i + 1, s))
+        .collect::<Vec<_>>()
+        .join("\n\n"))
+}
+
+/// Extract all `<table>` elements in HTML as a `Vec` of tables, each a `Vec<Vec<String>>` of trimmed cell texts.
+pub fn html_tables(html: &str) -> Vec<Vec<Vec<String>>> {
+    let doc = scraper::Html::parse_document(html);
+    let tbl_sel = scraper::Selector::parse("table").unwrap();
+    let tr_sel = scraper::Selector::parse("tr").unwrap();
+    let cell_sel = scraper::Selector::parse("th, td").unwrap();
+
+    let mut tables = Vec::new();
+    for tbl in doc.select(&tbl_sel) {
+        let mut rows = Vec::new();
+        for tr in tbl.select(&tr_sel) {
+            let cells: Vec<String> = tr
+                .select(&cell_sel)
+                .map(|c| {
+                    c.text()
+                        .collect::<String>()
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .collect();
+            if !cells.is_empty() {
+                rows.push(cells);
+            }
+        }
+        if !rows.is_empty() {
+            tables.push(rows);
+        }
+    }
+    tables
+}
+
+/// Parse one log line (JSON, Nginx/Apache access, Syslog, or generic timestamped text) into normalized fields.
+pub fn parse_log_line(line: &str) -> Value {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return json!({ "format": "empty" });
+    }
+    if trimmed.starts_with('{') {
+        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(trimmed) {
+            let pick_str = |keys: &[&str]| -> Option<String> {
+                keys.iter().find_map(|k| {
+                    map.get(*k).and_then(|v| {
+                        v.as_str()
+                            .map(str::to_string)
+                            .or_else(|| v.as_i64().map(|n| n.to_string()))
+                    })
+                })
+            };
+            let pick_i64 = |keys: &[&str]| -> Option<i64> {
+                keys.iter().find_map(|k| {
+                    map.get(*k).and_then(|v| {
+                        v.as_i64()
+                            .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
+                    })
+                })
+            };
+            let pick_f64 = |keys: &[&str]| -> Option<f64> {
+                keys.iter().find_map(|k| {
+                    map.get(*k).and_then(|v| {
+                        v.as_f64().or_else(|| {
+                            v.as_str()
+                                .and_then(|s| s.trim_end_matches("ms").parse::<f64>().ok())
+                        })
+                    })
+                })
+            };
+            return json!({
+                "format": "json",
+                "ts": pick_str(&["ts", "timestamp", "time", "@timestamp"]),
+                "level": pick_str(&["level", "severity", "lvl"]).map(|s| s.to_ascii_uppercase()),
+                "service": pick_str(&["service", "logger", "app", "component"]),
+                "method": pick_str(&["method", "http_method"]),
+                "path": pick_str(&["path", "url", "uri"]),
+                "status": pick_i64(&["status", "status_code", "code"]),
+                "bytes": pick_i64(&["bytes", "size", "body_bytes_sent"]),
+                "latency_ms": pick_f64(&["latency_ms", "duration_ms", "elapsed_ms", "rt"]),
+                "ip": pick_str(&["ip", "remote_addr", "client_ip"]),
+                "msg": pick_str(&["msg", "message", "err", "error"]),
+            });
+        }
+    }
+
+    if let Ok(re_access) = regex_cached(
+        r#"^(\S+)\s+\S+\s+\S+\s+\[([^\]]+)\]\s+"([A-Z]+)\s+([^\s"]+)(?:\s+[^"]*)?"\s+(\d{3})\s+(\d+|-)(.*)$"#,
+    ) {
+        if let Some(caps) = re_access.captures(trimmed) {
+            let status = caps.get(5).and_then(|m| m.as_str().parse::<i64>().ok());
+            let bytes = caps.get(6).and_then(|m| m.as_str().parse::<i64>().ok());
+            let tail = caps.get(7).map(|m| m.as_str()).unwrap_or("");
+            let latency_ms = regex_cached(r"(?:rt|duration_ms|latency_ms)=([0-9]+(?:\.[0-9]+)?)")
+                .ok()
+                .and_then(|r| r.captures(tail))
+                .and_then(|c| c.get(1)?.as_str().parse::<f64>().ok())
+                .or_else(|| {
+                    regex_cached(r"\b([0-9]+(?:\.[0-9]+)?)\s*ms\b")
+                        .ok()
+                        .and_then(|r| r.captures(tail))
+                        .and_then(|c| c.get(1)?.as_str().parse::<f64>().ok())
+                });
+            let level = match status {
+                Some(s) if s >= 500 => Some("ERROR"),
+                Some(s) if s >= 400 => Some("WARN"),
+                Some(_) => Some("INFO"),
+                None => None,
+            };
+            return json!({
+                "format": "access",
+                "ts": caps.get(2).map(|m| m.as_str()),
+                "level": level,
+                "method": caps.get(3).map(|m| m.as_str()),
+                "path": caps.get(4).map(|m| m.as_str()),
+                "status": status,
+                "bytes": bytes,
+                "latency_ms": latency_ms,
+                "ip": caps.get(1).map(|m| m.as_str()),
+                "service": Value::Null,
+                "msg": if tail.trim().is_empty() { Value::Null } else { Value::String(tail.trim().to_string()) },
+            });
+        }
+    }
+
+    if let Ok(re_syslog) = regex_cached(
+        r"^([A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+\S+\s+([A-Za-z0-9._-]+?)(?:\[\d+\])?:\s+(.*)$",
+    ) {
+        if let Some(caps) = re_syslog.captures(trimmed) {
+            let msg = caps.get(3).map(|m| m.as_str()).unwrap_or("");
+            let up = msg.to_ascii_uppercase();
+            let lvl = if up.contains("ERROR") || up.contains("FATAL") {
+                Some("ERROR")
+            } else if up.contains("WARN") {
+                Some("WARN")
+            } else {
+                Some("INFO")
+            };
+            return json!({
+                "format": "syslog",
+                "ts": caps.get(1).map(|m| m.as_str()),
+                "level": lvl,
+                "service": caps.get(2).map(|m| m.as_str()),
+                "method": Value::Null,
+                "path": Value::Null,
+                "status": Value::Null,
+                "bytes": Value::Null,
+                "latency_ms": Value::Null,
+                "ip": Value::Null,
+                "msg": msg,
+            });
+        }
+    }
+
+    let ts =
+        regex_cached(r"^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)")
+            .ok()
+            .and_then(|r| r.find(trimmed))
+            .map(|m| m.as_str().to_string());
+    let level = regex_cached(r"\b(TRACE|DEBUG|INFO|WARN|WARNING|ERROR|FATAL|PANIC)\b")
+        .ok()
+        .and_then(|r| r.find(trimmed))
+        .map(|m| {
+            let s = m.as_str();
+            if s == "WARNING" {
+                "WARN".to_string()
+            } else {
+                s.to_string()
+            }
+        });
+    let latency_ms = regex_cached(r"\b(?:latency_ms|duration_ms|elapsed)=([0-9]+(?:\.[0-9]+)?)\b|\b([0-9]+(?:\.[0-9]+)?)\s*ms\b")
+        .ok()
+        .and_then(|r| r.captures(trimmed))
+        .and_then(|c| c.get(1).or_else(|| c.get(2))?.as_str().parse::<f64>().ok());
+    json!({
+        "format": "text",
+        "ts": ts,
+        "level": level,
+        "service": Value::Null,
+        "method": Value::Null,
+        "path": Value::Null,
+        "status": Value::Null,
+        "bytes": Value::Null,
+        "latency_ms": latency_ms,
+        "ip": Value::Null,
+        "msg": trimmed,
+    })
+}
+
+const SECRET_RULES: &[(&str, &str)] = &[
+    ("aws_access_key", r"\bAKIA[0-9A-Z]{16}\b"),
+    (
+        "github_token",
+        r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}|\bgithub_pat_[A-Za-z0-9_]{20,}",
+    ),
+    (
+        "api_secret_key",
+        r"\bsk-(?:live|test|proj|ant-api03-)[A-Za-z0-9_-]{16,}|\bsk-[A-Za-z0-9]{32,}\b",
+    ),
+    ("slack_token", r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b"),
+    ("google_api_key", r"\bAIza[0-9A-Za-z_-]{35}\b"),
+    (
+        "private_key",
+        r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----",
+    ),
+    (
+        "jwt",
+        r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b",
+    ),
+];
+
+fn mask_secret_preview(raw: &str) -> String {
+    let chars: Vec<char> = raw.chars().collect();
+    if chars.len() <= 8 {
+        return "****".to_string();
+    }
+    let head: String = chars[..4].iter().collect();
+    let tail: String = chars[chars.len() - 4..].iter().collect();
+    format!("{head}****{tail}")
+}
+
+/// Scan a file or repository directory for common secret/key patterns without exposing raw secret values.
+pub fn scan_secrets(path: impl AsRef<Path>) -> Result<Vec<Value>> {
+    let p = path.as_ref();
+    let files: Vec<PathBuf> = if p.is_file() {
+        vec![p.to_path_buf()]
+    } else if p.is_dir() {
+        walk_repo(p, &[])
+    } else {
+        bail!("path not found: {}", p.display());
+    };
+
+    let compiled: Vec<(&str, Regex)> = SECRET_RULES
+        .iter()
+        .filter_map(|(kind, pat)| regex_cached(pat).ok().map(|re| (*kind, re)))
+        .collect();
+
+    let mut findings: Vec<(String, usize, String, String)> = files
+        .par_iter()
+        .flat_map(|fp| {
+            let Ok(txt) = fs::read_to_string(fp) else {
+                return Vec::new();
+            };
+            LOCAL_READ_BYTES.fetch_add(txt.len() as u64, Ordering::Relaxed);
+            LOCAL_READ_FILES.fetch_add(1, Ordering::Relaxed);
+            let f_str = fp.to_string_lossy().into_owned();
+            let mut local = Vec::new();
+            for (idx, line) in txt.lines().enumerate() {
+                for (kind, re) in &compiled {
+                    for m in re.find_iter(line) {
+                        local.push((
+                            f_str.clone(),
+                            idx + 1,
+                            (*kind).to_string(),
+                            mask_secret_preview(m.as_str()),
+                        ));
+                    }
+                }
+            }
+            local
+        })
+        .collect();
+
+    findings.sort();
+    Ok(findings
+        .into_iter()
+        .map(|(file, line, kind, masked)| {
+            json!({
+                "file": file,
+                "line": line,
+                "kind": kind,
+                "masked": masked,
+            })
+        })
+        .collect())
+}
+
+/// Mask API keys, tokens, Bearer headers, and PEM private keys before sharing logs/text with an LLM.
+pub fn redact_secrets(text: &str) -> String {
+    let mut out = text.to_string();
+    if let Ok(re_pem) = regex_cached(
+        r"(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
+    ) {
+        out = re_pem
+            .replace_all(&out, "[REDACTED_PRIVATE_KEY]")
+            .into_owned();
+    }
+    if let Ok(re_bearer) = regex_cached(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]{12,}=*") {
+        out = re_bearer
+            .replace_all(&out, "Bearer [REDACTED_TOKEN]")
+            .into_owned();
+    }
+    for (kind, pat) in SECRET_RULES {
+        if let Ok(re) = regex_cached(pat) {
+            let tag = format!("[REDACTED_{}]", kind.to_ascii_uppercase());
+            out = re.replace_all(&out, tag.as_str()).into_owned();
+        }
+    }
+    out
+}
+
+/// Mask secrets plus common PII (emails, SSNs, credit-card-like digit sequences).
+pub fn redact_pii(text: &str) -> String {
+    let mut out = redact_secrets(text);
+    if let Ok(re_email) = regex_cached(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b") {
+        out = re_email.replace_all(&out, "[REDACTED_EMAIL]").into_owned();
+    }
+    if let Ok(re_ssn) = regex_cached(r"\b\d{3}-\d{2}-\d{4}\b") {
+        out = re_ssn.replace_all(&out, "[REDACTED_SSN]").into_owned();
+    }
+    if let Ok(re_card) = regex_cached(r"\b(?:\d[ -]?){13,18}\d\b") {
+        out = re_card.replace_all(&out, "[REDACTED_CARD]").into_owned();
+    }
+    out
+}
+
+/// Resolve host to sorted deduplicated IP address strings.
+pub fn dns_lookup(host: &str) -> Result<Vec<String>> {
+    if is_no_net() {
+        bail!("blocked by --no-net: dns_lookup({host})");
+    }
+    use std::net::ToSocketAddrs;
+    let target = if host.contains(':') {
+        host.to_string()
+    } else {
+        format!("{host}:80")
+    };
+    let mut set = BTreeSet::new();
+    for addr in target
+        .to_socket_addrs()
+        .with_context(|| format!("DNS resolution failed for `{host}`"))?
+    {
+        set.insert(addr.ip().to_string());
+    }
+    Ok(set.into_iter().collect())
+}
+
+/// Test whether a TCP port accepts connections within `timeout_ms`.
+pub fn port_open(host: &str, port: u16, timeout_ms: u64) -> Result<bool> {
+    if is_no_net() {
+        bail!("blocked by --no-net: port_open({host}:{port})");
+    }
+    use std::net::{TcpStream, ToSocketAddrs};
+    let target = format!("{host}:{port}");
+    let timeout = Duration::from_millis(timeout_ms.max(1));
+    let Ok(addrs) = target.to_socket_addrs() else {
+        return Ok(false);
+    };
+    for addr in addrs {
+        if TcpStream::connect_timeout(&addr, timeout).is_ok() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Run a concurrent HTTP GET load benchmark and return latency percentiles (`p50_ms`, `p95_ms`, `p99_ms`) and status counts.
+pub fn http_bench(url: &str, requests: usize, concurrency: usize) -> Result<Value> {
+    if is_no_net() {
+        bail!("blocked by --no-net: http_bench({url})");
+    }
+    let total_reqs = requests.max(1);
+    let workers = concurrency.clamp(1, total_reqs).min(128);
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("failed to build Tokio runtime")?;
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .context("failed to build HTTP client")?;
+    let next_idx = Arc::new(AtomicU64::new(0));
+    let wall_start = Instant::now();
+
+    let per_worker = rt.block_on(async {
+        let mut handles = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            let c = client.clone();
+            let idx = next_idx.clone();
+            let u = url.to_string();
+            handles.push(tokio::spawn(async move {
+                let mut lats: Vec<f64> = Vec::new();
+                let mut statuses: HashMap<u16, usize> = HashMap::new();
+                let mut errs = 0usize;
+                loop {
+                    let cur = idx.fetch_add(1, Ordering::Relaxed) as usize;
+                    if cur >= total_reqs {
+                        break;
+                    }
+                    let t0 = Instant::now();
+                    match c.get(&u).send().await {
+                        Ok(resp) => {
+                            let code = resp.status().as_u16();
+                            let _ = resp.bytes().await;
+                            lats.push(t0.elapsed().as_secs_f64() * 1000.0);
+                            *statuses.entry(code).or_insert(0) += 1;
+                        }
+                        Err(_) => {
+                            lats.push(t0.elapsed().as_secs_f64() * 1000.0);
+                            errs += 1;
+                        }
+                    }
+                }
+                (lats, statuses, errs)
+            }));
+        }
+        let mut all_lats = Vec::with_capacity(total_reqs);
+        let mut status_counts: BTreeMap<String, usize> = BTreeMap::new();
+        let mut errors = 0usize;
+        for h in handles {
+            if let Ok((lats, st, er)) = h.await {
+                all_lats.extend(lats);
+                for (code, cnt) in st {
+                    *status_counts.entry(code.to_string()).or_insert(0) += cnt;
+                }
+                errors += er;
+            }
+        }
+        (all_lats, status_counts, errors)
+    });
+
+    let total_ms = wall_start.elapsed().as_secs_f64() * 1000.0;
+    let (mut lats, status_counts, errors) = per_worker;
+    lats.sort_by(f64::total_cmp);
+    let ok_count = total_reqs.saturating_sub(errors);
+    let min_ms = lats.first().copied().unwrap_or(0.0);
+    let max_ms = lats.last().copied().unwrap_or(0.0);
+    let mean_ms = if lats.is_empty() {
+        0.0
+    } else {
+        lats.iter().sum::<f64>() / lats.len() as f64
+    };
+    let r2 = |x: f64| (x * 100.0).round() / 100.0;
+    let rps = if total_ms > 0.0 {
+        (total_reqs as f64) / (total_ms / 1000.0)
+    } else {
+        0.0
+    };
+
+    Ok(json!({
+        "url": url,
+        "requests": total_reqs,
+        "concurrency": workers,
+        "ok": ok_count,
+        "errors": errors,
+        "status_counts": status_counts,
+        "total_ms": r2(total_ms),
+        "rps": r2(rps),
+        "min_ms": r2(min_ms),
+        "mean_ms": r2(mean_ms),
+        "p50_ms": r2(percentile(&lats, 50.0)),
+        "p95_ms": r2(percentile(&lats, 95.0)),
+        "p99_ms": r2(percentile(&lats, 99.0)),
+        "max_ms": r2(max_ms),
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_jsonl_file_parallel_with_line_numbers() {
+        let dir = std::env::temp_dir().join(format!("boiler_prelude_jsonl_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let ok = dir.join("ok.jsonl");
+        let rows: String = (0..2000).map(|i| format!("{{\"i\":{i}}}\n")).collect();
+        write(&ok, format!("{rows}\n  \n{{\"i\":-1}}\r\n")).unwrap();
+        let vals = jsonl_file(&ok).unwrap();
+        assert_eq!(vals.len(), 2001);
+        assert_eq!(vals[1999].i64_at("i"), 1999);
+        assert_eq!(vals[2000].i64_at("i"), -1);
+
+        let bad = dir.join("bad.jsonl");
+        write(&bad, "{\"a\":1}\n\n{\"a\":2}\n{oops\n[not closed\n").unwrap();
+        let err = format!("{:#}", jsonl_file(&bad).unwrap_err());
+        assert!(err.contains("bad.jsonl:4:"), "{err}");
+        assert!(jsonl_file(dir.join("missing.jsonl")).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_mean_std_and_percentiles() {
+        let xs = [2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0];
+        assert_eq!(mean_std(&xs, 0), (5.0, 2.0));
+        let (m, s) = mean_std(&xs, 1);
+        assert_eq!(m, 5.0);
+        assert!((s - (32.0f64 / 7.0).sqrt()).abs() < 1e-12);
+        assert!(mean_std(&[], 0).0.is_nan());
+        assert!(mean_std(&[3.0], 1).1.is_nan());
+
+        // unsorted input; numpy: np.percentile(range(1, 21), [0, 50, 95, 100]) == [1, 10.5, 19.05, 20]
+        let ys: Vec<f64> = (1..=20).rev().map(f64::from).collect();
+        assert_eq!(percentile(&ys, 0.0), 1.0);
+        assert_eq!(percentile(&ys, 50.0), 10.5);
+        assert!((percentile(&ys, 95.0) - 19.05).abs() < 1e-12);
+        assert_eq!(percentile(&ys, 100.0), 20.0);
+        // nearest rank: element ceil(p/100 * n), 1-based
+        assert_eq!(percentile_nearest(&ys, 0.0), 1.0);
+        assert_eq!(percentile_nearest(&ys, 50.0), 10.0);
+        assert_eq!(percentile_nearest(&ys, 95.0), 19.0);
+        assert_eq!(percentile_nearest(&ys, 95.1), 20.0);
+        assert_eq!(percentile_nearest(&ys, 100.0), 20.0);
+        assert!(percentile(&[], 50.0).is_nan() && percentile_nearest(&[], 50.0).is_nan());
+    }
+
+    #[test]
+    fn test_toml_set_keeps_comments() {
+        let src = "# CRITICAL DO NOT STRIP INLINE COMMENTS (audit ref #001)\n[service]\nname = \"svc-001\"\nregion = \"us-east\"\n\n[database]\npool_size = 9 # ops note: keep tuned for shard #1\n\n# tls block\n[tls]\nlegacy_tls = true # deprecated in v4\ncipher = \"x\"   #   spaced\n";
+        let mut doc: toml_edit::DocumentMut = src.parse().unwrap();
+        toml_set(&mut doc, "database.pool_size", 32, None).unwrap();
+        toml_set(&mut doc, "tls.legacy_tls", false, None).unwrap();
+        toml_set(&mut doc, "tls.cipher", "y", None).unwrap();
+        toml_set(&mut doc, "tls.min_tls_version", "1.3", Some("legacy_tls")).unwrap();
+        toml_set(&mut doc, "database.max_idle", 4, None).unwrap();
+        toml_set(&mut doc, "service.tier", "gold", Some("no_such_key")).unwrap();
+        toml_set(&mut doc, "top", true, None).unwrap();
+        assert_eq!(
+            doc.to_string(),
+            // a root key lands above the first header's leading comment, which stays with `[service]`
+            "top = true\n# CRITICAL DO NOT STRIP INLINE COMMENTS (audit ref #001)\n[service]\nname = \"svc-001\"\nregion = \"us-east\"\ntier = \"gold\"\n\n[database]\npool_size = 32 # ops note: keep tuned for shard #1\nmax_idle = 4\n\n# tls block\n[tls]\nlegacy_tls = false # deprecated in v4\nmin_tls_version = \"1.3\"\ncipher = \"y\"   #   spaced\n"
+        );
+        assert!(toml_set(&mut doc, "nope.key", 1, None).is_err());
+        assert!(toml_set(&mut doc, "tls", 1, None).is_err());
+    }
+
+    #[test]
+    fn test_val_ext() {
+        let v = json!({
+            "name": "ada",
+            "count": 42,
+            "ratio": 3.5,
+            "ok": true,
+            "tags": ["api", "auth:sanctum"]
+        });
+        assert_eq!(v.str_at("name"), "ada");
+        assert_eq!(v.str_at("missing"), "");
+        assert_eq!(v.i64_at("count"), 42);
+        assert!((v.f64_at("ratio") - 3.5).abs() < 1e-9);
+        assert!(v.bool_at("ok"));
+        assert!(!v.bool_at("missing"));
+        assert_eq!(v.arr_at("tags").len(), 2);
+        assert!(v.has_str_in("tags", |s| s.starts_with("auth:")));
+        assert_eq!(v["name"].as_str_or("fallback"), "ada");
+        assert_eq!(v["missing"].as_str_or("fallback"), "fallback");
+    }
+
+    #[test]
+    fn test_csv_rows_and_records() {
+        let raw = "name,note,score\n\"Ada, Lovelace\",\"says \"\"hi\"\"\",100\nBob,ok,85\n";
+        let rows = csv_rows(raw);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[1], vec!["Ada, Lovelace", "says \"hi\"", "100"]);
+
+        let recs = csv_records(raw);
+        assert_eq!(recs.len(), 2);
+        assert_eq!(
+            recs[0].get("name").map(String::as_str),
+            Some("Ada, Lovelace")
+        );
+        assert_eq!(recs[0].get("note").map(String::as_str), Some("says \"hi\""));
+        assert_eq!(recs[1].get("score").map(String::as_str), Some("85"));
+    }
+
+    #[test]
+    fn test_crypto_b64_gzip_uuid() {
+        assert_eq!(
+            sha256_hex("abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        let enc = b64_encode(b"boiler");
+        assert_eq!(enc, "Ym9pbGVy");
+        assert_eq!(b64_decode(&enc).unwrap(), b"boiler");
+
+        let gz = gzip_compress(b"hello boiler hello boiler").unwrap();
+        assert_eq!(gzip_decompress(&gz).unwrap(), b"hello boiler hello boiler");
+
+        let u = uuid_v4();
+        assert_eq!(u.len(), 36);
+        assert_eq!(u.chars().filter(|&c| c == '-').count(), 4);
+    }
+
+    #[test]
+    fn test_toml_and_top_n() {
+        let parsed = toml_str("[pkg]\nname = \"boiler\"\nver = 1\n").unwrap();
+        assert_eq!(parsed["pkg"]["name"].as_str(), Some("boiler"));
+        assert_eq!(parsed["pkg"]["ver"].as_integer(), Some(1));
+
+        let mut map = HashMap::new();
+        map.insert("b".to_string(), 2);
+        map.insert("a".to_string(), 2);
+        map.insert("c".to_string(), 5);
+        assert_eq!(
+            top_n(map, 2),
+            vec![("c".to_string(), 5), ("a".to_string(), 2)]
+        );
+    }
+
+    #[test]
+    fn test_run_async() {
+        run_async(async {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn test_file_io_walk_and_grep() {
+        let dir = std::env::temp_dir().join(format!("boiler_prelude_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("sub")).unwrap();
+
+        let f_json = dir.join("cfg.json");
+        write(&f_json, br#"{"ok":true,"n":7}"#).unwrap();
+        assert_eq!(read(&f_json).unwrap(), r#"{"ok":true,"n":7}"#);
+        assert_eq!(read_bytes(&f_json).unwrap(), br#"{"ok":true,"n":7}"#);
+        assert_eq!(json_file(&f_json).unwrap().i64_at("n"), 7);
+
+        let f_toml = dir.join("cfg.toml");
+        write(&f_toml, "title = \"boiler\"\n").unwrap();
+        assert_eq!(
+            toml_file(&f_toml).unwrap()["title"].as_str(),
+            Some("boiler")
+        );
+
+        let f_php = dir.join("sub/a.php");
+        let f_blade = dir.join("sub/b.blade.php");
+        let f_ts = dir.join("sub/c.ts");
+        write_lines(
+            &f_php,
+            &[
+                "<?php".into(),
+                "echo __('hello');".into(),
+                "return 1;".into(),
+            ],
+        )
+        .unwrap();
+        write(&f_blade, "<h1>{{ __('world') }}</h1>\n").unwrap();
+        write(&f_ts, "export const x = 1;\n").unwrap();
+
+        let php_files = walk_files(&dir, &[".php"]);
+        assert_eq!(php_files.len(), 2); // a.php and b.blade.php both end with .php
+        let blade_only = walk_files(&dir, &[".blade.php"]);
+        assert_eq!(blade_only.len(), 1);
+        let ts_only = walk_files(&dir, &["ts"]);
+        assert_eq!(ts_only.len(), 1);
+        let all_files = walk_files(&dir, &[]);
+        assert_eq!(all_files.len(), 5);
+
+        let hits = grep(r"__\('([^']+)'\)", &f_php).unwrap();
+        assert_eq!(hits, vec![(2usize, "echo __('hello');".to_string())]);
+        assert!(grep("[invalid", &f_php).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_sh_and_sh_lines() {
+        let out = sh("printf 'one\\ntwo\\n'").unwrap();
+        assert_eq!(out, "one\ntwo");
+        let lines = sh_lines("printf 'a\\nb\\n'").unwrap();
+        assert_eq!(lines, vec!["a", "b"]);
+        assert!(sh("exit 7").is_err());
+    }
+
+    #[test]
+    fn test_csv_edge_cases_and_fnv1a() {
+        assert!(csv_rows("").is_empty());
+        assert!(csv_records("").is_empty());
+
+        let crlf = "a,b\r\n\"line1\r\nline2\",x\r\n1\r\n";
+        let rows = csv_rows(crlf);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[1], vec!["line1\r\nline2", "x"]);
+        assert_eq!(rows[2], vec!["1"]);
+
+        let recs = csv_records(crlf);
+        assert_eq!(recs.len(), 2);
+        assert_eq!(recs[1].get("a").map(String::as_str), Some("1"));
+        assert_eq!(recs[1].get("b").map(String::as_str), Some(""));
+
+        assert_eq!(fnv1a_hex(""), "cbf29ce484222325");
+        assert_eq!(fnv1a_hex("boiler"), fnv1a_hex("boiler"));
+        assert_ne!(fnv1a_hex("boiler"), fnv1a_hex("python"));
+    }
+
+    #[test]
+    fn test_yaml_html_and_sqlite_helpers() {
+        let dir =
+            std::env::temp_dir().join(format!("boiler_prelude_webdev_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let yml_path = dir.join("config.yml");
+        write(&yml_path, "service: boiler\nports:\n  - 8080\n  - 8443\n").unwrap();
+        let yval = yaml_file(&yml_path).unwrap();
+        assert_eq!(yval["service"].as_str(), Some("boiler"));
+        let jval = yaml_to_json(&read(&yml_path).unwrap()).unwrap();
+        assert_eq!(jval.str_at("service"), "boiler");
+        assert_eq!(jval.arr_at("ports").len(), 2);
+
+        let html = "<html><body><h1>Title</h1><a href=\"/docs\"> Docs </a><a href=\"/api\">API</a></body></html>";
+        assert_eq!(html_select(html, "h1").unwrap(), vec!["Title"]);
+        assert_eq!(html_select(html, "a").unwrap(), vec!["Docs", "API"]);
+        assert_eq!(
+            html_select_attr(html, "a", "href").unwrap(),
+            vec!["/docs", "/api"]
+        );
+        assert!(html_select(html, "div[[[").is_err());
+
+        let conn = sqlite_memory().unwrap();
+        conn.execute(
+            "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT NOT NULL)",
+            [],
+        )
+        .unwrap();
+        conn.execute("INSERT INTO items (name) VALUES (?1)", ["alpha"])
+            .unwrap();
+        let got: String = conn
+            .query_row("SELECT name FROM items WHERE id = 1", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(got, "alpha");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_walk_repo_mmap_zip_tar_zstd_and_dotenv() {
+        let dir = std::env::temp_dir().join(format!("boiler_prelude_repo_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join(".git")).unwrap();
+        fs::create_dir_all(dir.join("src")).unwrap();
+        write(dir.join(".gitignore"), "*.log\n").unwrap();
+        write(dir.join("src/main.rs"), "fn main() {}\n").unwrap();
+        write(dir.join("debug.log"), "secret_noise\n").unwrap();
+        write(
+            dir.join(".env"),
+            "# comment\nAPP_ENV=production\nAPP_KEY=\"secret_123\"\n",
+        )
+        .unwrap();
+
+        let tracked = walk_repo(&dir, &[".rs"]);
+        assert_eq!(tracked.len(), 1);
+        assert!(tracked[0].ends_with("src/main.rs"));
+        let all_tracked = walk_repo(&dir, &[]);
+        assert!(all_tracked.iter().all(|p| !p.ends_with("debug.log")));
+
+        let mmap = mmap_file(dir.join("src/main.rs")).unwrap();
+        assert_eq!(&mmap[..], b"fn main() {}\n");
+
+        let dotenv = dotenv_file(dir.join(".env")).unwrap();
+        assert_eq!(
+            dotenv.get("APP_ENV").map(String::as_str),
+            Some("production")
+        );
+        assert_eq!(
+            dotenv.get("APP_KEY").map(String::as_str),
+            Some("secret_123")
+        );
+
+        let zip_path = dir.join("bundle.zip");
+        {
+            let f = fs::File::create(&zip_path).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("hello.txt", opts).unwrap();
+            zw.write_all(b"zip_payload").unwrap();
+            zw.finish().unwrap();
+        }
+        assert_eq!(zip_list(&zip_path).unwrap(), vec!["hello.txt"]);
+        assert_eq!(
+            zip_read_entry(&zip_path, "hello.txt").unwrap(),
+            b"zip_payload"
+        );
+
+        let z_comp = zstd_compress(b"repeat repeat repeat boiler").unwrap();
+        assert_eq!(
+            zstd_decompress(&z_comp).unwrap(),
+            b"repeat repeat repeat boiler"
+        );
+
+        let tar_path = dir.join("archive.tar");
+        {
+            let f = fs::File::create(&tar_path).unwrap();
+            let mut tb = tar::Builder::new(f);
+            tb.append_path_with_name(dir.join("src/main.rs"), "main.rs")
+                .unwrap();
+            tb.finish().unwrap();
+        }
+        let tf = fs::File::open(&tar_path).unwrap();
+        let mut ta = tar::Archive::new(tf);
+        let tar_entries: Vec<String> = ta
+            .entries()
+            .unwrap()
+            .map(|e| e.unwrap().path().unwrap().display().to_string())
+            .collect();
+        assert_eq!(tar_entries, vec!["main.rs"]);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_diff_crypto_rand_and_dev_crates() {
+        let diff = diff_text("line1\nold\nline3\n", "line1\nnew\nline3\n");
+        assert!(diff.contains("-old"));
+        assert!(diff.contains("+new"));
+
+        assert_eq!(blake3_hex(b"").len(), 64);
+        assert_eq!(
+            hmac_sha256_hex(b"key", b"The quick brown fox jumps over the lazy dog").unwrap(),
+            "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8"
+        );
+        assert_eq!(hex_encode(b"\xde\xad\xbe\xef"), "deadbeef");
+        assert_eq!(hex_decode("deadbeef").unwrap(), b"\xde\xad\xbe\xef");
+
+        let r = rand_range(10, 20);
+        assert!((10..20).contains(&r));
+        assert_eq!(rand_range(5, 5), 5);
+        let f = rand_f64();
+        assert!((0.0..1.0).contains(&f));
+
+        assert!(reqwest::Client::builder().build().is_ok());
+        assert!(reqwest::blocking::Client::builder().build().is_ok());
+
+        let uniq: String = ["a", "b", "a", "c"].into_iter().unique().join(",");
+        assert_eq!(uniq, "a,b,c");
+
+        let mut amap: AHashMap<&str, i32> = AHashMap::new();
+        amap.insert("k", 7);
+        assert_eq!(amap.get("k"), Some(&7));
+
+        let v = semver::Version::parse("1.2.3").unwrap();
+        let req = semver::VersionReq::parse(">=1.0.0").unwrap();
+        assert!(req.matches(&v));
+
+        let mut xr = quick_xml::Reader::from_str("<root id=\"1\">ok</root>");
+        let ev = xr.read_event().unwrap();
+        assert!(matches!(ev, quick_xml::events::Event::Start(_)));
+
+        let mut cr = csv::Reader::from_reader("a,b\n1,2\n".as_bytes());
+        let rows: Vec<csv::StringRecord> = cr.records().map(|r| r.unwrap()).collect();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(&rows[0][1], "2");
+
+        let glob = globset::Glob::new("**/*.rs").unwrap().compile_matcher();
+        assert!(glob.is_match("src/lib.rs"));
+    }
+
+    #[test]
+    fn test_office_pdf_images_and_text_helpers() {
+        let dir =
+            std::env::temp_dir().join(format!("boiler_prelude_office_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        // 1. Excel write + read
+        let xlsx_path = dir.join("report.xlsx");
+        let rows = vec![
+            vec!["Name".to_string(), "Score".to_string()],
+            vec!["Ada".to_string(), "99".to_string()],
+        ];
+        xlsx_write(&xlsx_path, "Scores", &rows).unwrap();
+        assert_eq!(xlsx_sheets(&xlsx_path).unwrap(), vec!["Scores"]);
+        assert_eq!(xlsx_rows(&xlsx_path, "Scores").unwrap(), rows);
+        assert_eq!(xlsx_rows(&xlsx_path, "").unwrap(), rows);
+
+        // 2. Word .docx extraction via zip + quick_xml
+        let docx_path = dir.join("note.docx");
+        {
+            let f = fs::File::create(&docx_path).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("word/document.xml", opts).unwrap();
+            zw.write_all(
+                br#"<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Hello &amp; Welcome</w:t></w:r></w:p><w:p><w:r><w:t>Boiler</w:t></w:r><w:r><w:tab/><w:t>DOCX</w:t></w:r></w:p></w:body></w:document>"#,
+            )
+            .unwrap();
+            zw.finish().unwrap();
+        }
+        assert_eq!(
+            docx_text(&docx_path).unwrap(),
+            "Hello & Welcome\nBoiler\tDOCX"
+        );
+
+        // 3. Images (PNG info, resize, convert to JPEG & WebP)
+        let png_path = dir.join("sample.png");
+        let resized_path = dir.join("sub/resized.png");
+        let webp_path = dir.join("sub/out.webp");
+        let jpg_path = dir.join("sub/out.jpg");
+        let img = image::RgbaImage::from_pixel(16, 8, image::Rgba([217, 68, 26, 255]));
+        img.save(&png_path).unwrap();
+        let (w, h, fmt) = img_info(&png_path).unwrap();
+        assert_eq!((w, h, fmt.as_str()), (16, 8, "png"));
+        img_resize(&png_path, &resized_path, 8, 4).unwrap();
+        assert_eq!(img_info(&resized_path).unwrap().0, 8);
+        img_convert(&png_path, &webp_path).unwrap();
+        assert_eq!(img_info(&webp_path).unwrap(), (16, 8, "webp".to_string()));
+        img_convert(&png_path, &jpg_path).unwrap();
+        assert_eq!(img_info(&jpg_path).unwrap(), (16, 8, "jpeg".to_string()));
+
+        // 4. PDF build + pdf_pages + pdf_text
+        let pdf_path = dir.join("sample.pdf");
+        {
+            use lopdf::content::{Content, Operation};
+            use lopdf::{dictionary, Document, Object, Stream};
+            let mut doc = Document::with_version("1.5");
+            let pages_id = doc.new_object_id();
+            let font_id = doc.add_object(dictionary! {
+                "Type" => "Font",
+                "Subtype" => "Type1",
+                "BaseFont" => "Helvetica",
+            });
+            let resources_id = doc.add_object(dictionary! {
+                "Font" => dictionary! { "F1" => font_id },
+            });
+            let content = Content {
+                operations: vec![
+                    Operation::new("BT", vec![]),
+                    Operation::new("Tf", vec!["F1".into(), 12.into()]),
+                    Operation::new("Td", vec![20.into(), 700.into()]),
+                    Operation::new("Tj", vec![Object::string_literal("Hello Boiler PDF")]),
+                    Operation::new("ET", vec![]),
+                ],
+            };
+            let content_id = doc.add_object(Stream::new(dictionary! {}, content.encode().unwrap()));
+            let page_id = doc.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => pages_id,
+                "Contents" => content_id,
+                "Resources" => resources_id,
+            });
+            doc.objects.insert(
+                pages_id,
+                Object::Dictionary(dictionary! {
+                    "Type" => "Pages",
+                    "Kids" => vec![page_id.into()],
+                    "Count" => 1,
+                }),
+            );
+            let catalog_id = doc.add_object(dictionary! {
+                "Type" => "Catalog",
+                "Pages" => pages_id,
+            });
+            doc.trailer.set("Root", catalog_id);
+            doc.save(&pdf_path).unwrap();
+        }
+        assert_eq!(pdf_pages(&pdf_path).unwrap(), 1);
+        assert!(pdf_text(&pdf_path).unwrap().contains("Hello Boiler PDF"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_md_fuzzy_qr_cron_jwt_and_table() {
+        let html = md_to_html("# Hi\n\n| A | B |\n| - | - |\n| 1 | ~~2~~ |\n");
+        assert!(html.contains("<h1>Hi</h1>"));
+        assert!(html.contains("<table>"));
+        assert!(html.contains("<del>2</del>"));
+
+        assert!((fuzzy_score("boiler", "boiler") - 1.0).abs() < 1e-9);
+        assert!(fuzzy_score("boiler", "bolier") > 0.85);
+        assert!(fuzzy_score("boiler", "12345") < 0.1);
+        assert!(fuzzy_score("boiler", "bolier") > fuzzy_score("boiler", "postgres"));
+
+        let svg = qr_svg("https://boiler.sh").unwrap();
+        assert!(svg.contains("<svg"));
+        let txt_qr = qr_text("boiler").unwrap();
+        assert!(!txt_qr.trim().is_empty());
+
+        let next5 = cron_next("*/15 * * * *", 3).unwrap();
+        assert_eq!(next5.len(), 3);
+        assert!(next5[0] < next5[1] && next5[1] < next5[2]);
+        let next6 = cron_next("0 0 * * * *", 2).unwrap();
+        assert_eq!(next6.len(), 2);
+        assert!(cron_next("not a cron", 1).is_err());
+
+        let hdr = B64_URL_NP.encode(br#"{"alg":"HS256","typ":"JWT"}"#);
+        let pay = B64_URL_NP.encode(br#"{"sub":"ada","admin":true}"#);
+        let tok = format!("{hdr}.{pay}.sig");
+        let (jh, jp) = jwt_decode(&tok).unwrap();
+        assert_eq!(jh.str_at("alg"), "HS256");
+        assert_eq!(jp.str_at("sub"), "ada");
+        assert!(jp.bool_at("admin"));
+        assert!(jwt_decode("bad.token").is_err());
+
+        let tbl = format_table(&["Name", "Ms"], &[vec!["boiler".into(), "12.8".into()]]);
+        assert!(tbl.contains("| Name   | Ms   |"));
+        assert!(tbl.contains("| ------ | ---- |"));
+        assert!(tbl.contains("| boiler | 12.8 |"));
+    }
+
+    #[test]
+    fn test_json5_rel_path_shell_words_and_humantime() {
+        let dir = std::env::temp_dir().join(format!("boiler_prelude_json5_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let ts_cfg = r#"
+        {
+          // single-line comment
+          compilerOptions: {
+            strict: true, /* block comment */
+            target: "ES2022",
+          },
+        }
+        "#;
+        let parsed = json5_str(ts_cfg).unwrap();
+        assert!(parsed["compilerOptions"].bool_at("strict"));
+        assert_eq!(parsed["compilerOptions"].str_at("target"), "ES2022");
+
+        let cfg_path = dir.join("tsconfig.json");
+        write(&cfg_path, ts_cfg).unwrap();
+        assert_eq!(
+            json5_file(&cfg_path).unwrap()["compilerOptions"].str_at("target"),
+            "ES2022"
+        );
+
+        assert_eq!(
+            rel_path("/a/b/c/file.rs", "/a/b"),
+            PathBuf::from("c/file.rs")
+        );
+
+        let quoted = shell_quote("hello world's");
+        let split = shell_words::split(&format!("echo {quoted}")).unwrap();
+        assert_eq!(split, vec!["echo", "hello world's"]);
+
+        let dur = humantime::parse_duration("2m 30s").unwrap();
+        assert_eq!(dur, Duration::from_secs(150));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_nine_extra_crates_and_helpers() {
+        let dir =
+            std::env::temp_dir().join(format!("boiler_prelude_extra9_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        // encoding_rs + read_text_auto (UTF-8, Windows-1252, UTF-16LE BOM)
+        assert_eq!(decode_bytes(&[0xE9], "windows-1252").unwrap(), "é");
+        let win_path = dir.join("win1252.txt");
+        fs::write(&win_path, b"caf\xE9").unwrap();
+        assert_eq!(read_text_auto(&win_path).unwrap(), "café");
+
+        let utf16_path = dir.join("utf16.txt");
+        fs::write(&utf16_path, [0xFF, 0xFE, b'b', 0x00, b'l', 0x00]).unwrap();
+        assert_eq!(read_text_auto(&utf16_path).unwrap(), "bl");
+
+        // aho-corasick + memchr
+        let counts = multi_match_counts("ERR WARN ERR INFO", &["ERR", "WARN"]).unwrap();
+        assert_eq!(counts.get("ERR"), Some(&2));
+        assert_eq!(counts.get("WARN"), Some(&1));
+        assert_eq!(memchr::memmem::find(b"hello boiler", b"boiler"), Some(6));
+
+        // ipnet
+        assert!(ip_in_cidr("10.42.0.5", "10.0.0.0/8").unwrap());
+        assert!(!ip_in_cidr("192.168.1.1", "10.0.0.0/8").unwrap());
+        assert!(ip_in_cidr("2001:db8::1", "2001:db8::/32").unwrap());
+
+        // minijinja
+        let rendered = render_template(
+            "hi {{ name }}:{% for i in items %}{{ i }}{% endfor %}",
+            &json!({"name": "Boiler", "items": [1, 2]}),
+        )
+        .unwrap();
+        assert_eq!(rendered, "hi Boiler:12");
+
+        // toml_edit preserves comments
+        let mut doc = "# header comment\n[package]\nversion = \"0.1.0\"\n"
+            .parse::<toml_edit::DocumentMut>()
+            .unwrap();
+        doc["package"]["version"] = toml_edit::value("0.2.0");
+        let edited = doc.to_string();
+        assert!(edited.contains("# header comment"));
+        assert!(edited.contains("version = \"0.2.0\""));
+
+        // rust_decimal exact math
+        assert_eq!(
+            dec("0.1").unwrap() + dec("0.2").unwrap(),
+            dec("0.3").unwrap()
+        );
+
+        // roxmltree
+        let items = xml_texts(
+            "<root><item>a</item><other>x</other><item>b</item></root>",
+            "item",
+        )
+        .unwrap();
+        assert_eq!(items, vec!["a", "b"]);
+
+        // chrono-tz
+        let tz = parse_tz("Europe/Berlin").unwrap();
+        let utc_dt = chrono::DateTime::parse_from_rfc3339("2026-07-01T12:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        assert_eq!(
+            utc_dt.with_timezone(&tz).format("%H:%M").to_string(),
+            "14:00"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_mcp_bridge_helpers_roundtrip() {
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let handle = std::thread::spawn(move || {
+            for _ in 0..6 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut req_line = String::new();
+                reader.read_line(&mut req_line).unwrap();
+                let path = req_line.split_whitespace().nth(1).unwrap_or("").to_string();
+                let mut content_len = 0usize;
+                let mut auth = String::new();
+                loop {
+                    let mut hdr = String::new();
+                    reader.read_line(&mut hdr).unwrap();
+                    if hdr == "\r\n" || hdr.is_empty() {
+                        break;
+                    }
+                    let lower = hdr.to_ascii_lowercase();
+                    if let Some(v) = lower.strip_prefix("content-length:") {
+                        content_len = v.trim().parse().unwrap_or(0);
+                    } else if lower.starts_with("authorization:") {
+                        auth = hdr
+                            .split_once(':')
+                            .map(|(_, v)| v.trim().to_string())
+                            .unwrap_or_default();
+                    }
+                }
+                let mut body = vec![0u8; content_len];
+                if content_len > 0 {
+                    reader.read_exact(&mut body).unwrap();
+                }
+                let body_val: Value = serde_json::from_slice(&body).unwrap_or(json!({}));
+
+                let resp_val = if auth != "Bearer test-tok" {
+                    json!({ "ok": false, "error": "unauthorized" })
+                } else {
+                    match path.as_str() {
+                        "/servers" => json!({ "ok": true, "result": ["mock", "http_api"] }),
+                        "/tools" => json!({
+                            "ok": true,
+                            "result": [{ "server": "mock", "name": "echo_json", "description": "Echo" }]
+                        }),
+                        "/call" => match body_val.str_at("tool") {
+                            "echo_json" => json!({
+                                "ok": true,
+                                "result": {
+                                    "content": [{ "type": "text", "text": "{\"n\":42,\"ok\":true}" }],
+                                    "isError": false
+                                }
+                            }),
+                            "plain" => json!({
+                                "ok": true,
+                                "result": {
+                                    "content": [{ "type": "text", "text": "hello plain" }],
+                                    "isError": false
+                                }
+                            }),
+                            _ => json!({
+                                "ok": true,
+                                "result": {
+                                    "content": [{ "type": "text", "text": "boom" }],
+                                    "isError": true
+                                }
+                            }),
+                        },
+                        _ => json!({ "ok": false, "error": "not found" }),
+                    }
+                };
+                let resp_bytes = resp_val.to_string();
+                let http_resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    resp_bytes.len(),
+                    resp_bytes
+                );
+                stream.write_all(http_resp.as_bytes()).unwrap();
+            }
+        });
+
+        std::env::set_var("BOILER_BRIDGE_URL", format!("http://127.0.0.1:{port}"));
+        std::env::set_var("BOILER_BRIDGE_TOKEN", "test-tok");
+
+        assert_eq!(mcp_servers().unwrap(), vec!["mock", "http_api"]);
+        let tools = mcp_tools("mock", Some("echo")).unwrap();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].str_at("name"), "echo_json");
+
+        let parsed = mcp_call("mock", "echo_json", &json!({})).unwrap();
+        assert_eq!(parsed.i64_at("n"), 42);
+        assert!(parsed.bool_at("ok"));
+
+        assert_eq!(
+            mcp_call_text("mock", "plain", &json!({})).unwrap(),
+            "hello plain"
+        );
+        assert_eq!(
+            mcp_call("mock", "plain", &json!({}))
+                .unwrap()
+                .str_at("text"),
+            "hello plain"
+        );
+        assert!(mcp_call("mock", "fail", &json!({})).is_err());
+
+        std::env::remove_var("BOILER_BRIDGE_URL");
+        std::env::remove_var("BOILER_BRIDGE_TOKEN");
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn test_ergonomics_charts_mem_and_py() {
+        // Test re-exports & Python-grade std helpers
+        let check_anyhow = || -> anyhow::Result<()> {
+            ensure!(true, "ensure works");
+            Ok(())
+        };
+        check_anyhow().unwrap();
+        let _dq: VecDeque<i32> = VecDeque::new();
+        let _arc = Arc::new(Mutex::new(1usize));
+        assert_eq!(cmd("echo", &["hello-boiler"]).unwrap(), "hello-boiler");
+        let (rc, out, _err) = cmd_status("sh", &["-c", "printf 'abc'"]).unwrap();
+        assert_eq!(rc, 0);
+        assert_eq!(out, "abc");
+        let compacted = cmd_compact(
+            "sh",
+            &[
+                "-c",
+                "printf '\\033[33mCompiling demo\\nLine 1\\nLine 1\\nLine 1\\nLine 1\\n\\033[0mDone\\n'",
+            ],
+        )
+        .unwrap();
+        assert!(!compacted.contains("Compiling demo"));
+        assert!(!compacted.contains('\x1b'));
+        assert!(compacted.contains("[... repeated 3 more times]"));
+        assert!(compacted.contains("Done"));
+
+        let counts = counter(["a", "b", "a", "c", "a", "b"]);
+        assert_eq!(counts.get("a"), Some(&3));
+        assert_eq!(counts.get("b"), Some(&2));
+
+        let bar = svg_bar_chart(
+            "Latency & Stuff <ms>",
+            &[("python3", 53.4), ("boiler", 16.6)],
+        );
+        assert!(bar.contains("<svg "));
+        assert!(bar.contains("Latency &amp; Stuff &lt;ms&gt;"));
+        assert!(bar.contains("16.60"));
+
+        let line = svg_line_chart(
+            "Trend",
+            &[("s1", &[(0.0, 1.0), (1.0, 5.0)]), ("s2", &[(0.5, 3.0)])],
+        );
+        assert!(line.contains("<polyline"));
+        assert!(line.contains("<circle"));
+
+        let dir =
+            std::env::temp_dir().join(format!("boiler_prelude_p8_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("sub")).unwrap();
+
+        write_json(dir.join("a.json"), &json!({"x": 1})).unwrap();
+        write(dir.join("sub/b.json"), b"{}\n").unwrap();
+        let glob_pat = format!("{}/**/*.json", dir.display());
+        let found = glob_files(&glob_pat).unwrap();
+        assert_eq!(found.len(), 2);
+        let lines = read_lines(dir.join("a.json")).unwrap();
+        assert!(lines.len() >= 3);
+
+        // Session store: file/WAL mode
+        let sess_dir = dir.join("sess");
+        std::env::set_var("BOILER_SESSION_DIR", &sess_dir);
+        std::env::remove_var("BOILER_WORKER_MODE");
+
+        mem_set("cfg.v1", &json!({"n": 42})).unwrap();
+        assert_eq!(mem_get("cfg.v1").unwrap().i64_at("n"), 42);
+        mem_bytes_set("blob1", b"hello-mmap").unwrap();
+        let mm = mem_mmap("blob1").unwrap();
+        assert_eq!(&mm[..], b"hello-mmap");
+        assert!(mem_keys().unwrap().contains(&"cfg.v1".to_string()));
+        assert!(mem_rm("blob1").unwrap());
+        assert!(!mem_rm("blob1").unwrap());
+
+        let csv_path = dir.join("items.csv");
+        write(&csv_path, b"name,qty\napple,10\nbanana,20\n").unwrap();
+        assert_eq!(mem_sql_load_csv("items", &csv_path).unwrap(), 2);
+        let rows = mem_sql_query("SELECT name, qty FROM items ORDER BY name").unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].str_at("name"), "apple");
+        assert_eq!(rows[1].i64_at("qty"), 20);
+
+        let stats_csv = dir.join("latencies.csv");
+        write(
+            &stats_csv,
+            b"route,ms,code\n/a,10,007\n/b,20,\n/c,30,abc\n/d,40,42\n",
+        )
+        .unwrap();
+        assert_eq!(mem_sql_load_csv("lat", &stats_csv).unwrap(), 4);
+        let stat_rows = mem_sql_query(
+            "SELECT percentile(ms, 95) AS p95, percentile(ms, 0.95) AS p95_frac, \
+             percentile_nearest(ms, 95) AS p95_near, median(ms) AS med, \
+             ROUND(stddev(ms), 6) AS sd1, ROUND(stddev_pop(ms), 6) AS sd0, \
+             COUNT(*) AS gt15 FROM lat WHERE ms > 15 AND code REGEXP '^[a-z0-9]+$'",
+        )
+        .unwrap();
+        assert!((stat_rows[0].f64_at("p95") - stat_rows[0].f64_at("p95_frac")).abs() < 1e-9);
+        assert!((stat_rows[0].f64_at("p95_near") - 40.0).abs() < 1e-9);
+        assert!((stat_rows[0].f64_at("med") - 35.0).abs() < 1e-9);
+        assert_eq!(stat_rows[0].i64_at("gt15"), 2);
+
+        let null_sha = mem_sql_query(
+            "SELECT sha256(NULL) AS s_null, sha256('abc') AS s_abc, \
+             regexp('^007$', code) AS keep_z FROM lat ORDER BY rowid LIMIT 1",
+        )
+        .unwrap();
+        assert!(null_sha[0]["s_null"].is_null());
+        assert_eq!(null_sha[0].str_at("s_abc"), sha256_hex(b"abc"));
+        assert_eq!(null_sha[0].i64_at("keep_z"), 1);
+
+        let xlsx_path = dir.join("book.xlsx");
+        xlsx_write(
+            &xlsx_path,
+            "Summary",
+            &[
+                vec!["item".to_string(), "qty".to_string()],
+                vec!["widget".to_string(), "15".to_string()],
+                vec!["gadget".to_string(), "25".to_string()],
+            ],
+        )
+        .unwrap();
+        assert_eq!(mem_sql_load_xlsx("xsum", &xlsx_path, None).unwrap(), 2);
+        let xrows = mem_sql_query("SELECT SUM(qty) AS s FROM xsum").unwrap();
+        assert_eq!(xrows[0].i64_at("s"), 40);
+
+        let tsv_path = dir.join("data.tsv");
+        write(&tsv_path, b"k\tv\nalpha\t5\nbeta\t15\n").unwrap();
+        assert_eq!(mem_sql_load_file("tsv_t", &tsv_path).unwrap(), 2);
+        assert_eq!(
+            mem_sql_load_file("xlsx_at", format!("{}@Summary", xlsx_path.display())).unwrap(),
+            2
+        );
+        let arr_json = dir.join("arr.json");
+        write(
+            &arr_json,
+            b"[{\"id\":1,\"name\":\"a\"},{\"id\":2,\"name\":\"b\"}]",
+        )
+        .unwrap();
+        assert_eq!(mem_sql_load_file("arr_t", &arr_json).unwrap(), 2);
+        assert!(mem_sql_list_tables()
+            .unwrap()
+            .iter()
+            .any(|t| t.str_at("table") == "arr_t"));
+
+        let exp_jsonl = dir.join("out.jsonl");
+        let exp_csv = dir.join("out.csv");
+        let exp_json = dir.join("out.json");
+        assert_eq!(
+            mem_sql_write_query("SELECT item, qty FROM xsum ORDER BY qty", &exp_jsonl).unwrap(),
+            2
+        );
+        assert_eq!(jsonl_file(&exp_jsonl).unwrap().len(), 2);
+        assert_eq!(
+            mem_sql_write_query("SELECT item, qty FROM xsum ORDER BY qty", &exp_csv).unwrap(),
+            2
+        );
+        assert_eq!(csv_rows(&read(&exp_csv).unwrap()).len(), 3);
+        assert_eq!(
+            mem_sql_write_query("SELECT item, qty FROM xsum ORDER BY qty", &exp_json).unwrap(),
+            2
+        );
+        assert_eq!(json_file(&exp_json).unwrap().as_array().unwrap().len(), 2);
+
+        let web_dir = dir.join("site");
+        let pages_dir = web_dir.join("pages");
+        let assets_dir = web_dir.join("assets");
+        fs::create_dir_all(&pages_dir).unwrap();
+        fs::create_dir_all(&assets_dir).unwrap();
+        write(
+            pages_dir.join("p1.html"),
+            b"<html><head><title>Home</title><meta name=\"description\" content=\"ok\"></head><body><a href=\"/about\">About</a><a href=\"/contact\">Contact</a><img src=\"a.png\" alt=\"pic\"></body></html>",
+        )
+        .unwrap();
+        write(
+            pages_dir.join("p2.html"),
+            b"<html><head><title>Home</title></head><body><a href=\"/about\">A</a><img src=\"b.png\"></body></html>",
+        )
+        .unwrap();
+        let img = image::RgbImage::new(16, 12);
+        img.save(assets_dir.join("hero.png")).unwrap();
+        write(assets_dir.join("app.js"), b"console.log('boiler');\n").unwrap();
+
+        assert_eq!(
+            derive_sql_table_name(Path::new("text:dist/pages/*.html")),
+            "pages"
+        );
+        assert_eq!(derive_sql_table_name(Path::new("fs:dist/assets")), "assets");
+
+        assert_eq!(
+            mem_sql_load_file("site_assets", format!("fs:{}", assets_dir.display())).unwrap(),
+            2
+        );
+        let a_rows = mem_sql_query(
+            "SELECT name, ext, raw_bytes, gzip_bytes, img_width, img_height FROM site_assets ORDER BY name",
+        )
+        .unwrap();
+        assert_eq!(a_rows.len(), 2);
+        assert_eq!(a_rows[0].str_at("name"), "app.js");
+        assert!(a_rows[0]["img_width"].is_null());
+        assert_eq!(a_rows[1].str_at("name"), "hero.png");
+        assert_eq!(a_rows[1].i64_at("img_width"), 16);
+        assert_eq!(a_rows[1].i64_at("img_height"), 12);
+        assert!(a_rows[1].i64_at("gzip_bytes") > 0);
+
+        let glob_pages = format!("text:{}/*.html", pages_dir.display());
+        assert_eq!(mem_sql_load_file("site_pages", &glob_pages).unwrap(), 2);
+        let p_rows = mem_sql_query(
+            "SELECT COUNT(*) AS n, \
+             SUM(CASE WHEN html_count(content, 'meta[name=\"description\"]') = 0 THEN 1 ELSE 0 END) AS missing_meta, \
+             SUM(html_count(content, 'img:not([alt])')) AS missing_alt \
+             FROM site_pages",
+        )
+        .unwrap();
+        assert_eq!(p_rows[0].i64_at("n"), 2);
+        assert_eq!(p_rows[0].i64_at("missing_meta"), 1);
+        assert_eq!(p_rows[0].i64_at("missing_alt"), 1);
+
+        let dup_titles = mem_sql_query(
+            "SELECT html_select(content, 'title') AS title, html_attr(content, 'a', 'href') AS first_href, \
+             json_group_array(name) AS pages FROM site_pages GROUP BY 1 HAVING COUNT(*) > 1",
+        )
+        .unwrap();
+        assert_eq!(dup_titles[0].str_at("title"), "Home");
+        assert_eq!(dup_titles[0].str_at("first_href"), "/about");
+
+        let all_links = mem_sql_query(
+            "SELECT DISTINCT j.value AS href FROM site_pages, json_each(html_attr_all(content, 'a[href]', 'href')) j ORDER BY 1",
+        )
+        .unwrap();
+        assert_eq!(all_links.len(), 2);
+        assert_eq!(all_links[0].str_at("href"), "/about");
+        assert_eq!(all_links[1].str_at("href"), "/contact");
+
+        let jsonl_path = dir.join("events.jsonl");
+        write(
+            &jsonl_path,
+            b"{\"id\":1,\"ok\":true,\"svc\":\"checkout\"}\n{\"id\":2,\"tag\":\"x\",\"svc\":\"search\"}\n{\"id\":3,\"svc\":\"checkout\"}\n",
+        )
+        .unwrap();
+        assert_eq!(mem_sql_load_jsonl("events", &jsonl_path).unwrap(), 3);
+        let erows = mem_sql_query("SELECT id, ok, tag FROM events ORDER BY id").unwrap();
+        assert_eq!(erows[0].i64_at("ok"), 1);
+        assert_eq!(erows[1].str_at("tag"), "x");
+
+        let (fn_rows, fn_hit, _) = mem_sql_load_cached_opts(
+            "events_co",
+            &jsonl_path,
+            None,
+            Some("checkout"),
+            &["id".to_string()],
+        )
+        .unwrap();
+        assert_eq!(fn_rows, 2);
+        assert!(!fn_hit);
+
+        let chart_svg = dir.join("svc_counts.svg");
+        let svg_rows = mem_sql_write_query_opts(
+            "SELECT svc, COUNT(*) AS n FROM events GROUP BY svc ORDER BY n DESC",
+            &chart_svg,
+            Some("Events by Service"),
+        )
+        .unwrap();
+        assert_eq!(svg_rows, 2);
+        let svg_txt = read(&chart_svg).unwrap();
+        assert!(svg_txt.contains("<svg ") && svg_txt.contains("Events by Service"));
+
+        let mut qmap = BTreeMap::new();
+        qmap.insert(
+            "all_svcs".to_string(),
+            "SELECT DISTINCT svc FROM events ORDER BY svc".to_string(),
+        );
+        qmap.insert(
+            "co_rows".to_string(),
+            "SELECT id, svc FROM events WHERE svc='checkout' ORDER BY id".to_string(),
+        );
+        let report_json = dir.join("report.json");
+        let mq = mem_sql_run_queries(&qmap, true, Some(&report_json)).unwrap();
+        assert_eq!(mq["counts"]["all_svcs"], 2);
+        assert_eq!(mq["counts"]["co_rows"], 2);
+        let rep = json_file(&report_json).unwrap();
+        assert_eq!(rep["all_svcs"], json!(["checkout", "search"]));
+        assert_eq!(rep["co_rows"][0]["id"], 1);
+
+        // 1 row x 1 col of JSON object/array text is emitted parsed; scalar text stays an array.
+        let mut jmap = BTreeMap::new();
+        jmap.insert("by_svc".to_string(), "SELECT json_group_object(svc, n) FROM (SELECT svc, COUNT(*) AS n FROM events GROUP BY svc)".to_string());
+        jmap.insert(
+            "one_text".to_string(),
+            "SELECT svc FROM events WHERE id = 1".to_string(),
+        );
+        let jq = mem_sql_run_queries(&jmap, true, None).unwrap();
+        assert_eq!(jq["results"]["by_svc"], json!({"checkout": 2, "search": 1}));
+        assert_eq!(jq["results"]["one_text"], json!(["checkout"]));
+
+        // SQL errors carry the SQLite reason and the loaded tables with their columns.
+        let err = format!("{}", mem_sql_query("SELECT nope FROM events").unwrap_err());
+        assert!(
+            err.contains("no such column: nope") && err.contains("events(id, ok, svc, tag)"),
+            "{err}"
+        );
+
+        let inspected = mem_inspect_path(&dir).unwrap();
+        assert!(inspected["total_files"].as_u64().unwrap() >= 6);
+        assert!(inspected["by_ext"]["jsonl"].as_u64().unwrap() >= 1);
+
+        // Session store: worker RAM mode + cached SQLite file loading + args/stdin overrides
+        std::env::set_var("BOILER_WORKER_MODE", "1");
+        mem_set("ram_only", &json!({"fast": true})).unwrap();
+        assert!(mem_get("ram_only").unwrap().bool_at("fast"));
+        let (n1, hit1, cols1) = mem_sql_load_cached("ram_items", &csv_path, None).unwrap();
+        assert_eq!(n1, 2);
+        assert!(!hit1);
+        assert_eq!(cols1, vec!["name".to_string(), "qty".to_string()]);
+        let (n2, hit2, _) = mem_sql_load_cached("ram_items", &csv_path, None).unwrap();
+        assert_eq!(n2, 2);
+        assert!(hit2);
+        write(&csv_path, b"name,qty\napple,10\nbanana,20\ncherry,30\n").unwrap();
+        let (n3, hit3, _) = mem_sql_load_cached("ram_items", &csv_path, None).unwrap();
+        assert_eq!(n3, 3);
+        assert!(!hit3);
+        let rrows =
+            mem_sql_query("SELECT COUNT(*) AS c, median(qty) AS med FROM ram_items").unwrap();
+        assert_eq!(rrows[0].i64_at("c"), 3);
+        assert!((rrows[0].f64_at("med") - 20.0).abs() < 1e-9);
+        let mm2 = mem_mmap("ram_only").unwrap();
+        assert!(!mm2.is_empty());
+        mem_clear().unwrap();
+        assert!(mem_get("ram_only").is_err());
+
+        std::env::set_var("BOILER_WORKER_ARGS_JSON", "[\"one\",\"two\"]");
+        assert_eq!(args(), vec!["one", "two"]);
+        let stdin_file = dir.join("stdin.txt");
+        write(&stdin_file, b"worker stdin body").unwrap();
+        std::env::set_var("BOILER_WORKER_STDIN_FILE", &stdin_file);
+        assert_eq!(read_stdin().unwrap(), "worker stdin body");
+
+        std::env::remove_var("BOILER_WORKER_MODE");
+        std::env::remove_var("BOILER_SESSION_DIR");
+        std::env::remove_var("BOILER_WORKER_ARGS_JSON");
+        std::env::remove_var("BOILER_WORKER_STDIN_FILE");
+
+        // Polyglot python3 helpers (offline packages=[])
+        assert_eq!(py_run("print(2 + 40)", &[]).unwrap(), "42");
+        let py_res = py_json(
+            "import json, sys; d = json.load(sys.stdin); print(json.dumps({'sum': sum(d['vals'])}))",
+            &[],
+            &json!({"vals": [10, 20, 12]}),
+        )
+        .unwrap();
+        assert_eq!(py_res.i64_at("sum"), 42);
+
+        // Pre-monomorphized Phase 9 parallel + regex cache + zlib-rs helpers
+        let gz = gzip_compress(b"hello zlib-rs benchmark payload repeated hello zlib-rs").unwrap();
+        assert_eq!(
+            gzip_decompress(&gz).unwrap(),
+            b"hello zlib-rs benchmark payload repeated hello zlib-rs"
+        );
+        let re1 = regex_cached(r"item_\d+").unwrap();
+        let re2 = regex_cached(r"item_\d+").unwrap();
+        assert_eq!(re1.as_str(), re2.as_str());
+        let p_files = vec![dir.join("a.json"), dir.join("sub/b.json")];
+        assert_eq!(par_read_files(&p_files).len(), 2);
+        assert_eq!(par_count_regex_matches(&p_files, r"\{").unwrap(), 2);
+        let gz_audit = par_gzip_sizes(&p_files).unwrap();
+        assert_eq!(gz_audit.len(), 2);
+        assert!(gz_audit
+            .iter()
+            .all(|(_, r, g, h)| *r > 0 && *g > 0 && h.len() == 64));
+
+        // Multi-sheet xlsx@*, env:, docx:, and pdf: SQL loaders
+        let wb_path = dir.join("multi.xlsx");
+        {
+            let mut wb = rust_xlsxwriter::Workbook::new();
+            let s1 = wb.add_worksheet();
+            s1.set_name("US").unwrap();
+            s1.write_string(0, 0, "region").unwrap();
+            s1.write_string(0, 1, "sales").unwrap();
+            s1.write_string(1, 0, "east").unwrap();
+            s1.write_number(1, 1, 100.0).unwrap();
+
+            let s2 = wb.add_worksheet();
+            s2.set_name("EU").unwrap();
+            s2.write_string(0, 0, "region").unwrap();
+            s2.write_string(0, 1, "quarter").unwrap();
+            s2.write_string(0, 2, "sales").unwrap();
+            s2.write_string(1, 0, "de").unwrap();
+            s2.write_string(1, 1, "Q1").unwrap();
+            s2.write_number(1, 2, 250.0).unwrap();
+            wb.save(&wb_path).unwrap();
+        }
+        let all_spec = format!("{}@*", wb_path.display());
+        assert_eq!(mem_sql_load_file("wb_all", &all_spec).unwrap(), 2);
+        let wb_agg =
+            mem_sql_query("SELECT COUNT(*) AS n, SUM(sales) AS tot, MAX(_sheet) AS sh FROM wb_all")
+                .unwrap();
+        assert_eq!(wb_agg[0].i64_at("n"), 2);
+        assert!((wb_agg[0].f64_at("tot") - 350.0).abs() < 1e-9);
+        let eu_q = mem_sql_query("SELECT quarter FROM wb_all WHERE _sheet = 'EU'").unwrap();
+        assert_eq!(eu_q[0].str_at("quarter"), "Q1");
+
+        let env_dir = dir.join("envs");
+        fs::create_dir_all(&env_dir).unwrap();
+        write(env_dir.join("a.env"), b"PORT=8080\nMODE=prod\n").unwrap();
+        write(env_dir.join("b.env"), b"PORT=8080\nEXTRA=1\n").unwrap();
+        assert_eq!(
+            mem_sql_load_file("envs", format!("env:{}", env_dir.display())).unwrap(),
+            4
+        );
+        let missing = mem_sql_query(
+            "SELECT key FROM envs WHERE name='a.env' AND key NOT IN (SELECT key FROM envs WHERE name='b.env')",
+        )
+        .unwrap();
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].str_at("key"), "MODE");
+
+        // Minimal docx: loader via zip
+        let docx_path = dir.join("note.docx");
+        {
+            use std::io::Write as _;
+            let f = fs::File::create(&docx_path).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            zw.start_file(
+                "word/document.xml",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+            zw.write_all(b"<w:document><w:body><w:p><w:r><w:t>Hello Docx</w:t></w:r></w:p></w:body></w:document>").unwrap();
+            zw.finish().unwrap();
+        }
+        assert_eq!(
+            mem_sql_load_file("docs_tbl", format!("docx:{}", docx_path.display())).unwrap(),
+            1
+        );
+        let d_rows = mem_sql_query("SELECT name, content FROM docs_tbl").unwrap();
+        assert_eq!(d_rows[0].str_at("name"), "note.docx");
+        assert!(d_rows[0].str_at("content").contains("Hello Docx"));
+
+        // Minimal pdf: loader via lopdf
+        let pdf_path = dir.join("sample.pdf");
+        {
+            use lopdf::{
+                content::{Content, Operation},
+                dictionary, Object, Stream,
+            };
+            let mut doc = lopdf::Document::with_version("1.5");
+            let pages_id = doc.new_object_id();
+            let font_id = doc.add_object(dictionary! {
+                "Type" => "Font",
+                "Subtype" => "Type1",
+                "BaseFont" => "Helvetica",
+            });
+            let resources_id = doc.add_object(dictionary! {
+                "Font" => dictionary! { "F1" => font_id },
+            });
+            let content = Content {
+                operations: vec![
+                    Operation::new("BT", vec![]),
+                    Operation::new("Tf", vec!["F1".into(), 12.into()]),
+                    Operation::new("Td", vec![50.into(), 700.into()]),
+                    Operation::new("Tj", vec![Object::string_literal("Budget 2026")]),
+                    Operation::new("ET", vec![]),
+                ],
+            };
+            let content_id = doc.add_object(Stream::new(dictionary! {}, content.encode().unwrap()));
+            let page_id = doc.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => pages_id,
+                "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+                "Contents" => content_id,
+                "Resources" => resources_id,
+            });
+            doc.objects.insert(
+                pages_id,
+                Object::Dictionary(dictionary! {
+                    "Type" => "Pages",
+                    "Kids" => vec![page_id.into()],
+                    "Count" => 1,
+                }),
+            );
+            let catalog_id = doc.add_object(dictionary! {
+                "Type" => "Catalog",
+                "Pages" => pages_id,
+            });
+            doc.trailer.set("Root", catalog_id);
+            doc.save(&pdf_path).unwrap();
+        }
+        assert_eq!(
+            mem_sql_load_file("pdfs", format!("pdf:{}", pdf_path.display())).unwrap(),
+            1
+        );
+        let p_rows = mem_sql_query("SELECT pages, content FROM pdfs").unwrap();
+        assert_eq!(p_rows[0].i64_at("pages"), 1);
+        assert!(p_rows[0].str_at("content").contains("Budget 2026"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_html_to_md_and_summarize_json() {
+        let html = r#"<html><body><nav>Menu</nav><script>bad()</script><h1>Title</h1><p>Hello <a href="https://example.com">world</a> with <code>x = 1</code>.</p><ul><li>First</li><li>Second</li></ul><footer>Bye</footer></body></html>"#;
+        let md = html_to_md(html);
+        assert!(md.contains("# Title"), "{md}");
+        assert!(md.contains("[world](https://example.com)"), "{md}");
+        assert!(md.contains("`x = 1`"), "{md}");
+        assert!(md.contains("- First"), "{md}");
+        assert!(!md.contains("Menu"), "{md}");
+        assert!(!md.contains("bad()"), "{md}");
+        assert!(!md.contains("Bye"), "{md}");
+
+        let schema = summarize_json(&json!({
+            "name": "alice",
+            "items": [{"id": 1, "ok": true}]
+        }));
+        assert_eq!(schema["name"], "string");
+        assert_eq!(schema["items"]["_type"], "array");
+        assert_eq!(schema["items"]["len"], 1);
+        assert_eq!(schema["items"]["sample"]["id"], "number");
+        assert_eq!(schema["items"]["sample"]["ok"], "bool");
+    }
+
+    #[test]
+    fn test_code_symbols_imports_and_find_refs_skips_comments_and_strings() {
+        let dir = std::env::temp_dir().join(format!("boiler_prelude_code_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let rs_file = dir.join("sample.rs");
+        fs::write(
+            &rs_file,
+            "use std::fs;\n// target_fn in comment\npub fn target_fn(x: i32) -> i32 {\n    let s = \"target_fn in string\";\n    x + 1\n}\npub struct MyStruct {\n    a: i32,\n}\n",
+        )
+        .unwrap();
+        let py_file = dir.join("helper.py");
+        fs::write(
+            &py_file,
+            "from os import path\ndef compute(v):\n    return target_fn(v)\n",
+        )
+        .unwrap();
+        let ts_file = dir.join("app.ts");
+        fs::write(
+            &ts_file,
+            "import { x } from './x';\nexport function renderView() {\n  return 1;\n}\n",
+        )
+        .unwrap();
+
+        let rs_syms = code_symbols(&rs_file).unwrap();
+        assert_eq!(rs_syms.len(), 2);
+        assert_eq!(rs_syms[0]["kind"], "fn");
+        assert_eq!(rs_syms[0]["name"], "target_fn");
+        assert_eq!(rs_syms[0]["end_line"], 6);
+        assert_eq!(rs_syms[1]["kind"], "struct");
+        assert_eq!(rs_syms[1]["name"], "MyStruct");
+
+        let py_syms = code_symbols(&py_file).unwrap();
+        assert_eq!(py_syms[0]["name"], "compute");
+        let ts_syms = code_symbols(&ts_file).unwrap();
+        assert_eq!(ts_syms[0]["name"], "renderView");
+        assert_eq!(ts_syms[0]["visibility"], "export");
+
+        assert_eq!(code_imports(&rs_file).unwrap(), vec!["use std::fs;"]);
+        assert_eq!(code_imports(&py_file).unwrap(), vec!["from os import path"]);
+
+        let refs = code_find_refs(&dir, "target_fn", &["rs", "py"]).unwrap();
+        assert_eq!(refs.len(), 2, "expected only real code refs: {refs:?}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_git_log_and_status_in_repo() {
+        let logs = git_log(2, None).unwrap();
+        assert!(!logs.is_empty());
+        assert!(logs[0].get("hash").and_then(|v| v.as_str()).is_some());
+        let _ = git_status().unwrap();
+    }
+
+    #[test]
+    fn test_safety_guards_and_telemetry_guard() {
+        let dir =
+            std::env::temp_dir().join(format!("boiler_prelude_safety_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("out.txt");
+        let tel_file = dir.join("tel.json");
+
+        TEST_SAFETY_OVERRIDE.with(|c| *c.borrow_mut() = Some((true, false, false)));
+        assert!(write(&target, "hi").is_err());
+        assert!(!target.exists());
+        assert!(sh("echo hi").is_err());
+
+        TEST_SAFETY_OVERRIDE.with(|c| *c.borrow_mut() = Some((false, false, true)));
+        write(&target, "hello dry run\n").unwrap();
+        assert!(!target.exists());
+
+        TEST_SAFETY_OVERRIDE.with(|c| *c.borrow_mut() = Some((false, true, false)));
+        assert!(fetch_md("https://example.com").is_err());
+
+        TEST_SAFETY_OVERRIDE.with(|c| *c.borrow_mut() = None);
+        TEST_TEL_OVERRIDE.with(|c| *c.borrow_mut() = Some(tel_file.to_string_lossy().into_owned()));
+        {
+            let _t = __BoilerTelemetryGuard::new();
+            fs::write(&target, "12345").unwrap();
+            let s = read(&target).unwrap();
+            assert_eq!(s.len(), 5);
+        }
+        TEST_TEL_OVERRIDE.with(|c| *c.borrow_mut() = None);
+        let tel_val: Value = json_file(&tel_file).unwrap();
+        assert_eq!(tel_val["input_bytes"], 5);
+        assert_eq!(tel_val["files_read"], 1);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_pptx_html_tables_logs_secrets_and_network_batteries() {
+        let dir = std::env::temp_dir().join(format!("boiler_prelude_bat2_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        // 1. PPTX extraction + pptx: SQL loader
+        let pptx_path = dir.join("deck.pptx");
+        {
+            use zip::write::SimpleFileOptions;
+            let file = fs::File::create(&pptx_path).unwrap();
+            let mut z = zip::ZipWriter::new(file);
+            let opts = SimpleFileOptions::default();
+            z.start_file("ppt/slides/slide2.xml", opts).unwrap();
+            z.write_all(br#"<p:sld><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Second Slide</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>"#).unwrap();
+            z.start_file("ppt/slides/slide1.xml", opts).unwrap();
+            z.write_all(br#"<p:sld><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>First &amp; Intro</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>"#).unwrap();
+            z.finish().unwrap();
+        }
+        let slides = pptx_slides(&pptx_path).unwrap();
+        assert_eq!(slides, vec!["First & Intro", "Second Slide"]);
+        assert!(pptx_text(&pptx_path)
+            .unwrap()
+            .contains("--- Slide 2 ---\nSecond Slide"));
+
+        // 2. HTML tables
+        let tbls = html_tables(
+            "<table><tr><th>Name</th><th>Val</th></tr><tr><td>A</td><td>10</td></tr></table>",
+        );
+        assert_eq!(tbls.len(), 1);
+        assert_eq!(tbls[0][1], vec!["A", "10"]);
+
+        // 3. Log parser + logs: SQL loader
+        let access = parse_log_line(
+            r#"127.0.0.1 - - [08/Dec/2026:10:00:00 +0000] "GET /api/v1 HTTP/1.1" 502 128 rt=42.5"#,
+        );
+        assert_eq!(access["format"], "access");
+        assert_eq!(access["status"], 502);
+        assert_eq!(access["latency_ms"], 42.5);
+        assert_eq!(
+            parse_log_line(r#"{"level":"warn","status":429,"msg":"rate"}"#)["level"],
+            "WARN"
+        );
+
+        let log_file = dir.join("app.log");
+        fs::write(&log_file, "127.0.0.1 - - [08/Dec/2026:10:00:00 +0000] \"GET /ok HTTP/1.1\" 200 10\n127.0.0.1 - - [08/Dec/2026:10:00:01 +0000] \"POST /err HTTP/1.1\" 500 5\n").unwrap();
+        let sess_dir = dir.join("mem_sess");
+        TEST_SESSION_DIR_OVERRIDE.with(|c| *c.borrow_mut() = Some(sess_dir.clone()));
+        assert_eq!(
+            mem_sql_load_file("weblogs", format!("logs:{}", log_file.display())).unwrap(),
+            2
+        );
+        let q = mem_sql_query(
+            "SELECT status, COUNT(*) AS n FROM weblogs GROUP BY status ORDER BY status",
+        )
+        .unwrap();
+        assert_eq!(q[0]["status"], 200);
+        assert_eq!(q[1]["status"], 500);
+        assert_eq!(
+            mem_sql_load_file("deck", format!("pptx:{}", pptx_path.display())).unwrap(),
+            1
+        );
+        let deck_q = mem_sql_query("SELECT slides, content FROM deck").unwrap();
+        assert_eq!(deck_q[0]["slides"], 2);
+        TEST_SESSION_DIR_OVERRIDE.with(|c| *c.borrow_mut() = None);
+
+        // 4. Secrets & PII scrubber
+        let leak_file = dir.join("cfg.txt");
+        let fake_aws = format!("{}{}", "AKIA", "1234567890ABCDEF");
+        let fake_gh = format!("{}{}", "ghp_", "AbCdEfGhIjKlMnOpQrStUvWxYz012345");
+        fs::write(
+            &leak_file,
+            format!("aws={fake_aws}\ngh={fake_gh}\nemail=alice@example.com\n"),
+        )
+        .unwrap();
+        let hits = scan_secrets(&leak_file).unwrap();
+        assert_eq!(hits.len(), 2);
+        assert!(!hits
+            .iter()
+            .any(|h| h["masked"].as_str().unwrap().contains(&fake_aws)));
+        let red = redact_pii(&fs::read_to_string(&leak_file).unwrap());
+        assert!(red.contains("[REDACTED_AWS_ACCESS_KEY]"));
+        assert!(red.contains("[REDACTED_GITHUB_TOKEN]"));
+        assert!(red.contains("[REDACTED_EMAIL]"));
+        assert!(!red.contains("alice@example.com"));
+
+        // 5. Network safety & port_open/http_bench
+        TEST_SAFETY_OVERRIDE.with(|c| *c.borrow_mut() = Some((false, true, false)));
+        assert!(port_open("127.0.0.1", 80, 10).is_err());
+        assert!(http_bench("http://127.0.0.1:80/", 1, 1).is_err());
+        TEST_SAFETY_OVERRIDE.with(|c| *c.borrow_mut() = None);
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert!(port_open("127.0.0.1", port, 500).unwrap());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

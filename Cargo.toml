@@ -1,0 +1,4 @@
+[workspace]
+members = ["crates/boiler_prelude", "crates/boiler_worker", "crates/boiler_cli"]
+exclude = ["naive_cargo"]
+resolver = "2"

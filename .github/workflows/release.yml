@@ -1,0 +1,220 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build and verify artifacts without publishing a GitHub Release"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  validate:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Verify tag matches workspace crate versions
+        run: |
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          python3 - "$TAG_VER" <<'PY'
+          import pathlib, re, sys
+          want = sys.argv[1]
+          for path in ["crates/boiler_cli/Cargo.toml", "crates/boiler_prelude/Cargo.toml", "crates/boiler_worker/Cargo.toml"]:
+              txt = pathlib.Path(path).read_text()
+              m = re.search(r'(?m)^version\s*=\s*"([^"]+)"', txt)
+              got = m.group(1) if m else ""
+              if got != want:
+                  raise SystemExit(f"{path}: version {got!r} != tag version {want!r}")
+              print(f"ok: {path} == {got}")
+          PY
+
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            archive: boiler-aarch64-apple-darwin.tar.gz
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            archive: boiler-x86_64-apple-darwin.tar.gz
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+            archive: boiler-x86_64-unknown-linux-musl.tar.gz
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            archive: boiler-aarch64-unknown-linux-musl.tar.gz
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            archive: boiler-x86_64-pc-windows-msvc.zip
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install musl tools (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - name: Build boiler_prelude, boiler_cli, and boiler_worker
+        shell: bash
+        run: |
+          set -o pipefail
+          SYSROOT_LIBDIR="$(rustc --print target-libdir)"
+          if [ "$(uname -s)" = "Darwin" ]; then
+            CARGO_TARGET_DIR="$PWD/target/prelude" RUSTFLAGS="-C prefer-dynamic" \
+              cargo rustc -p boiler_prelude --release --message-format=json-render-diagnostics --lib -- \
+                -C link-arg=-Wl,-exported_symbol,_sqlite3_* \
+                -C link-arg=-Wl,-exported_symbol,_ZSTD_* \
+                -C link-arg=-Wl,-exported_symbol,_ring_core_* \
+                -C link-arg=-Wl,-exported_symbol,_blake3_* | \
+                python3 scripts/stage-cargo-deps.py target/prelude/release/deps --root-pkg boiler_prelude --root-dylib target/prelude/release/libboiler_prelude.dylib
+            python3 scripts/fix-macos-dylib-align.py target/prelude/release/libboiler_prelude.dylib
+            for f in target/prelude/release/deps/libboiler_prelude*.dylib; do
+              [ -f "$f" ] && python3 scripts/fix-macos-dylib-align.py "$f"
+            done
+            mkdir -p target/release
+            rustc --edition=2021 -O -C prefer-dynamic \
+              --target "${{ matrix.target }}" \
+              -L "dependency=$PWD/target/prelude/release/deps" \
+              --extern "boiler_prelude=$PWD/target/prelude/release/libboiler_prelude.dylib" \
+              -C "link-arg=-Wl,-rpath,@executable_path/../.cache/boiler/active/prelude" \
+              -C "link-arg=-Wl,-rpath,$PWD/target/prelude/release" \
+              -C "link-arg=-Wl,-rpath,$SYSROOT_LIBDIR" \
+              crates/boiler_worker/src/main.rs \
+              -o target/release/boiler_worker
+          elif [ "${{ runner.os }}" = "Windows" ]; then
+            CARGO_TARGET_DIR="$PWD/target/prelude" RUSTFLAGS="-C prefer-dynamic" \
+              cargo build -p boiler_prelude --release --message-format=json-render-diagnostics | \
+                python3 scripts/stage-cargo-deps.py target/prelude/release/deps --root-pkg boiler_prelude --root-dylib target/prelude/release/boiler_prelude.dll
+          else
+            chmod +x scripts/linux-prelude-linker.py
+            CARGO_TARGET_DIR="$PWD/target/prelude" RUSTFLAGS="-C prefer-dynamic" \
+              cargo rustc -p boiler_prelude --release --message-format=json-render-diagnostics --lib -- \
+                -C "linker=$PWD/scripts/linux-prelude-linker.py" | \
+                python3 scripts/stage-cargo-deps.py target/prelude/release/deps --root-pkg boiler_prelude --root-dylib target/prelude/release/libboiler_prelude.so
+          fi
+          cargo build -p boiler_cli --release --target "${{ matrix.target }}"
+
+      - name: Smoke test release binary
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            "target/${{ matrix.target }}/release/boiler.exe" --version
+          else
+            "target/${{ matrix.target }}/release/boiler" --version
+          fi
+
+      - name: Package CLI (boiler, boil, bl) & private toolchain bundle
+        shell: bash
+        run: |
+          mkdir -p dist/bin
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            cp "target/${{ matrix.target }}/release/boiler.exe" dist/bin/boiler.exe
+            cp "target/${{ matrix.target }}/release/boiler.exe" dist/bin/boil.exe
+            cp "target/${{ matrix.target }}/release/boiler.exe" dist/bin/bl.exe
+            cp target/prelude/release/boiler_prelude.dll dist/bin/
+            [ -f target/prelude/release/boiler_prelude.dll.lib ] && cp target/prelude/release/boiler_prelude.dll.lib dist/bin/
+            7z a "dist/${{ matrix.archive }}" ./dist/bin/*
+          else
+            cp "target/${{ matrix.target }}/release/boiler" dist/bin/boiler
+            ln -sf boiler dist/bin/boil
+            ln -sf boiler dist/bin/bl
+            if [ -f target/release/boiler_worker ]; then
+              cp target/release/boiler_worker dist/bin/boiler_worker
+              tar -czf "dist/${{ matrix.archive }}" -C dist/bin boiler boil bl boiler_worker
+            else
+              tar -czf "dist/${{ matrix.archive }}" -C dist/bin boiler boil bl
+            fi
+            bash scripts/package-bundle.sh dist
+          fi
+          rm -rf dist/bin
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ matrix.target }}
+          path: dist/*
+
+  verify-clean-linux:
+    needs: build
+    runs-on: ubuntu-24.04
+    container:
+      image: ubuntu:24.04
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-x86_64-unknown-linux-musl
+          path: /tmp/boiler-artifacts
+      - name: Run inside clean Ubuntu container (no Rust, no Python)
+        run: |
+          tar -xzf /tmp/boiler-artifacts/boiler-x86_64-unknown-linux-musl.tar.gz -C /usr/local/bin
+          /usr/local/bin/boiler --version
+          /usr/local/bin/boil --version
+          /usr/local/bin/bl --version
+          /usr/local/bin/boiler setup --from-file /tmp/boiler-artifacts/boiler-toolchain-*.tar.gz
+          apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev
+          /usr/local/bin/boiler run -e 'println!("clean_container_ok");'
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [validate, build, verify-clean-linux]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Generate SHA256SUMS.txt & release notes
+        run: |
+          cp scripts/install.sh release-assets/install.sh
+          cp scripts/install.ps1 release-assets/install.ps1
+          (cd release-assets && sha256sum *.tar.gz *.zip install.sh install.ps1 > SHA256SUMS.txt)
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          python3 - "$TAG_VER" <<'PY'
+          import pathlib, re, sys
+          ver = sys.argv[1]
+          notes = []
+          cl = pathlib.Path("CHANGELOG.md")
+          if cl.is_file():
+              txt = cl.read_text(encoding="utf-8")
+              m = re.search(rf'(?ms)^## \[{re.escape(ver)}\][^\n]*\n(.*?)(?=^## \[|\Z)', txt)
+              if m and m.group(1).strip():
+                  notes.append(m.group(1).strip())
+          has_install = any("### Install" in block for block in notes)
+          if not has_install:
+              notes.append(
+                  f"### Install\n\n"
+                  f"**macOS** (Apple Silicon & Intel)\n"
+                  f"```sh\n"
+                  f"curl -fsSL https://github.com/BALOTIAS/boiler/releases/download/v{ver}/install.sh | BOILER_VERSION=v{ver} sh\n"
+                  f"```\n\n"
+                  f"**Linux** (x86_64 & arm64)\n"
+                  f"```sh\n"
+                  f"curl -fsSL https://github.com/BALOTIAS/boiler/releases/download/v{ver}/install.sh | BOILER_VERSION=v{ver} sh\n"
+                  f"```\n\n"
+                  f"**Windows** (PowerShell, x86_64)\n"
+                  f"```powershell\n"
+                  f'$env:BOILER_VERSION="v{ver}"; irm https://github.com/BALOTIAS/boiler/releases/download/v{ver}/install.ps1 | iex\n'
+                  f"```"
+              )
+          sums = pathlib.Path("release-assets/SHA256SUMS.txt").read_text(encoding="utf-8").strip()
+          notes.append(f"<details>\n<summary>SHA-256 Checksums</summary>\n\n```\n{sums}\n```\n\n</details>\n")
+          pathlib.Path("release-notes.md").write_text("\n\n".join(notes) + "\n", encoding="utf-8")
+          PY
+      - uses: softprops/action-gh-release@v2
+        with:
+          body_path: release-notes.md
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          files: release-assets/*

@@ -1,0 +1,2243 @@
+use crate::packs::{merge_pack_names, resolve_packs_for_run, ResolvedPack};
+use crate::setup::{resolve_toolchain, ToolchainInfo, PRELUDE_LIB_NAME};
+use crate::tools::ToolScope;
+use anyhow::{bail, Context, Result};
+use serde_json::Value;
+use std::env;
+use std::fs;
+use std::io::{Read, Write};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread;
+use std::time::{Duration, Instant, UNIX_EPOCH};
+
+pub const DEFAULT_TIMEOUT_SECS: u64 = 30;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Backend {
+    Auto,
+    Llvm,
+    Cranelift,
+}
+
+impl Backend {
+    pub fn from_env_or_str(s: Option<&str>) -> Result<Self> {
+        let raw = s
+            .map(str::to_string)
+            .or_else(|| env::var("BOILER_BACKEND").ok())
+            .unwrap_or_else(|| "auto".to_string());
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" | "" => Ok(Self::Auto),
+            "llvm" => Ok(Self::Llvm),
+            "cranelift" => Ok(Self::Cranelift),
+            other => bail!("unknown backend `{other}`; expected `auto`, `llvm`, or `cranelift`"),
+        }
+    }
+
+    pub fn cranelift_available(tc: &ToolchainInfo) -> bool {
+        let Some(triple_dir) = tc.sysroot_lib_dir.parent() else {
+            return false;
+        };
+        let backends = triple_dir.join("codegen-backends");
+        fs::read_dir(backends)
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .contains("rustc_codegen_cranelift")
+            })
+    }
+
+    pub fn resolve(self, release: bool, tc: &ToolchainInfo) -> Self {
+        match self {
+            Self::Auto => {
+                if !release && Self::cranelift_available(tc) {
+                    Self::Cranelift
+                } else {
+                    Self::Llvm
+                }
+            }
+            other => other,
+        }
+    }
+}
+
+pub struct RunOptions {
+    pub code: String,
+    pub display_name: String,
+    pub release: bool,
+    pub no_cache: bool,
+    pub auto_heal: bool,
+    pub timeout_secs: u64,
+    pub max_output: usize,
+    pub save_as: Option<String>,
+    pub save_scope: Option<ToolScope>,
+    pub save_desc: Option<String>,
+    pub save_tags: Vec<String>,
+    pub save_usage: Option<String>,
+    pub stdin_data: Option<Vec<u8>>,
+    pub capture_output: bool,
+    pub args: Vec<String>,
+    pub packs: Vec<String>,
+    pub extra_env: Vec<(String, String)>,
+    pub backend: Backend,
+    pub read_only: bool,
+    pub no_net: bool,
+    pub dry_run: bool,
+}
+
+#[derive(Debug)]
+pub struct CheckOptions {
+    pub code: String,
+    pub display_name: String,
+    pub release: bool,
+    pub auto_heal: bool,
+    pub packs: Vec<String>,
+    pub backend: Backend,
+}
+
+#[derive(Debug)]
+pub struct CheckResult {
+    pub healed: bool,
+    pub compile_ms: f64,
+    pub heal_ms: f64,
+}
+
+#[derive(Debug)]
+pub struct BuildOptions {
+    pub code: String,
+    pub display_name: String,
+    pub out_path: PathBuf,
+    pub release: bool,
+    pub auto_heal: bool,
+    pub packs: Vec<String>,
+    pub backend: Backend,
+}
+
+#[derive(Debug)]
+pub struct BuildResult {
+    pub out_path: PathBuf,
+    pub healed: bool,
+    pub compile_ms: f64,
+    pub heal_ms: f64,
+}
+
+#[derive(Debug)]
+pub struct RunResult {
+    pub exit_code: i32,
+    pub stdout: String,
+    pub stderr: String,
+    pub cache_hit: bool,
+    pub healed: bool,
+    #[allow(dead_code)]
+    pub timed_out: bool,
+    pub compile_ms: f64,
+    pub heal_ms: f64,
+    pub exec_ms: f64,
+    pub total_ms: f64,
+}
+
+pub fn fnv1a_64(data: &[u8]) -> String {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &b in data {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    format!("{h:016x}")
+}
+
+pub fn set_executable_permissions(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+    Ok(())
+}
+
+pub fn prelude_fingerprint(prelude_dir: &Path) -> String {
+    let lib_path = prelude_dir.join(PRELUDE_LIB_NAME);
+    if let Ok(meta) = fs::metadata(&lib_path) {
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        return format!("{}:{mtime}", meta.len());
+    }
+    "0:0".to_string()
+}
+
+/// Strip leading `#!...` shebang line while preserving exact line count.
+pub fn strip_shebang(code: &str) -> String {
+    if code.starts_with("#!") {
+        if let Some(pos) = code.find('\n') {
+            return format!("//{}", &code[pos..]);
+        }
+        return "//".to_string();
+    }
+    code.to_string()
+}
+
+/// Split Rust source into `(is_code, text)` runs; string/char literals and comments are not code.
+/// ponytail: no nested `/* */` comments and no byte-string prefixes beyond `r`/`br`.
+pub(crate) fn code_segments(src: &str) -> Vec<(bool, &str)> {
+    let b = src.as_bytes();
+    let mut out = Vec::new();
+    let (mut i, mut seg) = (0usize, 0usize);
+    while i < b.len() {
+        let is_ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+        let prev_ident = i > 0 && is_ident(b[i - 1]);
+        let lit_end = match b[i] {
+            b'/' if b.get(i + 1) == Some(&b'/') => {
+                Some(src[i..].find('\n').map_or(b.len(), |n| i + n))
+            }
+            b'/' if b.get(i + 1) == Some(&b'*') => {
+                Some(src[i + 2..].find("*/").map_or(b.len(), |n| i + 2 + n + 2))
+            }
+            b'"' => {
+                let mut j = i + 1;
+                while j < b.len() && b[j] != b'"' {
+                    j += if b[j] == b'\\' { 2 } else { 1 };
+                }
+                Some((j + 1).min(b.len()))
+            }
+            b'r' if !prev_ident || (b[i - 1] == b'b' && (i < 2 || !is_ident(b[i - 2]))) => {
+                let hashes = b[i + 1..].iter().take_while(|&&c| c == b'#').count();
+                if b.get(i + 1 + hashes) == Some(&b'"') {
+                    let close = format!("\"{}", "#".repeat(hashes));
+                    let body = i + 2 + hashes;
+                    Some(
+                        src[body..]
+                            .find(&close)
+                            .map_or(b.len(), |n| body + n + close.len()),
+                    )
+                } else {
+                    None
+                }
+            }
+            b'\'' if b.get(i + 1) == Some(&b'\\') => {
+                Some(src[i + 2..].find('\'').map_or(b.len(), |n| i + 2 + n + 1))
+            }
+            b'\'' if b.get(i + 2) == Some(&b'\'') => Some(i + 3),
+            _ => None,
+        };
+        match lit_end {
+            Some(end) => {
+                if seg < i {
+                    out.push((true, &src[seg..i]));
+                }
+                out.push((false, &src[i..end]));
+                i = end;
+                seg = end;
+            }
+            None => i += 1,
+        }
+    }
+    if seg < b.len() {
+        out.push((true, &src[seg..]));
+    }
+    out
+}
+
+/// Point `std::env::args()` / `env::args()` at the prelude shim for warm-worker snippets, whose
+/// process argv belongs to the worker. Plain binaries keep the real `std::env::args()`.
+/// Strings and comments are left alone. ponytail: `use std::env::args;` imports and
+/// `args_os()` are not covered.
+fn rewrite_std_env_args(code: &str) -> String {
+    code_segments(code)
+        .into_iter()
+        .map(|(is_code, text)| {
+            if is_code {
+                rewrite_std_env_args_in_code(text)
+            } else {
+                text.to_string()
+            }
+        })
+        .collect()
+}
+
+fn rewrite_std_env_args_in_code(code: &str) -> String {
+    const NEEDLE: &str = "env::args()";
+    let mut out = String::with_capacity(code.len());
+    let mut rest = code;
+    while let Some(pos) = rest.find(NEEDLE) {
+        let before = &rest[..pos];
+        let start = if before.ends_with("::std::") {
+            pos - 7
+        } else if before.ends_with("std::") {
+            pos - 5
+        } else {
+            pos
+        };
+        let standalone = !rest[..start]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_alphanumeric() || c == '_' || c == ':');
+        out.push_str(&rest[..start]);
+        if standalone {
+            out.push_str("::boiler_prelude::__boiler_std_args()");
+        } else {
+            out.push_str(&rest[start..pos + NEEDLE.len()]);
+        }
+        rest = &rest[pos + NEEDLE.len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn contains_fn_main(code: &str) -> bool {
+    code.contains("fn main(") || code.contains("fn main (")
+}
+
+/// Wrap snippet body if no `fn main(` is defined. Returns `(wrapped_code, header_lines)`.
+pub fn wrap_snippet(raw_code: &str) -> (String, usize) {
+    wrap_snippet_with_packs(raw_code, &[])
+}
+
+/// Wrap snippet body with optional companion packs imported via `use boiler_pack_<name>::*;`.
+pub fn wrap_snippet_with_packs(raw_code: &str, packs: &[ResolvedPack]) -> (String, usize) {
+    let clean = strip_shebang(raw_code);
+    if contains_fn_main(&clean) {
+        return (clean, 0);
+    }
+    let mut pack_uses = String::new();
+    for p in packs {
+        pack_uses.push_str(&format!("use {}::*;\n", p.crate_ident));
+    }
+    if clean.contains(".await") {
+        let wrapped = format!(
+            "#![allow(unused_imports, dead_code, unused_variables)]\n\
+             use boiler_prelude::*;\n\
+             {pack_uses}fn main() -> Result<()> {{ let _boiler_tel = ::boiler_prelude::__BoilerTelemetryGuard::new();\n\
+             run_async(async {{\n\
+             {clean}\n\
+             Ok(())\n\
+             }})\n\
+             }}\n"
+        );
+        (wrapped, 4 + packs.len())
+    } else {
+        let wrapped = format!(
+            "#![allow(unused_imports, dead_code, unused_variables)]\n\
+             use boiler_prelude::*;\n\
+             {pack_uses}fn main() -> Result<()> {{ let _boiler_tel = ::boiler_prelude::__BoilerTelemetryGuard::new();\n\
+             {clean}\n\
+             Ok(())\n\
+             }}\n"
+        );
+        (wrapped, 3 + packs.len())
+    }
+}
+
+/// Wrap snippet body as a warm-worker `cdylib` exposing `boiler_cdylib_entry() -> i32`.
+/// Returns `None` if the script defines `fn main(` or calls `std::process::exit`.
+pub fn wrap_snippet_cdylib(raw_code: &str, packs: &[ResolvedPack]) -> Option<(String, usize)> {
+    let clean = rewrite_std_env_args(&strip_shebang(raw_code));
+    if contains_fn_main(&clean) || clean.contains("process::exit") {
+        return None;
+    }
+    let mut pack_uses = String::new();
+    for p in packs {
+        pack_uses.push_str(&format!("use {}::*;\n", p.crate_ident));
+    }
+    if clean.contains(".await") {
+        let wrapped = format!(
+            "#![allow(unused_imports, dead_code, unused_variables)]\n\
+             use boiler_prelude::*;\n\
+             {pack_uses}#[no_mangle]\n\
+             pub extern \"C-unwind\" fn boiler_cdylib_entry() -> i32 {{\n\
+             fn __boiler_main() -> Result<()> {{ let _boiler_tel = ::boiler_prelude::__BoilerTelemetryGuard::new();\n\
+             run_async(async {{\n\
+             {clean}\n\
+             #[allow(unreachable_code)] Ok(())\n\
+             }})\n\
+             }}\n\
+             match __boiler_main() {{ Ok(()) => 0, Err(e) => {{ eprintln!(\"{{e:?}}\"); 1 }} }}\n\
+             }}\n"
+        );
+        Some((wrapped, 6 + packs.len()))
+    } else {
+        let wrapped = format!(
+            "#![allow(unused_imports, dead_code, unused_variables)]\n\
+             use boiler_prelude::*;\n\
+             {pack_uses}#[no_mangle]\n\
+             pub extern \"C-unwind\" fn boiler_cdylib_entry() -> i32 {{\n\
+             fn __boiler_main() -> Result<()> {{ let _boiler_tel = ::boiler_prelude::__BoilerTelemetryGuard::new();\n\
+             {clean}\n\
+             #[allow(unreachable_code)] Ok(())\n\
+             }}\n\
+             match __boiler_main() {{ Ok(()) => 0, Err(e) => {{ eprintln!(\"{{e:?}}\"); 1 }} }}\n\
+             }}\n"
+        );
+        Some((wrapped, 5 + packs.len()))
+    }
+}
+
+fn contains_call_ident(seg: &str, ident: &str) -> bool {
+    let needle = format!("{ident}(");
+    let bytes = seg.as_bytes();
+    let mut start = 0;
+    while let Some(rel) = seg[start..].find(&needle) {
+        let pos = start + rel;
+        let prev_ok = pos == 0 || {
+            let prev = bytes[pos - 1] as char;
+            !prev.is_alphanumeric() && prev != '_' && prev != '.'
+        };
+        if prev_ok {
+            return true;
+        }
+        start = pos + needle.len();
+    }
+    false
+}
+
+/// Static AST-free safety guardrail scanning non-comment/non-string Rust code segments before compile.
+pub fn check_safety_policy(code: &str, read_only: bool, no_net: bool, dry_run: bool) -> Result<()> {
+    if !read_only && !no_net && !dry_run {
+        return Ok(());
+    }
+    let code_only: String = code_segments(code)
+        .into_iter()
+        .filter_map(|(is_code, text)| is_code.then_some(text))
+        .collect::<Vec<_>>()
+        .join(" ");
+
+    if read_only || dry_run {
+        let mode = if read_only {
+            "--read-only"
+        } else {
+            "--dry-run"
+        };
+        for pat in [
+            "fs::write",
+            "fs::remove_file",
+            "fs::remove_dir",
+            "fs::remove_dir_all",
+            "fs::rename",
+            "fs::copy",
+            "fs::create_dir",
+            "File::create",
+            "OpenOptions",
+            "Command::new",
+            "sh(",
+            "sh_lines(",
+            "cmd(",
+            "cmd_status(",
+            "cmd_compact(",
+        ] {
+            if code_only.contains(pat) {
+                bail!("blocked by {mode} safety policy: `{pat}` is not permitted");
+            }
+        }
+        if read_only
+            && (contains_call_ident(&code_only, "write")
+                || contains_call_ident(&code_only, "write_lines")
+                || contains_call_ident(&code_only, "write_json")
+                || contains_call_ident(&code_only, "write_text")
+                || contains_call_ident(&code_only, "xlsx_write")
+                || contains_call_ident(&code_only, "img_resize")
+                || contains_call_ident(&code_only, "img_convert")
+                || contains_call_ident(&code_only, "store"))
+        {
+            bail!("blocked by --read-only safety policy: mutating helper call is not permitted");
+        }
+    }
+
+    if no_net {
+        for pat in [
+            "reqwest",
+            "http_get_sync",
+            "http_get_json_sync",
+            "http_bench",
+            "port_open",
+            "dns_lookup",
+            "fetch_md",
+            "local_llm",
+            "TcpStream",
+            "TcpListener",
+            "UdpSocket",
+            "mcp_call",
+        ] {
+            if code_only.contains(pat) {
+                bail!("blocked by --no-net safety policy: `{pat}` is not permitted");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FixSpan {
+    pub byte_start: usize,
+    pub byte_end: usize,
+    pub replacement: String,
+}
+
+pub fn collect_machine_applicable_fixes(val: &Value, target_file: &str, out: &mut Vec<FixSpan>) {
+    if let Some(spans) = val.get("spans").and_then(|s| s.as_array()) {
+        for sp in spans {
+            let applicability = sp
+                .get("suggestion_applicability")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if applicability == "MachineApplicable" {
+                let file_name = sp.get("file_name").and_then(|v| v.as_str()).unwrap_or("");
+                if file_name == target_file || Path::new(file_name) == Path::new(target_file) {
+                    if let (Some(start), Some(end), Some(rep)) = (
+                        sp.get("byte_start").and_then(|v| v.as_u64()),
+                        sp.get("byte_end").and_then(|v| v.as_u64()),
+                        sp.get("suggested_replacement").and_then(|v| v.as_str()),
+                    ) {
+                        out.push(FixSpan {
+                            byte_start: start as usize,
+                            byte_end: end as usize,
+                            replacement: rep.to_string(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    if let Some(children) = val.get("children").and_then(|c| c.as_array()) {
+        for child in children {
+            collect_machine_applicable_fixes(child, target_file, out);
+        }
+    }
+}
+
+pub fn apply_fixes(source: &str, mut fixes: Vec<FixSpan>) -> Option<String> {
+    if fixes.is_empty() {
+        return None;
+    }
+    fixes.sort_by_key(|f| (f.byte_start, f.byte_end));
+    let mut non_overlapping: Vec<FixSpan> = Vec::new();
+    let mut last_end = 0usize;
+    for f in fixes {
+        if f.byte_start <= f.byte_end && f.byte_end <= source.len() && f.byte_start >= last_end {
+            last_end = f.byte_end;
+            non_overlapping.push(f);
+        }
+    }
+    if non_overlapping.is_empty() {
+        return None;
+    }
+    let mut buf = source.as_bytes().to_vec();
+    for f in non_overlapping.into_iter().rev() {
+        buf.splice(
+            f.byte_start..f.byte_end,
+            f.replacement.as_bytes().iter().copied(),
+        );
+    }
+    String::from_utf8(buf).ok()
+}
+
+pub fn format_remapped_diagnostics(
+    json_stderr: &str,
+    src_path: &Path,
+    display_name: &str,
+    header_lines: usize,
+) -> String {
+    let target_str = src_path.to_string_lossy();
+    let mut out = Vec::new();
+
+    for line in json_stderr.lines() {
+        let Ok(val) = serde_json::from_str::<Value>(line) else {
+            if !line.trim().is_empty() {
+                out.push(line.to_string());
+            }
+            continue;
+        };
+        let level = val.get("level").and_then(|v| v.as_str()).unwrap_or("");
+        if level != "error" {
+            continue;
+        }
+        let msg = val.get("message").and_then(|v| v.as_str()).unwrap_or("");
+        if msg.starts_with("aborting due to") {
+            continue;
+        }
+        let code = val
+            .get("code")
+            .and_then(|c| c.get("code"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+
+        let spans = val.get("spans").and_then(|s| s.as_array());
+        let primary = spans.and_then(|arr| {
+            arr.iter()
+                .find(|sp| {
+                    sp.get("is_primary").and_then(|v| v.as_bool()) == Some(true)
+                        && sp
+                            .get("file_name")
+                            .and_then(|v| v.as_str())
+                            .map(|f| f == target_str.as_ref() || Path::new(f) == src_path)
+                            .unwrap_or(false)
+                })
+                .or_else(|| {
+                    arr.iter().find(|sp| {
+                        sp.get("file_name")
+                            .and_then(|v| v.as_str())
+                            .map(|f| f == target_str.as_ref() || Path::new(f) == src_path)
+                            .unwrap_or(false)
+                    })
+                })
+        });
+
+        let code_tag = if code.is_empty() {
+            String::new()
+        } else {
+            format!("[{code}]")
+        };
+
+        if let Some(sp) = primary {
+            let raw_line = sp.get("line_start").and_then(|v| v.as_u64()).unwrap_or(1) as usize;
+            let remapped_line = raw_line.saturating_sub(header_lines).max(1);
+            let col = sp.get("column_start").and_then(|v| v.as_u64()).unwrap_or(1);
+            out.push(format!(
+                "{display_name}:{remapped_line}:{col}: error{code_tag}: {msg}"
+            ));
+            if let Some(src_line) = sp
+                .get("text")
+                .and_then(|t| t.as_array())
+                .and_then(|a| a.first())
+                .and_then(|l| l.get("text"))
+                .and_then(|v| v.as_str())
+            {
+                out.push(format!("  | {src_line}"));
+            }
+        } else {
+            out.push(format!("{display_name}: error{code_tag}: {msg}"));
+        }
+
+        if let Some(children) = val.get("children").and_then(|c| c.as_array()) {
+            for ch in children {
+                let ch_level = ch.get("level").and_then(|v| v.as_str()).unwrap_or("");
+                let ch_msg = ch.get("message").and_then(|v| v.as_str()).unwrap_or("");
+                if !ch_msg.is_empty() && (ch_level == "help" || ch_level == "note") {
+                    out.push(format!("  = {ch_level}: {ch_msg}"));
+                }
+            }
+        }
+    }
+
+    if out.is_empty() {
+        return json_stderr.replace(target_str.as_ref(), display_name);
+    }
+    out.join("\n")
+}
+
+/// Point `panicked at <cache temp src>:L:C:` lines at the user's snippet (`display_name`,
+/// `L - header_lines`), the same mapping compile errors get. Other locations are kept.
+pub fn remap_panic_locations(stderr: &str, display_name: &str, header_lines: usize) -> String {
+    const AT: &str = "panicked at ";
+    let mut out = String::with_capacity(stderr.len());
+    for line in stderr.split_inclusive('\n') {
+        let remapped = line.find(AT).and_then(|i| {
+            let loc = line[i + AT.len()..].trim_end().strip_suffix(':')?;
+            let (rest, col) = loc.rsplit_once(':')?;
+            let (path, ln) = rest.rsplit_once(':')?;
+            let ln: usize = ln.parse().ok()?;
+            let in_cache = path.contains(".boiler_cache/src/boiler_") && path.ends_with(".rs");
+            (in_cache && ln > header_lines).then(|| {
+                let nl = if line.ends_with('\n') { "\n" } else { "" };
+                format!(
+                    "{}{AT}{display_name}:{}:{col}:{nl}",
+                    &line[..i],
+                    ln - header_lines
+                )
+            })
+        });
+        out.push_str(remapped.as_deref().unwrap_or(line));
+    }
+    out
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EmitKind {
+    Metadata,
+    Bin,
+    Cdylib,
+    Obj,
+}
+
+/// The `serde` rlib the prelude links, so the `extern crate serde` emitted by
+/// `#[derive(Serialize, Deserialize)]` resolves to the very crate behind `boiler_prelude::serde`
+/// (rustc unifies them; no duplicate-trait mismatches).
+/// ponytail: picks the newest `libserde-*.rlib` if a stale one is left in deps; a clean
+/// prelude build (`BOILER_CLEAN_PRELUDE=1`) leaves exactly one.
+fn prelude_serde_rlib(deps_dir: &Path) -> Option<PathBuf> {
+    fs::read_dir(deps_dir)
+        .ok()?
+        .flatten()
+        .filter(|e| {
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            name.starts_with("libserde-") && name.ends_with(".rlib")
+        })
+        .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok())
+        .map(|e| e.path())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compile_with_rustc(
+    src_path: &Path,
+    out_path: &Path,
+    release: bool,
+    backend: Backend,
+    tc: &ToolchainInfo,
+    packs: &[ResolvedPack],
+    emit: EmitKind,
+) -> Result<(bool, String)> {
+    let resolved_backend = backend.resolve(release, tc);
+    let prelude_lib = tc.prelude_dir.join(PRELUDE_LIB_NAME);
+    let deps_dir = tc.prelude_dir.join("deps");
+    let extern_arg = format!("boiler_prelude={}", prelude_lib.display());
+
+    let crate_type = match emit {
+        EmitKind::Cdylib | EmitKind::Obj => "cdylib",
+        EmitKind::Metadata | EmitKind::Bin => "bin",
+    };
+
+    let mut cmd = Command::new(&tc.rustc_bin);
+    cmd.arg("--edition=2021")
+        .arg("--error-format=json")
+        .arg("--crate-type")
+        .arg(crate_type)
+        .arg("-C")
+        .arg(if release {
+            "opt-level=3"
+        } else {
+            "opt-level=0"
+        })
+        .arg("-C")
+        .arg("debuginfo=0")
+        .arg("-C")
+        .arg("prefer-dynamic");
+
+    match emit {
+        EmitKind::Metadata => {
+            cmd.arg("--emit=metadata");
+        }
+        EmitKind::Obj => {
+            cmd.arg("--emit=obj");
+            if !release {
+                cmd.arg("-C").arg("codegen-units=1");
+                cmd.arg("-C").arg("embed-bitcode=no");
+            }
+        }
+        EmitKind::Bin | EmitKind::Cdylib => {
+            if !release {
+                cmd.arg("-C").arg("codegen-units=1");
+                cmd.arg("-C").arg("embed-bitcode=no");
+                if cfg!(target_os = "macos") {
+                    cmd.arg("-C").arg("link-arg=-Wl,-no_deduplicate");
+                }
+            }
+        }
+    }
+    if resolved_backend == Backend::Cranelift {
+        cmd.arg("-Z").arg("codegen-backend=cranelift");
+    }
+    if let Some(ref root) = tc.root_dir {
+        cmd.arg("--sysroot").arg(root);
+    }
+    if let Ok(extra) = env::var("BOILER_EXTRA_RUSTCFLAGS") {
+        for tok in extra.split_whitespace() {
+            cmd.arg(tok);
+        }
+    }
+
+    cmd.arg("--extern")
+        .arg(&extern_arg)
+        .arg("-L")
+        .arg(format!("dependency={}", deps_dir.display()));
+    if let Some(serde_rlib) = prelude_serde_rlib(&deps_dir) {
+        cmd.arg("--extern")
+            .arg(format!("serde={}", serde_rlib.display()));
+    }
+
+    for p in packs {
+        cmd.arg("--extern")
+            .arg(format!("{}={}", p.crate_ident, p.dylib_path.display()))
+            .arg("-L")
+            .arg(format!("dependency={}", p.deps_dir.display()));
+    }
+
+    if matches!(emit, EmitKind::Bin | EmitKind::Cdylib) {
+        let prelude_rpath_dir =
+            fs::canonicalize(&tc.prelude_dir).unwrap_or_else(|_| tc.prelude_dir.clone());
+        let sysroot_rpath_dir =
+            fs::canonicalize(&tc.sysroot_lib_dir).unwrap_or_else(|_| tc.sysroot_lib_dir.clone());
+        if let Some(ref linker) = tc.linker_bin {
+            cmd.arg("-C").arg(format!("linker={}", linker.display()));
+        }
+        cmd.arg("-L")
+            .arg(format!("native={}", tc.sysroot_lib_dir.display()));
+        if !cfg!(target_os = "windows") {
+            let rpath_prelude = format!("-Wl,-rpath,{}", prelude_rpath_dir.display());
+            let rpath_sysroot = format!("-Wl,-rpath,{}", sysroot_rpath_dir.display());
+            cmd.arg("-C")
+                .arg(format!("link-arg={rpath_prelude}"))
+                .arg("-C")
+                .arg(format!("link-arg={rpath_sysroot}"));
+            for p in packs {
+                cmd.arg("-C")
+                    .arg(format!("link-arg=-Wl,-rpath,{}", p.rpath_dir.display()))
+                    .arg("-C")
+                    .arg(format!("link-arg=-Wl,-rpath,{}", p.deps_dir.display()));
+            }
+        }
+    }
+
+    cmd.arg(src_path).arg("-o").arg(out_path);
+
+    let out = cmd
+        .output()
+        .with_context(|| format!("failed to spawn {}", tc.rustc_bin.display()))?;
+    let stderr_str = String::from_utf8_lossy(&out.stderr).to_string();
+    Ok((out.status.success(), stderr_str))
+}
+
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+struct TempFileGuard(Option<PathBuf>);
+
+impl TempFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self(Some(path))
+    }
+
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if let Some(ref p) = self.0 {
+            let _ = fs::remove_file(p);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compile_with_auto_heal(
+    src_path: &Path,
+    out_path: &Path,
+    wrapped_code: &str,
+    display_name: &str,
+    header_lines: usize,
+    release: bool,
+    auto_heal: bool,
+    backend: Backend,
+    tc: &ToolchainInfo,
+    packs: &[ResolvedPack],
+    emit: EmitKind,
+) -> Result<(f64, bool, f64)> {
+    let uniq = format!(
+        "{}_{}",
+        std::process::id(),
+        TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
+    );
+    // Keep temp `.rs` stem free of `.` so rustc derives a valid crate name.
+    let src_stem = src_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("boiler_src")
+        .replace('.', "_");
+    let tmp_src = src_path.with_file_name(format!("boiler_{src_stem}_{uniq}.rs"));
+    let tmp_out = match (
+        out_path.file_stem().and_then(|s| s.to_str()),
+        out_path.extension().and_then(|s| s.to_str()),
+    ) {
+        (Some(stem), Some(ext)) => out_path.with_file_name(format!(".{stem}_{uniq}.tmp.{ext}")),
+        _ => {
+            let name = out_path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("out");
+            out_path.with_file_name(format!(".{name}_{uniq}.tmp"))
+        }
+    };
+
+    let mut tmp_src_guard = TempFileGuard::new(tmp_src.clone());
+    let mut tmp_out_guard = TempFileGuard::new(tmp_out.clone());
+
+    fs::write(&tmp_src, wrapped_code)?;
+    let c_start = Instant::now();
+    let (ok, mut last_stderr) =
+        compile_with_rustc(&tmp_src, &tmp_out, release, backend, tc, packs, emit)?;
+    let compile_ms = c_start.elapsed().as_secs_f64() * 1000.0;
+
+    let mut healed = false;
+    let mut heal_ms = 0.0f64;
+
+    if !ok {
+        let mut healed_ok = false;
+        if auto_heal {
+            let h_start = Instant::now();
+            let mut current_code = wrapped_code.to_string();
+            let target_str = tmp_src.to_string_lossy().to_string();
+
+            for _pass in 0..2 {
+                let mut fixes = Vec::new();
+                for line in last_stderr.lines() {
+                    if let Ok(val) = serde_json::from_str::<Value>(line) {
+                        collect_machine_applicable_fixes(&val, &target_str, &mut fixes);
+                    }
+                }
+                let try_fixes = crate::heal::collect_missing_try_fixes(
+                    &last_stderr,
+                    &current_code,
+                    &target_str,
+                    header_lines,
+                );
+                if !try_fixes.is_empty() {
+                    // `?` at the helper call beats rustc's use-site `x?.method()`, which moves `x`.
+                    fixes.retain(|f| f.replacement != "?");
+                    fixes.extend(try_fixes);
+                }
+                if fixes.is_empty() {
+                    fixes = crate::heal::collect_heuristic_fixes(
+                        &last_stderr,
+                        &current_code,
+                        &target_str,
+                        header_lines,
+                    );
+                }
+                let Some(next_code) = apply_fixes(&current_code, fixes) else {
+                    break;
+                };
+                if next_code == current_code {
+                    break;
+                }
+                current_code = next_code;
+                fs::write(&tmp_src, &current_code)?;
+                let (ok_pass, stderr_pass) =
+                    compile_with_rustc(&tmp_src, &tmp_out, release, backend, tc, packs, emit)?;
+                last_stderr = stderr_pass;
+                if ok_pass {
+                    healed = true;
+                    heal_ms = h_start.elapsed().as_secs_f64() * 1000.0;
+                    healed_ok = true;
+                    break;
+                }
+            }
+        }
+        if !healed_ok {
+            bail!(
+                "{}",
+                format_remapped_diagnostics(&last_stderr, &tmp_src, display_name, header_lines)
+            );
+        }
+    }
+
+    if emit == EmitKind::Bin {
+        set_executable_permissions(&tmp_out)?;
+    }
+
+    match fs::rename(&tmp_out, out_path) {
+        Ok(()) => tmp_out_guard.disarm(),
+        Err(err) => {
+            if !out_path.exists() {
+                return Err(err).with_context(|| {
+                    format!(
+                        "failed to publish compiled artifact to {}",
+                        out_path.display()
+                    )
+                });
+            }
+        }
+    }
+
+    if fs::rename(&tmp_src, src_path).is_ok() {
+        tmp_src_guard.disarm();
+    }
+
+    Ok((compile_ms, healed, heal_ms))
+}
+
+fn floor_char_boundary_idx(bytes: &[u8], mut idx: usize) -> usize {
+    idx = idx.min(bytes.len());
+    while idx > 0 && (bytes[idx] & 0b1100_0000) == 0b1000_0000 {
+        idx -= 1;
+    }
+    idx
+}
+
+fn ceil_char_boundary_idx(bytes: &[u8], mut idx: usize) -> usize {
+    idx = idx.min(bytes.len());
+    while idx < bytes.len() && (bytes[idx] & 0b1100_0000) == 0b1000_0000 {
+        idx += 1;
+    }
+    idx
+}
+
+/// Truncate bytes preserving 70% head and 30% tail when exceeding `max_bytes`.
+pub fn truncate_head_tail(data: &[u8], max_bytes: usize) -> Vec<u8> {
+    if max_bytes == 0 || data.len() <= max_bytes {
+        return data.to_vec();
+    }
+    let dropped = data.len() - max_bytes;
+    let notice = format!("\n... [truncated {dropped} bytes] ...\n");
+    if max_bytes <= notice.len() + 16 {
+        let end = floor_char_boundary_idx(data, max_bytes);
+        return data[..end].to_vec();
+    }
+    let budget = max_bytes - notice.len();
+    let head_target = (budget * 7) / 10;
+    let tail_target = budget - head_target;
+    let head_end = floor_char_boundary_idx(data, head_target);
+    let tail_start = ceil_char_boundary_idx(data, data.len() - tail_target);
+
+    let mut out = Vec::with_capacity(max_bytes + 8);
+    out.extend_from_slice(&data[..head_end]);
+    out.extend_from_slice(notice.as_bytes());
+    out.extend_from_slice(&data[tail_start..]);
+    out
+}
+
+fn wait_with_timeout(mut child: Child, timeout_secs: u64) -> Result<(i32, bool)> {
+    if timeout_secs == 0 {
+        let status = child.wait()?;
+        return Ok((status.code().unwrap_or(1), false));
+    }
+    let pid = child.id();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let waiter = thread::spawn(move || {
+        let _ = tx.send(child.wait());
+    });
+    match rx.recv_timeout(Duration::from_secs(timeout_secs)) {
+        Ok(res) => {
+            let status = res?;
+            let _ = waiter.join();
+            Ok((status.code().unwrap_or(1), false))
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            #[cfg(unix)]
+            unsafe {
+                libc::kill(pid as libc::pid_t, libc::SIGKILL);
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = pid;
+            }
+            let _ = waiter.join();
+            Ok((124, true))
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            let _ = waiter.join();
+            Ok((1, false))
+        }
+    }
+}
+
+pub fn prepend_windows_dll_path(
+    run_env: &mut Vec<(String, String)>,
+    tc: &ToolchainInfo,
+    extra_dirs: &[PathBuf],
+) {
+    #[cfg(windows)]
+    {
+        if !run_env.iter().any(|(k, _)| k.eq_ignore_ascii_case("PATH")) {
+            let mut dirs: Vec<PathBuf> = vec![
+                crate::setup::strip_windows_verbatim(tc.prelude_dir.clone()),
+                crate::setup::strip_windows_verbatim(tc.sysroot_lib_dir.clone()),
+            ];
+            for d in extra_dirs {
+                dirs.push(crate::setup::strip_windows_verbatim(d.clone()));
+            }
+            if let Some(cur) = env::var_os("PATH") {
+                dirs.extend(env::split_paths(&cur));
+            }
+            if let Ok(joined) = env::join_paths(dirs) {
+                run_env.push(("PATH".to_string(), joined.to_string_lossy().into_owned()));
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (run_env, tc, extra_dirs);
+    }
+}
+
+pub fn execute_binary_with_env(
+    bin_path: &Path,
+    pass_args: &[String],
+    timeout_secs: u64,
+    max_output: usize,
+    stdin_data: Option<Vec<u8>>,
+    capture_output: bool,
+    extra_env: &[(String, String)],
+) -> Result<(i32, bool, String, String)> {
+    let mut cmd = Command::new(bin_path);
+    cmd.args(pass_args);
+    for (k, v) in extra_env {
+        cmd.env(k, v);
+    }
+
+    let need_pipe = capture_output || max_output > 0;
+    if stdin_data.is_some() {
+        cmd.stdin(Stdio::piped());
+    }
+    if need_pipe {
+        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    } else {
+        cmd.stdout(Stdio::inherit()).stderr(Stdio::inherit());
+    }
+
+    let mut child = cmd
+        .spawn()
+        .with_context(|| format!("failed to execute {}", bin_path.display()))?;
+
+    let t_in = if let Some(bytes) = stdin_data {
+        let mut stdin_pipe = child.stdin.take().unwrap();
+        Some(thread::spawn(move || {
+            let _ = stdin_pipe.write_all(&bytes);
+        }))
+    } else {
+        None
+    };
+
+    if !need_pipe {
+        let (code, timed_out) = wait_with_timeout(child, timeout_secs)?;
+        if let Some(h) = t_in {
+            let _ = h.join();
+        }
+        if timed_out {
+            eprintln!("boiler: timed out after {timeout_secs}s");
+        }
+        return Ok((code, timed_out, String::new(), String::new()));
+    }
+
+    let mut stdout_pipe = child.stdout.take().unwrap();
+    let mut stderr_pipe = child.stderr.take().unwrap();
+
+    let t_out = thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout_pipe.read_to_end(&mut buf);
+        buf
+    });
+    let t_err = thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stderr_pipe.read_to_end(&mut buf);
+        buf
+    });
+
+    let (code, timed_out) = wait_with_timeout(child, timeout_secs)?;
+    if let Some(h) = t_in {
+        let _ = h.join();
+    }
+    let out_bytes = truncate_head_tail(&t_out.join().unwrap_or_default(), max_output);
+    let err_bytes = truncate_head_tail(&t_err.join().unwrap_or_default(), max_output);
+
+    if capture_output {
+        let mut stderr_s = String::from_utf8_lossy(&err_bytes).into_owned();
+        if timed_out {
+            if !stderr_s.is_empty() && !stderr_s.ends_with('\n') {
+                stderr_s.push('\n');
+            }
+            stderr_s.push_str(&format!("boiler: timed out after {timeout_secs}s"));
+        }
+        return Ok((
+            code,
+            timed_out,
+            String::from_utf8_lossy(&out_bytes).into_owned(),
+            stderr_s,
+        ));
+    }
+
+    let _ = std::io::stdout().write_all(&out_bytes);
+    let _ = std::io::stderr().write_all(&err_bytes);
+    if timed_out {
+        eprintln!("boiler: timed out after {timeout_secs}s");
+    }
+    Ok((code, timed_out, String::new(), String::new()))
+}
+
+#[allow(dead_code)]
+pub fn execute_binary(
+    bin_path: &Path,
+    pass_args: &[String],
+    timeout_secs: u64,
+    max_output: usize,
+    stdin_data: Option<Vec<u8>>,
+    capture_output: bool,
+) -> Result<(i32, bool, String, String)> {
+    execute_binary_with_env(
+        bin_path,
+        pass_args,
+        timeout_secs,
+        max_output,
+        stdin_data,
+        capture_output,
+        &[],
+    )
+}
+
+pub fn validate_tool_name(name: &str) -> Result<()> {
+    if name.is_empty()
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        bail!("invalid tool name `{name}` (use alphanumeric, '-', or '_')");
+    }
+    Ok(())
+}
+
+pub(crate) fn allocate_telemetry_file() -> PathBuf {
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    env::temp_dir().join(format!("boiler_tel_{}_{seq}.json", std::process::id()))
+}
+
+pub(crate) fn read_and_remove_telemetry(path: &Path) -> (usize, usize) {
+    let mut input_bytes = 0usize;
+    let mut files_read = 0usize;
+    if let Ok(txt) = fs::read_to_string(path) {
+        if let Ok(v) = serde_json::from_str::<Value>(&txt) {
+            input_bytes = v.get("input_bytes").and_then(|n| n.as_u64()).unwrap_or(0) as usize;
+            files_read = v.get("files_read").and_then(|n| n.as_u64()).unwrap_or(0) as usize;
+        }
+    }
+    let _ = fs::remove_file(path);
+    (input_bytes, files_read)
+}
+
+pub fn run_snippet(opts: RunOptions) -> Result<RunResult> {
+    check_safety_policy(&opts.code, opts.read_only, opts.no_net, opts.dry_run)?;
+    let total_start = Instant::now();
+    let offline = env::var("BOILER_OFFLINE").ok().as_deref() == Some("1");
+    let pack_names = merge_pack_names(&opts.packs, &opts.code)?;
+    let resolved_packs = resolve_packs_for_run(&pack_names, offline)?;
+    let (wrapped_code, header_lines) = wrap_snippet_with_packs(&opts.code, &resolved_packs);
+    let cache_root = PathBuf::from(".boiler_cache");
+    let tc = resolve_toolchain(&cache_root)?;
+    let prelude_fp = prelude_fingerprint(&tc.prelude_dir);
+    let packs_fp: String = resolved_packs
+        .iter()
+        .map(|p| format!("{}:{}", p.crate_ident, p.fingerprint))
+        .collect::<Vec<_>>()
+        .join(",");
+    let resolved_backend = opts.backend.resolve(opts.release, &tc);
+    let mode_tag = match (opts.release, resolved_backend) {
+        (true, _) => "release",
+        (false, Backend::Cranelift) => "fast_cranelift",
+        (false, Backend::Llvm | Backend::Auto) => "fast",
+    };
+    let hash = fnv1a_64(format!("{mode_tag}\n{prelude_fp}\n{packs_fp}\n{wrapped_code}").as_bytes());
+
+    let src_dir = cache_root.join("src");
+    let bin_dir = cache_root.join("bins");
+    fs::create_dir_all(&src_dir)?;
+    fs::create_dir_all(&bin_dir)?;
+
+    let bin_path = if cfg!(windows) {
+        bin_dir.join(format!("{hash}.exe"))
+    } else {
+        bin_dir.join(&hash)
+    };
+    let src_path = src_dir.join(format!("{hash}.rs"));
+
+    let cache_hit = !opts.no_cache && bin_path.exists();
+    let mut healed = false;
+    let mut compile_ms = 0.0f64;
+    let mut heal_ms = 0.0f64;
+
+    if !cache_hit {
+        let (c_ms, was_healed, h_ms) = compile_with_auto_heal(
+            &src_path,
+            &bin_path,
+            &wrapped_code,
+            &opts.display_name,
+            header_lines,
+            opts.release,
+            opts.auto_heal,
+            opts.backend,
+            &tc,
+            &resolved_packs,
+            EmitKind::Bin,
+        )?;
+        compile_ms = c_ms;
+        healed = was_healed;
+        heal_ms = h_ms;
+    }
+
+    if let Some(tool_name) = &opts.save_as {
+        let saved_code = if pack_names.is_empty()
+            || !crate::packs::extract_pack_directives(&opts.code).is_empty()
+            || opts.packs.is_empty()
+        {
+            opts.code.clone()
+        } else {
+            format!("// boiler:pack {}\n{}", pack_names.join(", "), opts.code)
+        };
+        crate::tools::save_tool(
+            tool_name,
+            opts.save_scope.unwrap_or(ToolScope::Local),
+            Some(&saved_code),
+            opts.save_desc.as_deref(),
+            &opts.save_tags,
+            opts.save_usage.as_deref(),
+            opts.release,
+            Some(&bin_path),
+        )?;
+    }
+
+    // Start a temporary loopback Local Code Mode bridge for CLI runs when upstreams exist.
+    let mut _scoped_bridge: Option<(
+        crate::upstreams::BridgeServer,
+        crate::upstreams::RunBridgeGuard,
+    )> = None;
+    let mut run_env = opts.extra_env;
+    let has_bridge_already = run_env.iter().any(|(k, _)| k == "BOILER_BRIDGE_URL")
+        || env::var("BOILER_BRIDGE_URL").is_ok();
+    if !has_bridge_already && crate::upstreams::has_configured_upstreams() {
+        let mgr = std::sync::Arc::new(std::sync::Mutex::new(
+            crate::upstreams::UpstreamManager::from_env(),
+        ));
+        let srv = crate::upstreams::BridgeServer::start(mgr)?;
+        let guard = srv.mint_run_env(crate::upstreams::DEFAULT_MAX_CALLS_PER_RUN);
+        run_env = guard.env_vars();
+        _scoped_bridge = Some((srv, guard));
+    }
+
+    let pack_rpath_dirs: Vec<PathBuf> =
+        resolved_packs.iter().map(|p| p.rpath_dir.clone()).collect();
+    prepend_windows_dll_path(&mut run_env, &tc, &pack_rpath_dirs);
+
+    if opts.read_only {
+        run_env.push(("BOILER_READ_ONLY".to_string(), "1".to_string()));
+    }
+    if opts.no_net {
+        run_env.push(("BOILER_NO_NET".to_string(), "1".to_string()));
+    }
+    if opts.dry_run {
+        run_env.push(("BOILER_DRY_RUN".to_string(), "1".to_string()));
+    }
+
+    let track_gain = opts.display_name != "<doctor>"
+        && opts.display_name != "<mem-sql>"
+        && env::var("BOILER_NO_GAIN").as_deref() != Ok("1");
+    let tel_path = track_gain.then(allocate_telemetry_file);
+    if let Some(ref tp) = tel_path {
+        if !run_env.iter().any(|(k, _)| k == "BOILER_TELEMETRY_FILE") {
+            run_env.push((
+                "BOILER_TELEMETRY_FILE".to_string(),
+                tp.to_string_lossy().into_owned(),
+            ));
+        }
+    }
+
+    let exec_start = Instant::now();
+    let (exit_code, timed_out, stdout, stderr) = execute_binary_with_env(
+        &bin_path,
+        &opts.args,
+        opts.timeout_secs,
+        opts.max_output,
+        opts.stdin_data,
+        opts.capture_output,
+        &run_env,
+    )?;
+    let exec_ms = exec_start.elapsed().as_secs_f64() * 1000.0;
+    let total_ms = total_start.elapsed().as_secs_f64() * 1000.0;
+
+    if let Some(ref tp) = tel_path {
+        let (input_bytes, _) = read_and_remove_telemetry(tp);
+        let out_b = stdout.len();
+        crate::compact::record_gain_event(
+            &cache_root,
+            "run",
+            &opts.display_name,
+            input_bytes.max(out_b),
+            out_b,
+            total_ms,
+            cache_hit,
+        );
+    }
+
+    Ok(RunResult {
+        exit_code,
+        stdout,
+        stderr,
+        cache_hit,
+        healed,
+        timed_out,
+        compile_ms,
+        heal_ms,
+        exec_ms,
+        total_ms,
+    })
+}
+
+pub fn run_snippet_warm(
+    opts: RunOptions,
+    worker: &mut crate::worker::WarmWorker,
+) -> Result<RunResult> {
+    check_safety_policy(&opts.code, opts.read_only, opts.no_net, opts.dry_run)?;
+    if !worker.is_available()
+        || opts.save_as.is_some()
+        || opts.read_only
+        || opts.no_net
+        || opts.dry_run
+    {
+        return run_snippet(opts);
+    }
+    let total_start = Instant::now();
+    let offline = env::var("BOILER_OFFLINE").ok().as_deref() == Some("1");
+    let pack_names = merge_pack_names(&opts.packs, &opts.code)?;
+    let resolved_packs = resolve_packs_for_run(&pack_names, offline)?;
+    let Some((wrapped_code, header_lines)) = wrap_snippet_cdylib(&opts.code, &resolved_packs)
+    else {
+        return run_snippet(opts);
+    };
+
+    let cache_root = PathBuf::from(".boiler_cache");
+    let tc = resolve_toolchain(&cache_root)?;
+    let prelude_fp = prelude_fingerprint(&tc.prelude_dir);
+    let packs_fp: String = resolved_packs
+        .iter()
+        .map(|p| format!("{}:{}", p.crate_ident, p.fingerprint))
+        .collect::<Vec<_>>()
+        .join(",");
+    let resolved_backend = opts.backend.resolve(opts.release, &tc);
+    let mode_tag = match (opts.release, resolved_backend) {
+        (true, _) => "release",
+        (false, Backend::Cranelift) => "fast_cranelift",
+        (false, Backend::Llvm | Backend::Auto) => "fast",
+    };
+    let hash = fnv1a_64(
+        format!("cdylib\n{mode_tag}\n{prelude_fp}\n{packs_fp}\n{wrapped_code}").as_bytes(),
+    );
+
+    let src_dir = cache_root.join("src");
+    let dylib_dir = cache_root.join("dylibs");
+    let obj_dir = cache_root.join("objs");
+    fs::create_dir_all(&src_dir)?;
+    fs::create_dir_all(&dylib_dir)?;
+
+    let mut _scoped_bridge: Option<(
+        crate::upstreams::BridgeServer,
+        crate::upstreams::RunBridgeGuard,
+    )> = None;
+    let mut run_env = opts.extra_env;
+    let has_bridge_already = run_env.iter().any(|(k, _)| k == "BOILER_BRIDGE_URL")
+        || env::var("BOILER_BRIDGE_URL").is_ok();
+    if !has_bridge_already && crate::upstreams::has_configured_upstreams() {
+        let mgr = std::sync::Arc::new(std::sync::Mutex::new(
+            crate::upstreams::UpstreamManager::from_env(),
+        ));
+        let srv = crate::upstreams::BridgeServer::start(mgr)?;
+        let guard = srv.mint_run_env(crate::upstreams::DEFAULT_MAX_CALLS_PER_RUN);
+        run_env.extend(guard.env_vars());
+        _scoped_bridge = Some((srv, guard));
+    }
+
+    let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let stdin_str = opts
+        .stdin_data
+        .as_deref()
+        .map(|b| String::from_utf8_lossy(b).into_owned());
+
+    let try_obj_jit = cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        && env::var("BOILER_NO_JIT").as_deref() != Ok("1")
+        && resolved_packs.is_empty();
+
+    if try_obj_jit {
+        fs::create_dir_all(&obj_dir)?;
+        let obj_path = obj_dir.join(format!("{hash}.o"));
+        let src_path = src_dir.join(format!("{hash}_obj.rs"));
+        let obj_cache_hit = !opts.no_cache && obj_path.exists();
+        let mut obj_healed = false;
+        let mut obj_compile_ms = 0.0f64;
+        let mut obj_heal_ms = 0.0f64;
+
+        if !obj_cache_hit {
+            let (c_ms, was_healed, h_ms) = compile_with_auto_heal(
+                &src_path,
+                &obj_path,
+                &wrapped_code,
+                &opts.display_name,
+                header_lines,
+                opts.release,
+                opts.auto_heal,
+                opts.backend,
+                &tc,
+                &resolved_packs,
+                EmitKind::Obj,
+            )?;
+            obj_compile_ms = c_ms;
+            obj_healed = was_healed;
+            obj_heal_ms = h_ms;
+        }
+
+        let abs_obj = fs::canonicalize(&obj_path).unwrap_or(obj_path);
+        let mut resp = worker.run_obj(
+            &abs_obj,
+            &cwd,
+            &opts.args,
+            stdin_str.as_deref(),
+            &run_env,
+            opts.no_cache,
+            opts.timeout_secs,
+            opts.max_output,
+        )?;
+        if !resp.jit_unsupported {
+            resp.stderr = remap_panic_locations(&resp.stderr, &opts.display_name, header_lines);
+            let timed_out = resp.exit_code == 124 && resp.stderr.contains("timed out");
+            if !opts.capture_output {
+                let _ = std::io::stdout().write_all(resp.stdout.as_bytes());
+                let _ = std::io::stderr().write_all(resp.stderr.as_bytes());
+            }
+            return Ok(RunResult {
+                exit_code: resp.exit_code,
+                stdout: if opts.capture_output {
+                    resp.stdout
+                } else {
+                    String::new()
+                },
+                stderr: if opts.capture_output {
+                    resp.stderr
+                } else {
+                    String::new()
+                },
+                cache_hit: obj_cache_hit,
+                healed: obj_healed,
+                timed_out,
+                compile_ms: obj_compile_ms,
+                heal_ms: obj_heal_ms,
+                exec_ms: resp.exec_ms,
+                total_ms: total_start.elapsed().as_secs_f64() * 1000.0,
+            });
+        }
+    }
+
+    let dylib_ext = if cfg!(target_os = "macos") {
+        "dylib"
+    } else if cfg!(target_os = "windows") {
+        "dll"
+    } else {
+        "so"
+    };
+    let dylib_path = dylib_dir.join(format!("{hash}.{dylib_ext}"));
+    let src_path = src_dir.join(format!("{hash}.rs"));
+
+    let cache_hit = !opts.no_cache && dylib_path.exists();
+    let mut healed = false;
+    let mut compile_ms = 0.0f64;
+    let mut heal_ms = 0.0f64;
+
+    if !cache_hit {
+        let (c_ms, was_healed, h_ms) = compile_with_auto_heal(
+            &src_path,
+            &dylib_path,
+            &wrapped_code,
+            &opts.display_name,
+            header_lines,
+            opts.release,
+            opts.auto_heal,
+            opts.backend,
+            &tc,
+            &resolved_packs,
+            EmitKind::Cdylib,
+        )?;
+        compile_ms = c_ms;
+        healed = was_healed;
+        heal_ms = h_ms;
+    }
+
+    let track_gain = opts.display_name != "<doctor>"
+        && opts.display_name != "<mem-sql>"
+        && env::var("BOILER_NO_GAIN").as_deref() != Ok("1");
+    let tel_path = track_gain.then(allocate_telemetry_file);
+    if let Some(ref tp) = tel_path {
+        if !run_env.iter().any(|(k, _)| k == "BOILER_TELEMETRY_FILE") {
+            run_env.push((
+                "BOILER_TELEMETRY_FILE".to_string(),
+                tp.to_string_lossy().into_owned(),
+            ));
+        }
+    }
+
+    let abs_dylib = fs::canonicalize(&dylib_path).unwrap_or(dylib_path);
+    let mut resp = worker.run_dylib(
+        &abs_dylib,
+        &cwd,
+        &opts.args,
+        stdin_str.as_deref(),
+        &run_env,
+        opts.timeout_secs,
+        opts.max_output,
+    )?;
+    resp.stderr = remap_panic_locations(&resp.stderr, &opts.display_name, header_lines);
+    let timed_out = resp.exit_code == 124 && resp.stderr.contains("timed out");
+    if !opts.capture_output {
+        let _ = std::io::stdout().write_all(resp.stdout.as_bytes());
+        let _ = std::io::stderr().write_all(resp.stderr.as_bytes());
+    }
+    let total_ms = total_start.elapsed().as_secs_f64() * 1000.0;
+    if let Some(ref tp) = tel_path {
+        let (input_bytes, _) = read_and_remove_telemetry(tp);
+        let out_b = resp.stdout.len();
+        crate::compact::record_gain_event(
+            &cache_root,
+            "run",
+            &opts.display_name,
+            input_bytes.max(out_b),
+            out_b,
+            total_ms,
+            cache_hit,
+        );
+    }
+
+    Ok(RunResult {
+        exit_code: resp.exit_code,
+        stdout: if opts.capture_output {
+            resp.stdout
+        } else {
+            String::new()
+        },
+        stderr: if opts.capture_output {
+            resp.stderr
+        } else {
+            String::new()
+        },
+        cache_hit,
+        healed,
+        timed_out,
+        compile_ms,
+        heal_ms,
+        exec_ms: resp.exec_ms,
+        total_ms,
+    })
+}
+
+/// Execute a Python snippet or `.py` file via `python3` or `uv run --with ...`.
+#[allow(clippy::too_many_arguments)]
+pub fn run_python_snippet(
+    code_or_file: &str,
+    is_inline: bool,
+    packages: &[String],
+    pass_args: &[String],
+    timeout_secs: u64,
+    max_output: usize,
+    stdin_data: Option<Vec<u8>>,
+    capture_output: bool,
+) -> Result<RunResult> {
+    let total_start = Instant::now();
+    let mut cmd = if packages.is_empty() {
+        let mut c = Command::new("python3");
+        if is_inline {
+            c.arg("-c").arg(code_or_file);
+        } else {
+            c.arg(code_or_file);
+        }
+        c
+    } else {
+        let uv_bin = env::var("BOILER_UV_BIN")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "uv".to_string());
+        let mut c = Command::new(&uv_bin);
+        c.arg("run").arg("--no-project");
+        for pkg in packages {
+            let trimmed = pkg.trim();
+            if !trimmed.is_empty() {
+                c.arg("--with").arg(trimmed);
+            }
+        }
+        c.arg("python");
+        if is_inline {
+            c.arg("-c").arg(code_or_file);
+        } else {
+            c.arg(code_or_file);
+        }
+        c
+    };
+
+    cmd.args(pass_args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if stdin_data.is_some() {
+        cmd.stdin(Stdio::piped());
+    }
+
+    let exec_start = Instant::now();
+    let mut child = cmd.spawn().context("failed to spawn Python / uv runner")?;
+
+    let t_in = if let Some(bytes) = stdin_data {
+        child.stdin.take().map(|mut pipe| {
+            thread::spawn(move || {
+                let _ = pipe.write_all(&bytes);
+            })
+        })
+    } else {
+        None
+    };
+
+    let mut out_pipe = child.stdout.take().context("missing stdout pipe")?;
+    let mut err_pipe = child.stderr.take().context("missing stderr pipe")?;
+    let t_out = thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = out_pipe.read_to_end(&mut buf);
+        buf
+    });
+    let t_err = thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = err_pipe.read_to_end(&mut buf);
+        buf
+    });
+
+    let (code, timed_out) = wait_with_timeout(child, timeout_secs)?;
+    if let Some(h) = t_in {
+        let _ = h.join();
+    }
+    let out_bytes = truncate_head_tail(&t_out.join().unwrap_or_default(), max_output);
+    let err_bytes = truncate_head_tail(&t_err.join().unwrap_or_default(), max_output);
+    let exec_ms = exec_start.elapsed().as_secs_f64() * 1000.0;
+    let total_ms = total_start.elapsed().as_secs_f64() * 1000.0;
+
+    if capture_output {
+        let mut stderr_s = String::from_utf8_lossy(&err_bytes).into_owned();
+        if timed_out {
+            if !stderr_s.is_empty() && !stderr_s.ends_with('\n') {
+                stderr_s.push('\n');
+            }
+            stderr_s.push_str(&format!("boiler: timed out after {timeout_secs}s"));
+        }
+        return Ok(RunResult {
+            exit_code: code,
+            stdout: String::from_utf8_lossy(&out_bytes).into_owned(),
+            stderr: stderr_s,
+            cache_hit: false,
+            healed: false,
+            timed_out,
+            compile_ms: 0.0,
+            heal_ms: 0.0,
+            exec_ms,
+            total_ms,
+        });
+    }
+
+    let _ = std::io::stdout().write_all(&out_bytes);
+    let _ = std::io::stderr().write_all(&err_bytes);
+    if timed_out {
+        eprintln!("boiler: timed out after {timeout_secs}s");
+    }
+    Ok(RunResult {
+        exit_code: code,
+        stdout: String::new(),
+        stderr: String::new(),
+        cache_hit: false,
+        healed: false,
+        timed_out,
+        compile_ms: 0.0,
+        heal_ms: 0.0,
+        exec_ms,
+        total_ms,
+    })
+}
+
+pub fn check_snippet(opts: CheckOptions) -> Result<CheckResult> {
+    let offline = env::var("BOILER_OFFLINE").ok().as_deref() == Some("1");
+    let pack_names = merge_pack_names(&opts.packs, &opts.code)?;
+    let resolved_packs = resolve_packs_for_run(&pack_names, offline)?;
+    let (wrapped_code, header_lines) = wrap_snippet_with_packs(&opts.code, &resolved_packs);
+    let cache_root = PathBuf::from(".boiler_cache");
+    let tc = resolve_toolchain(&cache_root)?;
+    let hash = fnv1a_64(wrapped_code.as_bytes());
+    let check_dir = cache_root.join("check");
+    fs::create_dir_all(&check_dir)?;
+
+    let src_path = check_dir.join(format!("{hash}_{}.rs", std::process::id()));
+    let meta_path = check_dir.join(format!("{hash}_{}.rmeta", std::process::id()));
+
+    let res = compile_with_auto_heal(
+        &src_path,
+        &meta_path,
+        &wrapped_code,
+        &opts.display_name,
+        header_lines,
+        opts.release,
+        opts.auto_heal,
+        opts.backend,
+        &tc,
+        &resolved_packs,
+        EmitKind::Metadata,
+    );
+    let _ = fs::remove_file(&meta_path);
+    let _ = fs::remove_file(&src_path);
+    let (compile_ms, healed, heal_ms) = res?;
+    Ok(CheckResult {
+        healed,
+        compile_ms,
+        heal_ms,
+    })
+}
+
+pub fn compile_source_to_bin_with_packs(
+    raw_code: &str,
+    display_name: &str,
+    out_bin: &Path,
+    release: bool,
+    auto_heal: bool,
+    packs: &[String],
+    backend: Backend,
+) -> Result<(f64, bool, f64)> {
+    let offline = env::var("BOILER_OFFLINE").ok().as_deref() == Some("1");
+    let pack_names = merge_pack_names(packs, raw_code)?;
+    let resolved_packs = resolve_packs_for_run(&pack_names, offline)?;
+    let (wrapped_code, header_lines) = wrap_snippet_with_packs(raw_code, &resolved_packs);
+    let cache_root = PathBuf::from(".boiler_cache");
+    let tc = resolve_toolchain(&cache_root)?;
+    let src_dir = cache_root.join("src");
+    fs::create_dir_all(&src_dir)?;
+
+    if let Some(parent) = out_bin.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+
+    let hash = fnv1a_64(wrapped_code.as_bytes());
+    let src_path = src_dir.join(format!("{hash}.rs"));
+
+    let res = compile_with_auto_heal(
+        &src_path,
+        out_bin,
+        &wrapped_code,
+        display_name,
+        header_lines,
+        release,
+        auto_heal,
+        backend,
+        &tc,
+        &resolved_packs,
+        EmitKind::Bin,
+    )?;
+    set_executable_permissions(out_bin)?;
+    Ok(res)
+}
+
+pub fn compile_source_to_bin(
+    raw_code: &str,
+    display_name: &str,
+    out_bin: &Path,
+    release: bool,
+    auto_heal: bool,
+    backend: Backend,
+) -> Result<(f64, bool, f64)> {
+    compile_source_to_bin_with_packs(
+        raw_code,
+        display_name,
+        out_bin,
+        release,
+        auto_heal,
+        &[],
+        backend,
+    )
+}
+
+pub fn build_snippet(opts: BuildOptions) -> Result<BuildResult> {
+    let (compile_ms, healed, heal_ms) = compile_source_to_bin_with_packs(
+        &opts.code,
+        &opts.display_name,
+        &opts.out_path,
+        opts.release,
+        opts.auto_heal,
+        &opts.packs,
+        opts.backend,
+    )?;
+    Ok(BuildResult {
+        out_path: opts.out_path,
+        healed,
+        compile_ms,
+        heal_ms,
+    })
+}
+
+pub fn sanitize_state_key(key: &str) -> Result<String> {
+    if key.is_empty() {
+        bail!("state key must not be empty");
+    }
+    Ok(key
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect())
+}
+
+fn default_state_dir() -> PathBuf {
+    PathBuf::from(".boiler_cache/state")
+}
+
+pub fn state_list_in(state_dir: &Path) -> Result<Vec<String>> {
+    if !state_dir.exists() {
+        return Ok(Vec::new());
+    }
+    let mut keys = Vec::new();
+    for e in fs::read_dir(state_dir)?.flatten() {
+        let p = e.path();
+        if p.extension().and_then(|s| s.to_str()) == Some("json") {
+            if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                keys.push(stem.to_string());
+            }
+        }
+    }
+    keys.sort();
+    Ok(keys)
+}
+
+pub fn state_list() -> Result<Vec<String>> {
+    state_list_in(&default_state_dir())
+}
+
+pub fn state_get_in(state_dir: &Path, key: &str) -> Result<String> {
+    let k = sanitize_state_key(key)?;
+    let path = state_dir.join(format!("{k}.json"));
+    fs::read_to_string(&path).with_context(|| format!("failed to read state `{k}`"))
+}
+
+pub fn state_get(key: &str) -> Result<String> {
+    state_get_in(&default_state_dir(), key)
+}
+
+pub fn state_set_in(state_dir: &Path, key: &str, val: &Value) -> Result<String> {
+    let k = sanitize_state_key(key)?;
+    fs::create_dir_all(state_dir)?;
+    let pretty = serde_json::to_string_pretty(val)?;
+    fs::write(state_dir.join(format!("{k}.json")), pretty)?;
+    Ok(k)
+}
+
+pub fn state_set(key: &str, val: &Value) -> Result<String> {
+    state_set_in(&default_state_dir(), key, val)
+}
+
+pub fn state_delete_in(state_dir: &Path, key: &str) -> Result<String> {
+    let k = sanitize_state_key(key)?;
+    let path = state_dir.join(format!("{k}.json"));
+    if !path.exists() {
+        bail!("state `{k}` not found");
+    }
+    fs::remove_file(&path)?;
+    Ok(k)
+}
+
+pub fn state_delete(key: &str) -> Result<String> {
+    state_delete_in(&default_state_dir(), key)
+}
+
+pub fn state_clear_in(state_dir: &Path) -> Result<usize> {
+    if !state_dir.exists() {
+        return Ok(0);
+    }
+    let mut removed = 0usize;
+    for e in fs::read_dir(state_dir)?.flatten() {
+        let p = e.path();
+        if p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("json") {
+            fs::remove_file(p)?;
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
+pub fn state_clear() -> Result<usize> {
+    state_clear_in(&default_state_dir())
+}
+
+pub fn dir_stats(dir: &Path) -> (usize, u64) {
+    let mut count = 0usize;
+    let mut bytes = 0u64;
+    if let Ok(entries) = fs::read_dir(dir) {
+        for e in entries.flatten() {
+            if let Ok(m) = e.metadata() {
+                if m.is_file() {
+                    count += 1;
+                    bytes += m.len();
+                }
+            }
+        }
+    }
+    (count, bytes)
+}
+
+pub fn rustc_version_string(rustc_bin: &Path) -> String {
+    Command::new(rustc_bin)
+        .arg("--version")
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
+pub fn collect_info_json(cache_root: &Path) -> Result<Value> {
+    let (bins, bin_bytes) = dir_stats(&cache_root.join("bins"));
+    let (srcs, src_bytes) = dir_stats(&cache_root.join("src"));
+    let (tools, tool_bytes) = dir_stats(&cache_root.join("tools"));
+    let tc = resolve_toolchain(cache_root)?;
+    let rustc_ver = rustc_version_string(&tc.rustc_bin);
+    let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let stack = crate::tools::detect_project_stack(&cwd);
+    let relevant_tools: Vec<Value> = crate::tools::search_tools(None, None, &cwd)
+        .unwrap_or_default()
+        .into_iter()
+        .take(10)
+        .map(|t| t.to_json_value())
+        .collect();
+    let packs_json: Vec<Value> = crate::packs::list_packs(None)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(p, built)| p.to_json_value(built))
+        .collect();
+    let upstreams_json: Vec<Value> = crate::upstreams::load_all_upstreams()
+        .values()
+        .map(|u| u.to_summary_json())
+        .collect();
+    Ok(serde_json::json!({
+        "boiler_version": crate::docs::VERSION,
+        "toolchain_source": tc.source,
+        "rustc_version": rustc_ver,
+        "rustc_bin": tc.rustc_bin.display().to_string(),
+        "prelude_dir": tc.prelude_dir.display().to_string(),
+        "sysroot_lib_dir": tc.sysroot_lib_dir.display().to_string(),
+        "cache_dir": cache_root.display().to_string(),
+        "cache_bins": bins,
+        "cache_bin_bytes": bin_bytes,
+        "cache_sources": srcs,
+        "cache_source_bytes": src_bytes,
+        "saved_tools": tools,
+        "saved_tool_bytes": tool_bytes,
+        "detected_stack": stack,
+        "relevant_tools": relevant_tools,
+        "packs": packs_json,
+        "upstreams": upstreams_json,
+        "crates": crate::docs::BUNDLED_CRATES,
+        "helpers": crate::docs::BUNDLED_HELPERS,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_strip_shebang_preserves_lines() {
+        let input = "#!/usr/bin/env boiler\nlet x = 1;\nprintln!(\"{x}\");";
+        let out = strip_shebang(input);
+        assert_eq!(out, "//\nlet x = 1;\nprintln!(\"{x}\");");
+        assert_eq!(out.lines().count(), input.lines().count());
+    }
+
+    #[test]
+    fn test_wrap_sync_and_async_header_lines() {
+        let sync = "let x = 1;";
+        let (ws, hs) = wrap_snippet(sync);
+        assert_eq!(hs, 3);
+        assert_eq!(ws.lines().nth(3), Some("let x = 1;"));
+
+        let async_src = "tokio::time::sleep(Duration::from_millis(1)).await;";
+        let (wa, ha) = wrap_snippet(async_src);
+        assert_eq!(ha, 4);
+        assert_eq!(
+            wa.lines().nth(4),
+            Some("tokio::time::sleep(Duration::from_millis(1)).await;")
+        );
+
+        let full = "fn main() { println!(\"hi\"); }";
+        let (wf, hf) = wrap_snippet(full);
+        assert_eq!(hf, 0);
+        assert_eq!(wf, full);
+    }
+
+    #[test]
+    fn test_rewrite_std_env_args_only_standalone_paths() {
+        let shim = "::boiler_prelude::__boiler_std_args()";
+        assert_eq!(
+            rewrite_std_env_args("let a = std::env::args().nth(1);"),
+            format!("let a = {shim}.nth(1);")
+        );
+        assert_eq!(
+            rewrite_std_env_args("env::args().len()"),
+            format!("{shim}.len()")
+        );
+        assert_eq!(
+            rewrite_std_env_args("(::std::env::args())"),
+            format!("({shim})")
+        );
+        for keep in [
+            "my_env::args()",
+            "mystd::env::args()",
+            "foo::env::args()",
+            "std::env::args_os()",
+            "args()",
+        ] {
+            assert_eq!(rewrite_std_env_args(keep), keep);
+        }
+        // strings, raw strings, char literals and comments are not code
+        let src = "let s = \"std::env::args() \\\" env::args()\"; // env::args()\n\
+                   let r = r#\"env::args()\"#; /* env::args() */ let c = '\"';\n\
+                   let a = env::args();";
+        let out = rewrite_std_env_args(src);
+        assert_eq!(out.matches(shim).count(), 1, "{out}");
+        assert!(out.ends_with(&format!("let a = {shim};")), "{out}");
+        let (wrapped, _) = wrap_snippet_cdylib("let x = env::args().nth(1);", &[]).unwrap();
+        assert!(wrapped.contains(shim));
+        // plain binaries keep the real argv
+        let (bin, _) = wrap_snippet("let x = env::args().nth(1);");
+        assert!(!bin.contains(shim));
+    }
+
+    #[test]
+    fn test_remap_diagnostics_line_numbers() {
+        let src = Path::new("/tmp/.boiler_cache/src/abc.rs");
+        let json = r#"{"rendered":"unused","children":[{"children":[],"code":null,"level":"help","message":"consider mut","rendered":null,"spans":[]}],"code":{"code":"E0384","explanation":null},"level":"error","message":"cannot assign twice to immutable variable `x`","spans":[{"byte_end":90,"byte_start":89,"column_end":5,"column_start":1,"expansion":null,"file_name":"/tmp/.boiler_cache/src/abc.rs","is_primary":true,"label":null,"line_end":5,"line_start":5,"suggested_replacement":null,"suggestion_applicability":null,"text":[{"highlight_end":5,"highlight_start":1,"text":"x = 2;"}]}]}"#;
+        let out = format_remapped_diagnostics(json, src, "my_script.rs", 3);
+        assert!(out.contains("my_script.rs:2:1: error[E0384]: cannot assign twice"));
+        assert!(out.contains("x = 2;"));
+        assert!(out.contains("= help: consider mut"));
+    }
+
+    #[test]
+    fn test_remap_panic_locations_to_snippet_lines() {
+        let err = "pre\nthread 'main' (42) panicked at .boiler_cache/src/boiler_1b02_obj_907_0.rs:6:73:\n\
+                   called `Option::unwrap()` on a `None` value\n\
+                   thread 'main' panicked at /rustc/x/library/core/src/str/mod.rs:9:1:\nboom\n";
+        let out = remap_panic_locations(err, "my.rs", 5);
+        assert!(
+            out.contains("(42) panicked at my.rs:1:73:\ncalled"),
+            "{out}"
+        );
+        // locations outside the snippet are left alone
+        assert!(
+            out.contains("panicked at /rustc/x/library/core/src/str/mod.rs:9:1:"),
+            "{out}"
+        );
+        assert_eq!(
+            remap_panic_locations("no panic here", "my.rs", 5),
+            "no panic here"
+        );
+    }
+
+    #[test]
+    fn test_apply_multi_span_fixes() {
+        let code = "let a = 0; let b = 0; a += 1; b += 1;";
+        let fixes = vec![
+            FixSpan {
+                byte_start: 15,
+                byte_end: 15,
+                replacement: "mut ".to_string(),
+            },
+            FixSpan {
+                byte_start: 4,
+                byte_end: 4,
+                replacement: "mut ".to_string(),
+            },
+        ];
+        let healed = apply_fixes(code, fixes).unwrap();
+        assert_eq!(healed, "let mut a = 0; let mut b = 0; a += 1; b += 1;");
+    }
+
+    #[test]
+    fn test_truncate_head_tail() {
+        let small = b"hello world";
+        assert_eq!(truncate_head_tail(small, 50), small);
+
+        let big = vec![b'a'; 1000];
+        let truncated = truncate_head_tail(&big, 200);
+        let text = String::from_utf8(truncated).unwrap();
+        assert!(text.contains("... [truncated 800 bytes] ..."));
+        assert!(text.len() <= 210);
+    }
+
+    #[test]
+    fn test_truncate_utf8_boundaries() {
+        let mut s = String::new();
+        for _ in 0..200 {
+            s.push_str("🚀é");
+        }
+        let truncated = truncate_head_tail(s.as_bytes(), 150);
+        assert!(String::from_utf8(truncated).is_ok());
+    }
+
+    #[test]
+    fn test_validate_tool_name() {
+        assert!(validate_tool_name("my_tool-1").is_ok());
+        assert!(validate_tool_name("").is_err());
+        assert!(validate_tool_name("../evil").is_err());
+        assert!(validate_tool_name("a/b").is_err());
+        assert!(validate_tool_name("foo bar").is_err());
+    }
+
+    #[test]
+    fn test_backend_parsing() {
+        assert_eq!(
+            Backend::from_env_or_str(Some("auto")).unwrap(),
+            Backend::Auto
+        );
+        assert_eq!(
+            Backend::from_env_or_str(Some("llvm")).unwrap(),
+            Backend::Llvm
+        );
+        assert_eq!(
+            Backend::from_env_or_str(Some("Cranelift")).unwrap(),
+            Backend::Cranelift
+        );
+        assert!(Backend::from_env_or_str(Some("gcc")).is_err());
+    }
+
+    #[test]
+    fn test_state_crud_and_sanitize() {
+        assert!(sanitize_state_key("").is_err());
+        assert_eq!(sanitize_state_key("my/key:1").unwrap(), "my_key_1");
+
+        let dir = std::env::temp_dir().join(format!("boiler_state_unit_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+
+        assert!(state_list_in(&dir).unwrap().is_empty());
+        let val = serde_json::json!({"ok": true, "n": 42});
+        assert_eq!(state_set_in(&dir, "cfg.main", &val).unwrap(), "cfg_main");
+        assert_eq!(state_list_in(&dir).unwrap(), vec!["cfg_main"]);
+        let raw = state_get_in(&dir, "cfg.main").unwrap();
+        assert!(raw.contains("42"));
+        assert_eq!(state_delete_in(&dir, "cfg.main").unwrap(), "cfg_main");
+        assert!(state_delete_in(&dir, "cfg.main").is_err());
+
+        state_set_in(&dir, "a", &serde_json::json!(1)).unwrap();
+        state_set_in(&dir, "b", &serde_json::json!(2)).unwrap();
+        assert_eq!(state_clear_in(&dir).unwrap(), 2);
+        assert!(state_list_in(&dir).unwrap().is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_check_safety_policy_ignores_comments_and_strings() {
+        let harmless = "// fs::write(\"foo\", b\"x\")\nlet s = \"Command::new(rm) http_get_sync\";\nprintln!(\"{s}\");";
+        assert!(check_safety_policy(harmless, true, true, false).is_ok());
+
+        assert!(check_safety_policy("fs::write(\"a\", b\"x\")?;", true, false, false).is_err());
+        assert!(check_safety_policy("write_text(\"a\", \"x\")?;", true, false, false).is_err());
+        assert!(check_safety_policy("Command::new(\"ls\");", false, false, true).is_err());
+        assert!(
+            check_safety_policy("fetch_md(\"https://example.com\")?;", false, true, false).is_err()
+        );
+    }
+}

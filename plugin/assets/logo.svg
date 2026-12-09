@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <style>:root{color:#141413}@media(prefers-color-scheme:dark){:root{color:#F3F1EB}}</style>
+  <!-- 42: Tight Optical b\ (Puzzle-Lock Kerning) -->
+  <path fill-rule="evenodd" clip-rule="evenodd" d="M8 10H17V26H23A14 14 0 0 1 23 54H8V10ZM17 35V45H23A5 5 0 0 0 23 35H17Z" fill="currentColor"/>
+  <path d="M29 10H38L54 54H45L29 10Z" fill="#D9441A"/>
+</svg>

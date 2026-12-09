@@ -1,0 +1,161 @@
+<p align="center">
+  <img src="landing/assets/logo.svg" alt="Boiler logo" width="72" height="72" />
+</p>
+
+<h1 align="center">Boiler (<code>boiler</code> / <code>boil</code> / <code>bl</code>)</h1>
+
+<p align="center">
+  Preheated local tools, direct SQL over files, and cleaner AI output — with zero package setup.
+</p>
+
+<p align="center">
+  <a href="https://github.com/BALOTIAS/boiler/actions/workflows/ci.yml"><img src="https://github.com/BALOTIAS/boiler/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/BALOTIAS/boiler/releases/latest"><img src="https://img.shields.io/github/v/release/BALOTIAS/boiler" alt="Latest Release" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT" /></a>
+</p>
+
+<p align="center">
+  <a href="https://boiler.sh/">Website &amp; Benchmarks</a> ·
+  <a href="#quick-start">Quick Start</a> ·
+  <a href="examples/README.md">Examples</a>
+</p>
+
+Boiler (`boiler`, `boil`, `bl`) gives CLI workflows and AI coding assistants preheated native tools out of the box, without virtual environments, throwaway Cargo manifests, or noisy logs burning your budget:
+
+- **Zero setup:** Open spreadsheets, PowerPoint, PDFs, Word docs, server logs, CSV/JSON/YAML, HTTP endpoints, and SQLite directly (`57` bundled crates, `153` helpers).
+- **Preheated speed:** `0.20 ms` warm MCP execution (`2.84 ms` CLI daemon, `~137 ms` cold), up to `14.6×` faster than Python on large files.
+- **Lower AI bills:** Direct file SQL and automatic output compaction (coexists cleanly with [`rtk`](https://github.com/rtk-ai/rtk)) cut a 5-task agent workflow from `$3.30` to `$0.51` (`-84.5%`) on Sonnet, tracked across `run`, `mem`, `plate`, and `exec` via `boiler gain`.
+- **Safe & compounding:** Run untrusted scripts with `--read-only`, `--dry-run` (diff preview), or `--no-net`, and save reusable **plates** in `.boiler/plates/` (`boiler plate install starter`, or `boiler tool` alias).
+
+## Quick Start
+
+Install from the [latest release](https://github.com/BALOTIAS/boiler/releases/latest) (macOS & Linux auto-fetch the private toolchain bundle):
+
+**macOS** (Apple Silicon & Intel)
+```bash
+curl -fsSL https://github.com/BALOTIAS/boiler/releases/latest/download/install.sh | sh
+```
+
+**Linux** (x86_64 & arm64)
+```bash
+curl -fsSL https://github.com/BALOTIAS/boiler/releases/latest/download/install.sh | sh
+```
+
+**Windows** (PowerShell, x86_64)
+```powershell
+irm https://github.com/BALOTIAS/boiler/releases/latest/download/install.ps1 | iex
+```
+
+Then connect your AI coding agents (Claude Code, Cursor, Codex, Antigravity, Gemini CLI):
+
+```bash
+boiler init --agents
+```
+
+Or build from source:
+
+```bash
+git clone git@github.com:BALOTIAS/boiler.git && cd boiler
+./scripts/build.sh
+./target/release/boiler init --agents
+```
+
+Every install provides all three CLI names (`boiler`, `boil`, `bl`). Run an inline snippet, query any spreadsheet/log with SQL, or install starter plates (`plate` is primary; `tool` works as an alias):
+
+```bash
+# 1. Inspect code/git safely with --read-only
+boiler run --read-only -e 'println!("{:?}", git_hot_files(30, 5)?);'
+
+# 2. Query files directly in named resident SQLite sessions (no compile)
+boil mem --session logs sql --load data.xlsx@* "SELECT _sheet, COUNT(*) FROM data GROUP BY _sheet"
+
+# 3. Install built-in starter plates (repo-health, log-triage, dep-audit, json-diff, env-check)
+bl plate install starter && bl plate repo-health
+```
+
+## Why Boiler?
+
+| Without Boiler | With Boiler |
+| :--- | :--- |
+| Spend turns installing `pip` packages or fixing virtualenvs | Preheated core opens Excel, PDF, Word, logs, and configs immediately |
+| Repetitive test passes & diff context burn AI budget | Trims noisy output automatically while keeping full logs on disk |
+| Large files stall or require flagship reasoning models | Built-in SQL & auto-heal let lighter models finish for far less |
+| One-off scripts disappear after each session | Saved checks compound as plates in `.boiler/plates/` across your team |
+
+## Benchmarks
+
+*10-core Apple Silicon (`rustc 1.96.0`, Python 3.11) and headless Claude Code evaluations (`agent_evals/`, 5 multi-step tasks).*
+
+### AI Agent Workflow (5 multi-step tasks)
+
+| Setup | Wall time | Output tokens | Session bill | Accuracy |
+| :--- | :---: | :---: | :---: | :---: |
+| Vanilla Python & shell (Fable) | `285.7 s` | `31,297` | `$3.30` | `36 / 36` |
+| Boiler (Fable, mean of 2 runs) | `216.5 s` | `22,753` | `$2.52` | `36 / 36` |
+| **Boiler (Sonnet fast tier)** | **`120.9 s`** (`2.36×` faster) | **`16,578`** | **`$0.51`** (`-84.5%`) | `33 / 36` *(exact numbers)* |
+
+### Runtime & Output Compaction
+
+| Workload | Baseline | Boiler | Gain |
+| :--- | :---: | :---: | :---: |
+| Cached repeat check (59 KB) | `20.6 ms` (Python) | `0.20 ms` (warm MCP) | **`103×` faster** |
+| 50k CSV group-by across turns | `49.6 ms` (reparse) | `9.55 ms` (`boiler_mem`) | **`5.2×` faster** |
+| JSONL PII anonymizer (500k rows) | `2,625.4 ms` (Python) | `179.6 ms` (`boiler` parallel) | **`14.6×` faster** |
+| `pytest` chatter compaction | `7,803 B` raw | `256 B` (`boiler exec`) | **`-96.7%` bytes** |
+
+---
+
+## Reference (Expand for Details)
+
+<details>
+<summary><strong>CLI Commands</strong> — <code>boiler run</code>, <code>boiler mem</code>, <code>boiler plate</code>, <code>boiler exec</code>, <code>boiler hook</code>, and more</summary>
+
+| Command | Purpose |
+| :--- | :--- |
+| `boiler run [<file> \| - \| -e <code>]` | Compile (`MAP_JIT`), cache, auto-heal, and run Rust (`--read-only`, `--dry-run`, `--no-net`) or Python (`--py`) |
+| `boiler mem [--session <name>] <sql \| inspect \| load \| sessions>` | Zero-compile SQLite analytics over `jsonl`, `csv`, `tsv`, `xlsx@*`, `pptx:`, `logs:`, `fs:`, `text:`, `pdf:`, `docx:`, `env:` |
+| `boiler plate <catalog \| install \| list \| search \| save \| run>` | Install starter packs (`starter`, `repo`, `ops`) or manage reusable plates in `.boiler/plates/` (`tool` works as alias) |
+| `boiler pack <list \| add \| build \| export \| install>` | Extend Boiler with opt-in companion crate packs & binary wheels |
+| `boiler exec [--raw] [--] <cmd>` & `boiler gain [--since 24h]` | Strip noisy CLI output and track byte/token savings across `run`, `mem`, `plate`, and `exec` |
+| `boiler hook <status \| install \| uninstall \| rewrite>` | Opt-in Claude Code Bash hook; auto-detects `PATH`, Claude Code, and Antigravity [`rtk`](https://github.com/rtk-ai/rtk) hooks |
+| `boiler upstream <list \| search \| inspect \| add \| import>` | Bridge external stdio/HTTP MCP servers for in-Rust `mcp_call` loops |
+| `boiler check` / `boiler build` / `boiler watch` | Type-check, build standalone `-O3` binaries, or re-run scripts/plates live on file save |
+| `boiler mcp` | Start stdio MCP server backed by warm `boiler_worker` |
+| `boiler doctor` / `boiler docs [query]` | Run 10 toolchain & smoke checks, or search built-in helpers |
+| `boiler init [--agents] [--dry-run]` / `boiler setup [--auto]` | Connect AI agents (`--claude`, `--cursor`, `--codex`, `--antigravity`, `--gemini`) or install private toolchains |
+
+</details>
+
+<details>
+<summary><strong>AI Agent Integrations & MCP Tools</strong> — Antigravity, Claude Code, Codex, Cursor, OpenCode, Claude Desktop</summary>
+
+Running `./scripts/install-plugin.sh` installs the universal skills (`~/.agents/skills/`) and configures MCP servers for every detected agent on your machine (**Antigravity**, **Claude Code**, **OpenAI Codex CLI/App**, **Cursor**, **OpenCode**, and **Claude Desktop**).
+
+**MCP tools exposed by `boiler mcp`:**
+- `boiler_run` — Warm worker execution (`~0.20 ms` repeat), `run_id` incremental patching, auto-heal v2, compact output (`compact: true`), and `save_as` plate creation.
+- `boiler_mem` — Zero-compile SQLite inspector (`inspect`, `sql`, `queries` + `out="report.json"` or `.svg` charts) and live KV store.
+- `boiler_plate` (alias: `boiler_tool`), `boiler_pack`, `boiler_upstream`, `boiler_state`, `boiler_info`, plus dynamic `boiler_user_*` tools from `.boiler/plates/`.
+
+See the full [Plugin README](plugin/README.md) for per-client configuration paths and details.
+
+</details>
+
+<details>
+<summary><strong>Bundled Capabilities (57 Crates, 153 Helpers) & Examples</strong></summary>
+
+Every script can call built-in helpers or reference any bundled crate directly by path (`csv::`, `toml_edit::`, `chrono::`, `regex::`) without editing `Cargo.toml`:
+
+- **Files & Office:** `read`, `write`, `write_text`, `files`, `glob_files`, `walk_repo`, `xlsx_rows`, `xlsx_write`, `pdf_text`, `docx_text`, `pptx_slides`/`pptx_text`, `img_info`/`img_resize`, `mmap_file`
+- **Code & Git Analysis:** `code_symbols`, `code_imports`, `code_outline`, `code_find_refs`, `git_status`, `git_diff_files`, `git_log`, `git_blame_lines`, `git_hot_files`
+- **Data, Logs & Security:** `json_file`, `summarize_json`, `jsonl_file`, `parse_log_line`, `yaml_to_json`, `toml_set`, `csv_records`, `xml_texts`, `dotenv_file`, `scan_secrets`, `redact_secrets`/`redact_pii`, `minijinja`
+- **Stats, SQL & Text:** `par_read_files`, `regex_cached`, `grep`, `diff`, `table`, `counter`, `top_n`, `mean_std`, `percentile`, `sqlite_memory`, `svg_bar_chart`, `svg_line_chart`
+- **Web, Net & Archive:** `fetch_md`, `html_to_md`, `html_tables`, `http_bench`, `port_open`, `dns_lookup`, `http_get`/`http_post_json`, `jwt_decode`, `sha256_hex`, `blake3_hex`, `gzip_compress`, `zstd_compress`
+- **Polyglot & Interop:** `cmd_compact`, `mcp_call` (Local Code Mode), `py_run` / `py_json` (`uv` escape hatch for PyPI/ML), `local_llm`
+
+Browse the complete helper index in [helpers.md](plugin/skills/boiler/references/helpers.md) or run the examples in [examples/README.md](examples/README.md).
+
+</details>
+
+---
+
+[Website](https://boiler.sh/) · [Examples](examples/README.md) · [Plugin Docs](plugin/README.md) · [Helper Reference](plugin/skills/boiler/references/helpers.md) · [Roadmap](ROADMAP.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT License](LICENSE)

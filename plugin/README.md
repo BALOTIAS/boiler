@@ -1,0 +1,47 @@
+# Boiler Plugin
+
+Packages the **Boiler (`boiler` / `boil` / `bl`)** MCP server (`boiler_mcp`) along with two complementary skills:
+- `boiler` — Execute native multi-core scripts, zero-compile SQLite analytics, reusable plates (`.boiler/plates/`), and crate packs using the 57-crate / 153-helper prelude (`0.20 ms` warm MCP, `2.84 ms` workspace CLI daemon, `~137 ms` cold Mach-O `MAP_JIT`).
+- `boiler-authoring` — Best practices and starter templates for designing reusable `.boiler/plates/`, companion `.boiler/packs/`, and Boiler-powered `SKILL.md` skills.
+
+## When to Use Boiler
+
+- **Default to `boiler` / `boiler_run`** for both quick repo checks/verifications (`0.20 ms` warm MCP, `2.84 ms` workspace-scoped CLI daemon, `~137 ms` cold Mach-O `MAP_JIT`) and heavy multi-core workloads — large log/JSONL/CSV transforms, whole-repo parallel audits (`rayon`, `regex_cached`), repeated verification plates (`boiler plate` or `tool` alias / `boiler_user_*`), SIMD `zlib-rs` gzip compression, live SQLite (`boiler_mem` / `boiler mem`), or tasks needing Excel/Word/PDF, images, Jinja2 (`minijinja`), exact `Decimal` math, comment-preserving `toml_edit`, DOM XML, IANA timezones, `encoding_rs`, `aho-corasick`, HTTP+TLS, YAML, JSON5, HTML scraping, zstd, BLAKE3, HMAC, or optional `local_llm` calls without Python `venv`/`pip` setup (atomic multi-agent cache & workspace-isolated daemons).
+- **Use shell builtins or Python (`boiler --py --with ...`) only** for trivial one-line shell lookups (`git status`, single `rg` query) or third-party PyPI / ML libraries (`numpy`, `pandas`, `torch`, `scipy`).
+
+## Supported AI Agents & Install
+
+`scripts/install-plugin.sh` installs the universal skill (`~/.agents/skills/boiler/SKILL.md`) plus MCP & skill integrations for every detected agent on your machine:
+
+```bash
+# Quickest: install prebuilt release + configure agents
+boiler init --agents
+
+# Or build from source and install skills/MCP config
+./scripts/build.sh
+./scripts/install-plugin.sh
+```
+
+Supported targets (auto-detected by default, or selectable via `--all`, `--antigravity`, `--claude`, `--codex`, `--opencode`, `--cursor`, `--claude-desktop`):
+
+- **Antigravity:** `~/.gemini/config/plugins/boiler/` (`boiler_mcp` + `boiler` skill)
+- **Claude Code:** `~/.claude/skills/boiler` + user-scope `claude mcp add boiler`
+- **OpenAI Codex (CLI / App):** `~/.codex/skills/boiler` + `[mcp_servers.boiler]` in `~/.codex/config.toml`
+- **OpenCode:** `~/.agents/skills/boiler/SKILL.md` + `mcp.boiler` in `~/.config/opencode/opencode.json`
+- **Cursor:** `~/.cursor/skills/boiler` + `mcpServers.boiler` in `~/.cursor/mcp.json`
+- **Claude Desktop:** `mcpServers.boiler` in `claude_desktop_config.json`
+
+> **Note on ChatGPT (web/desktop):** ChatGPT Developer Mode Connectors currently require a remote HTTPS MCP endpoint rather than a local stdio executable. For OpenAI coding workflows locally, use **Codex CLI / App** above.
+
+## Tools Provided via `boiler mcp`
+
+The `initialize` result also returns `instructions` (under 2,000 chars: use `boiler` instead of `python3`/`node`/`bash` scripts for any scripting task, snippet rules, relative paths, the core helper signatures, and the `boiler_mem` loaders plus `queries` + `out`) that clients add to the agent system prompt. `boiler_run` and `boiler_mem` declare `_meta["anthropic/alwaysLoad"]` so Claude Code loads them upfront instead of deferring them behind `ToolSearch`. Every bundled crate is nameable by path in snippets (`regex::Regex::new(..)`, `url::Url::parse(..)`), `#[derive(Serialize, Deserialize)]` works as-is, and args after the script pass through like `python3` (`boiler run triage.rs logs/app.jsonl --dry-run`; `--` forces the rest). `boiler --py ...` / `boiler --with numpy script.py` work as `boiler run ...`. A snippet panic prints its message with the snippet `file:line:col` and exits 101 in every path, and the warm worker keeps running.
+
+- `boiler_run` — Compile (`~137 ms` cold Mach-O `MAP_JIT`) and execute Rust natively via warm `boiler_worker` (speculatively pre-warmed on MCP `initialize`, `~0.20–10 ms` MCP / `~2.84 ms` CLI daemon) with incremental `run_id` + `patch` edits, safety rails (`read_only`, `dry_run`, `no_net`), default noisy-output compaction (`compact: true`, archiving overflow to `.boiler_cache/outputs/` and compatible with `rtk`), auto-heal v2, `--save-as`, or `lang="python"` dispatch. (`boiler watch` reruns scripts/plates on file save.)
+- `boiler_plate` — (Alias: `boiler_tool`) List, search, inspect source (`show`), save, promote across scopes (`project`/`local`/`global`), install built-in starter packs (`boiler plate install starter`), remove, or run saved native plates.
+- `boiler_pack` — Manage, build, and create companion crate packs / helper modules (`project`/`.boiler/packs` or `global`; external crates.io gated cleanly unless `BOILER_ALLOW_MCP_PACK_ADD=1`).
+- `boiler_upstream` — Local Code Mode discovery (`list`, `search`, `inspect`) across upstream stdio & HTTP MCP servers callable via `mcp_call()` inside `boiler_run`.
+- `boiler_user_*` — Dynamic MCP tools auto-registered from your saved `project`, `local`, and `global` plates (`notifications/tools/list_changed`). A `save_as` or `boiler_plate(action="save")` result also names the shell re-run command (`boiler plate run <name> [args]`), so a later turn needs no lookup.
+- `boiler_mem` — Zero-compile SQLite analytics (`inspect`, `path`/`load` incl. `fs:`, `text:`, `pptx:`, `logs:`, `pdf:`, `docx:`, `env:` parallel scans, `filter_regex`, `index`, `queries` + `out="report.json"` (a 1-row 1-column JSON object/array is emitted parsed), `out="chart.svg"` + `title`, `percentile`, `median`, `stddev`, `REGEXP`, `sha256`, `html_*`, `tables`) and live in-RAM KV/named-session store returning compact JSON. SQL errors carry the SQLite reason plus the loaded tables and columns.
+- `boiler_state` — Inspect or mutate persistent `.boiler_cache/state` JSON entries shared with `store()` / `load()`.
+- `boiler_info` — With `query`: one line per matching helper signature, SQL function, or loader (up to 15) plus matching crate names. Without: active `rustc`, toolchain source, detected repo stack, relevant saved plates, cache usage, and bundled crates/helpers (compact JSON).

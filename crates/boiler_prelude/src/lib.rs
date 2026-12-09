@@ -1028,7 +1028,7 @@ pub fn zip_list(path: impl AsRef<Path>) -> Result<Vec<String>> {
     let mut names = Vec::with_capacity(archive.len());
     for i in 0..archive.len() {
         let entry = archive.by_index(i)?;
-        names.push(entry.name().to_string());
+        names.push(entry.name()?.into_owned());
     }
     Ok(names)
 }
@@ -1117,12 +1117,12 @@ pub fn rand_range(low: i64, high: i64) -> i64 {
     if low >= high {
         return low;
     }
-    rand::Rng::gen_range(&mut rand::thread_rng(), low..high)
+    rand::RngExt::random_range(&mut rand::rng(), low..high)
 }
 
 /// Generate a uniform random `f64` in `[0.0, 1.0)`.
 pub fn rand_f64() -> f64 {
-    rand::Rng::gen::<f64>(&mut rand::thread_rng())
+    rand::RngExt::random::<f64>(&mut rand::rng())
 }
 
 /// List sheet names inside an Excel or ODS workbook (`.xlsx`, `.xls`, `.xlsb`, `.ods`).
@@ -1296,16 +1296,22 @@ pub fn fuzzy_score(a: &str, b: &str) -> f64 {
     strsim::jaro_winkler(a, b)
 }
 
+fn encode_qr(data: &str) -> Result<qrcode::QrCode> {
+    qrcode::QrCode::new(data.as_bytes()).map_err(|e| anyhow!("failed to encode QR data: {e:?}"))
+}
+
 /// Render a QR code as an SVG string.
 pub fn qr_svg(data: &str) -> Result<String> {
-    let code = qrcode::QrCode::new(data.as_bytes()).context("failed to encode QR data")?;
-    Ok(code.render::<qrcode::render::svg::Color>().build())
+    Ok(encode_qr(data)?
+        .render::<qrcode::render::svg::Color>()
+        .build())
 }
 
 /// Render a QR code as compact terminal Unicode text.
 pub fn qr_text(data: &str) -> Result<String> {
-    let code = qrcode::QrCode::new(data.as_bytes()).context("failed to encode QR data")?;
-    Ok(code.render::<qrcode::render::unicode::Dense1x2>().build())
+    Ok(encode_qr(data)?
+        .render::<qrcode::render::unicode::Dense1x2>()
+        .build())
 }
 
 /// Compute the next `count` UTC timestamps for a 5-, 6-, or 7-field cron expression.
@@ -1513,11 +1519,35 @@ pub fn ip_in_cidr(ip: &str, cidr: &str) -> Result<bool> {
     Ok(net.contains(&addr))
 }
 
+fn json_to_minijinja(v: &Value) -> minijinja::Value {
+    match v {
+        Value::Null => minijinja::Value::from(()),
+        Value::Bool(b) => minijinja::Value::from(*b),
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                minijinja::Value::from(i)
+            } else if let Some(u) = n.as_u64() {
+                minijinja::Value::from(u)
+            } else {
+                minijinja::Value::from(n.as_f64().unwrap_or(0.0))
+            }
+        }
+        Value::String(s) => minijinja::Value::from(s.as_str()),
+        Value::Array(arr) => {
+            minijinja::Value::from(arr.iter().map(json_to_minijinja).collect::<Vec<_>>())
+        }
+        Value::Object(map) => minijinja::Value::from_pairs(
+            map.iter()
+                .map(|(k, val)| (k.as_str(), json_to_minijinja(val))),
+        ),
+    }
+}
+
 /// Render a Jinja2 template (`minijinja`) using a `serde_json::Value` context.
 pub fn render_template(template: &str, ctx: &Value) -> Result<String> {
     let mut env = minijinja::Environment::new();
     env.add_template("t", template)?;
-    Ok(env.get_template("t")?.render(ctx)?)
+    Ok(env.get_template("t")?.render(json_to_minijinja(ctx))?)
 }
 
 /// Parse an exact base-10 decimal string into `rust_decimal::Decimal`.
@@ -2575,7 +2605,7 @@ pub fn mem_sql_query(sql: &str) -> Result<Vec<Value>> {
         let mut stmt = conn
             .prepare(sql)
             .map_err(|e| sql_error(conn, "mem_sql_query prepare", e))?;
-        let col_names: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
+        let col_names: Vec<String> = stmt.column_names().map(str::to_string).collect();
         let mut rows_out = Vec::new();
         let mut rows = stmt.query([]).context("mem_sql_query execution failed")?;
         while let Some(row) = rows.next()? {
@@ -3727,7 +3757,7 @@ pub fn mem_sql_write_query_opts(
         let mut stmt = conn
             .prepare(sql)
             .map_err(|e| sql_error(conn, "mem_sql_write_query prepare", e))?;
-        let col_names: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
+        let col_names: Vec<String> = stmt.column_names().map(str::to_string).collect();
         let mut rows = stmt
             .query([])
             .context("mem_sql_write_query execution failed")?;
@@ -3819,8 +3849,7 @@ pub fn mem_sql_run_queries(
             let mut stmt = conn
                 .prepare(sql)
                 .map_err(|e| sql_error(conn, &format!("query `{key}` prepare"), e))?;
-            let col_names: Vec<String> =
-                stmt.column_names().iter().map(|s| s.to_string()).collect();
+            let col_names: Vec<String> = stmt.column_names().map(str::to_string).collect();
             let mut rows = stmt
                 .query([])
                 .with_context(|| format!("query `{key}` execution failed"))?;
@@ -5115,11 +5144,13 @@ pub fn pptx_slides(path: impl AsRef<Path>) -> Result<Vec<String>> {
     let mut slide_entries: Vec<(usize, String)> = Vec::new();
     for i in 0..archive.len() {
         if let Ok(entry) = archive.by_index(i) {
-            let name = entry.name().to_string();
-            if let Some(rest) = name.strip_prefix("ppt/slides/slide") {
-                if let Some(num_str) = rest.strip_suffix(".xml") {
-                    if let Ok(num) = num_str.parse::<usize>() {
-                        slide_entries.push((num, name));
+            if let Ok(name_cow) = entry.name() {
+                let name = name_cow.into_owned();
+                if let Some(rest) = name.strip_prefix("ppt/slides/slide") {
+                    if let Some(num_str) = rest.strip_suffix(".xml") {
+                        if let Ok(num) = num_str.parse::<usize>() {
+                            slide_entries.push((num, name));
+                        }
                     }
                 }
             }

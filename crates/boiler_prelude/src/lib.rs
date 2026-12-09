@@ -145,6 +145,7 @@ thread_local! {
     static TEST_SAFETY_OVERRIDE: std::cell::RefCell<Option<(bool, bool, bool)>> = const { std::cell::RefCell::new(None) };
     static TEST_TEL_OVERRIDE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
     static TEST_SESSION_DIR_OVERRIDE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+    static TEST_WORKER_MODE_OVERRIDE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     static TEST_THREAD_READS: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
 }
 
@@ -2393,6 +2394,10 @@ pub fn svg_line_chart(title: &str, series: &[(&str, &[(f64, f64)])]) -> String {
 }
 
 fn mem_worker_mode() -> bool {
+    #[cfg(test)]
+    if let Some(v) = TEST_WORKER_MODE_OVERRIDE.with(|c| c.get()) {
+        return v;
+    }
     std::env::var("BOILER_WORKER_MODE").as_deref() == Ok("1")
 }
 
@@ -6657,8 +6662,8 @@ mod tests {
 
         // Session store: file/WAL mode
         let sess_dir = dir.join("sess");
-        std::env::set_var("BOILER_SESSION_DIR", &sess_dir);
-        std::env::remove_var("BOILER_WORKER_MODE");
+        TEST_SESSION_DIR_OVERRIDE.with(|c| *c.borrow_mut() = Some(sess_dir.clone()));
+        TEST_WORKER_MODE_OVERRIDE.with(|c| c.set(Some(false)));
 
         mem_set("cfg.v1", &json!({"n": 42})).unwrap();
         assert_eq!(mem_get("cfg.v1").unwrap().i64_at("n"), 42);
@@ -6901,7 +6906,7 @@ mod tests {
         assert!(inspected["by_ext"]["jsonl"].as_u64().unwrap() >= 1);
 
         // Session store: worker RAM mode + cached SQLite file loading + args/stdin overrides
-        std::env::set_var("BOILER_WORKER_MODE", "1");
+        TEST_WORKER_MODE_OVERRIDE.with(|c| c.set(Some(true)));
         mem_set("ram_only", &json!({"fast": true})).unwrap();
         assert!(mem_get("ram_only").unwrap().bool_at("fast"));
         let (n1, hit1, cols1) = mem_sql_load_cached("ram_items", &csv_path, None).unwrap();
@@ -6931,8 +6936,8 @@ mod tests {
         std::env::set_var("BOILER_WORKER_STDIN_FILE", &stdin_file);
         assert_eq!(read_stdin().unwrap(), "worker stdin body");
 
-        std::env::remove_var("BOILER_WORKER_MODE");
-        std::env::remove_var("BOILER_SESSION_DIR");
+        TEST_WORKER_MODE_OVERRIDE.with(|c| c.set(None));
+        TEST_SESSION_DIR_OVERRIDE.with(|c| *c.borrow_mut() = None);
         std::env::remove_var("BOILER_WORKER_ARGS_JSON");
         std::env::remove_var("BOILER_WORKER_STDIN_FILE");
 
@@ -7255,6 +7260,7 @@ mod tests {
         fs::write(&log_file, "127.0.0.1 - - [08/Dec/2026:10:00:00 +0000] \"GET /ok HTTP/1.1\" 200 10\n127.0.0.1 - - [08/Dec/2026:10:00:01 +0000] \"POST /err HTTP/1.1\" 500 5\n").unwrap();
         let sess_dir = dir.join("mem_sess");
         TEST_SESSION_DIR_OVERRIDE.with(|c| *c.borrow_mut() = Some(sess_dir.clone()));
+        TEST_WORKER_MODE_OVERRIDE.with(|c| c.set(Some(false)));
         assert_eq!(
             mem_sql_load_file("weblogs", format!("logs:{}", log_file.display())).unwrap(),
             2
@@ -7271,6 +7277,7 @@ mod tests {
         );
         let deck_q = mem_sql_query("SELECT slides, content FROM deck").unwrap();
         assert_eq!(deck_q[0]["slides"], 2);
+        TEST_WORKER_MODE_OVERRIDE.with(|c| c.set(None));
         TEST_SESSION_DIR_OVERRIDE.with(|c| *c.borrow_mut() = None);
 
         // 4. Secrets & PII scrubber

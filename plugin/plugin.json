@@ -1,7 +1,7 @@
 {
   "name": "boiler",
   "displayName": "Boiler",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Preheated single-file multi-core Rust script runner with Mach-O MAP_JIT execution, warm sub-ms cdylib/daemon worker, zero-compile SQLite analytics over JSONL/CSV/Excel, automatic output compaction (RTK-compatible), Local Code Mode MCP bridge, and compounding project plates with 74 precompiled crates and 170 helpers.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

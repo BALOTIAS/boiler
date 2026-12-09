@@ -199,7 +199,7 @@ dependencies = [
 
 [[package]]
 name = "boiler_cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "libc",
@@ -208,7 +208,7 @@ dependencies = [
 
 [[package]]
 name = "boiler_prelude"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ahash",
  "aho-corasick",
@@ -290,7 +290,7 @@ dependencies = [
 
 [[package]]
 name = "boiler_worker"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "boiler_prelude",
 ]

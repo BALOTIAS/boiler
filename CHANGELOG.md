@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-09
+
 ### Added
 - **Update notice and `boiler update`:** On an interactive terminal Boiler checks for a new release at most once a day in the background and asks `Update now? [Y/n]`; a "no" is remembered for 24 hours. It never checks or prompts when stdin or stderr is not a terminal, in `boiler mcp` / `hook` / `exec`, in CI, or with `BOILER_NO_UPDATE_CHECK=1`. `boiler update` re-runs the release installer into the directory Boiler is installed in (Homebrew and Windows installs get the command to run instead), and `boiler doctor` prints a line when an update is available.
 
@@ -24,6 +26,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Installers verify checksums:** `install.sh` and `install.ps1` check the downloaded archive against the release's `SHA256SUMS.txt` and stop on a mismatch or a missing entry. `install.sh` replaces the binary with an atomic rename, warns when no C linker is found, and on musl-only systems such as Alpine says `boiler run` is not supported yet instead of downloading the toolchain.
 - **Documented requirements:** glibc 2.34 or newer and a C toolchain on Linux, Xcode Command Line Tools on macOS, MSVC Build Tools and rustup on Windows. Upgrade from 0.1.0 by re-running the install command once.
 - **Dependencies:** `fancy-regex` 0.20.2 to 0.21.0.
+
+### Install
+
+**macOS** (Apple Silicon & Intel)
+```sh
+curl -fsSL https://github.com/BALOTIAS/boiler/releases/download/v0.1.1/install.sh | BOILER_VERSION=v0.1.1 sh
+```
+
+**Linux** (x86_64 & arm64)
+```sh
+curl -fsSL https://github.com/BALOTIAS/boiler/releases/download/v0.1.1/install.sh | BOILER_VERSION=v0.1.1 sh
+```
+
+**Windows** (PowerShell, x86_64)
+```powershell
+$env:BOILER_VERSION="v0.1.1"; irm https://github.com/BALOTIAS/boiler/releases/download/v0.1.1/install.ps1 | iex
+```
+
+Requires a C toolchain: Xcode Command Line Tools on macOS; glibc 2.34 or newer plus `build-essential` (or `gcc` + `glibc-devel`) on Linux, Alpine/musl not supported yet; MSVC Build Tools and rustup on Windows. Upgrade an existing install with `boiler update` (from 0.1.0: re-run the install command once).
 
 ## [0.1.0] - 2026-12-09
 

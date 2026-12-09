@@ -191,7 +191,7 @@
       <h2>Why use Boiler instead of cold scripts</h2>
       <p class="section-note">Everyday automation slows down and costs more when AI assistants start cold on every turn, installing dependencies, writing fragile throwaway scripts, and rereading thousands of noisy log lines.</p>
 
-      <div id="boiler-thermal" class="boiler-thermal" aria-label="Interactive preheated core versus cold start pipeline comparing Boiler and standard AI scripts">
+      <div id="boiler-thermal" class="boiler-thermal" aria-label="Interactive vertical pipeline comparing Boiler direct execution and standard AI scripts">
         <div class="thermal-header">
           <div class="thermal-title-wrap">
             <span class="thermal-kicker">Pick an everyday task</span>
@@ -202,147 +202,157 @@
               <button type="button" class="thermal-pill" data-scenario="tests" aria-pressed="false">Trim noisy output</button>
             </div>
           </div>
-          <button type="button" id="thermal-replay-btn" class="thermal-replay">Replay cycle</button>
+          <div class="thermal-actions">
+            <button type="button" id="thermal-speed-btn" class="thermal-speed-toggle" aria-pressed="false">Real speed</button>
+            <button type="button" id="thermal-replay-btn" class="thermal-replay">Replay</button>
+          </div>
         </div>
 
         <div class="thermal-telemetry">
           <div class="thermal-stat">
             <span class="thermal-dot is-fast" aria-hidden="true"></span>
-            <span class="thermal-label">Boiler preheated</span>
+            <span class="thermal-label">Boiler direct</span>
             <span id="thermal-fast-time" class="thermal-clock is-fast">120.9 s</span>
-            <span id="thermal-fast-status" class="thermal-badge is-win">Ready</span>
+            <span id="thermal-fast-status" class="thermal-badge is-win">Done</span>
           </div>
           <div class="thermal-stat">
             <span class="thermal-dot is-slow" aria-hidden="true"></span>
-            <span class="thermal-label">Cold start AI (3 pauses)</span>
+            <span class="thermal-label">Standard AI (3 pauses)</span>
             <span id="thermal-slow-time" class="thermal-clock">285.7 s</span>
-            <span id="thermal-slow-status" class="thermal-badge">Finished</span>
+            <span id="thermal-slow-status" class="thermal-badge">Done</span>
           </div>
         </div>
 
-        <div class="thermal-canvas-wrap">
-          <svg id="thermal-svg" class="thermal-svg" viewBox="0 0 840 260" role="img" aria-label="Thermal pipeline comparing Boiler preheated direct core against cold start AI with three stall chambers">
-            <defs>
-              <linearGradient id="thermal-hot-grad" x1="0" y1="0" x2="1" y2="0">
-                <stop offset="0%" stop-color="var(--accent)"/>
-                <stop offset="65%" stop-color="var(--accent-gold)"/>
-                <stop offset="100%" stop-color="var(--teal)"/>
-              </linearGradient>
-            </defs>
+        <div class="thermal-body">
+          <div class="thermal-canvas-wrap">
+            <svg id="thermal-svg" class="thermal-svg" viewBox="0 0 520 340" role="img" aria-label="Vertical rising pipeline comparing Boiler direct lane against Standard AI with three pause stops">
+              <defs>
+                <linearGradient id="thermal-rise-grad" x1="0" y1="1" x2="0" y2="0">
+                  <stop offset="0%" stop-color="var(--accent)"/>
+                  <stop offset="65%" stop-color="var(--accent-gold)"/>
+                  <stop offset="100%" stop-color="var(--teal)"/>
+                </linearGradient>
+              </defs>
 
-            <g class="thermal-grid" aria-hidden="true">
-              <line x1="56" y1="76" x2="784" y2="76"/>
-              <line x1="56" y1="130" x2="784" y2="130"/>
-              <line x1="56" y1="196" x2="784" y2="196"/>
-              <line x1="254" y1="24" x2="254" y2="244"/>
-              <line x1="420" y1="24" x2="420" y2="244"/>
-              <line x1="586" y1="24" x2="586" y2="244"/>
-            </g>
+              <g class="thermal-grid" aria-hidden="true">
+                <line x1="28" y1="52" x2="496" y2="52"/>
+                <line x1="28" y1="112" x2="496" y2="112"/>
+                <line x1="28" y1="173" x2="496" y2="173"/>
+                <line x1="28" y1="234" x2="496" y2="234"/>
+                <line x1="28" y1="294" x2="496" y2="294"/>
+              </g>
 
-            <!-- Preheated ember track -->
-            <path d="M 88 122 C 136 76, 176 76, 224 76 L 616 76 C 664 76, 704 76, 752 122" class="thermal-guide-fast"/>
-            <path id="thermal-path-fast" d="M 88 122 C 136 76, 176 76, 224 76 L 616 76 C 664 76, 704 76, 752 122" class="thermal-trail-fast"/>
+              <text x="132" y="24" text-anchor="middle" class="lane-code">BOILER</text>
+              <text x="282" y="24" text-anchor="middle" class="lane-code is-slow">STANDARD AI</text>
+              <text id="thermal-dest-sub" x="506" y="24" text-anchor="end" class="hub-code is-win">36/36 verified</text>
 
-            <g class="thermal-callout" transform="translate(420 44)">
-              <rect x="-126" y="-14" width="252" height="24" rx="12" class="callout-pill"/>
-              <text id="thermal-fast-callout" x="0" y="2" text-anchor="middle" class="callout-text">HOT 100°C: Direct SQL &amp; compact logs</text>
-            </g>
+              <!-- Vertical rising Boiler lane -->
+              <path d="M 132 294 L 132 52" class="thermal-guide-fast"/>
+              <path id="thermal-path-fast" d="M 132 294 L 132 52" class="thermal-trail-fast"/>
 
-            <!-- Cold start stall path -->
-            <path id="thermal-path-slow-guide" d="M 88 138 L 254 196 L 420 196 L 586 196 L 752 138" class="thermal-guide-slow"/>
-            <path id="thermal-path-slow" d="M 88 138 L 254 196 L 420 196 L 586 196 L 752 138" class="thermal-trail-slow"/>
+              <g class="boil-bubbles" aria-hidden="true">
+                <circle cx="127" cy="260" r="2.5" class="boil-bubble b1"/>
+                <circle cx="137" cy="242" r="2" class="boil-bubble b2"/>
+                <circle cx="131" cy="218" r="2.6" class="boil-bubble b3"/>
+                <circle cx="136" cy="144" r="2.2" class="boil-bubble b4"/>
+                <circle cx="128" cy="112" r="2.4" class="boil-bubble b5"/>
+              </g>
 
-            <!-- Three cold-start chambers -->
-            <g id="thermal-stop-1" class="thermal-stop is-hit" transform="translate(254 196)">
-              <rect x="-11" y="-11" width="22" height="22" rx="6" class="chamber-box"/>
-              <circle r="4.5" class="chamber-core"/>
-              <text id="thermal-stop-label-1" x="0" y="30" text-anchor="middle" class="chamber-label">1. Install packages</text>
-            </g>
-            <g id="thermal-stop-2" class="thermal-stop is-hit" transform="translate(420 196)">
-              <rect x="-11" y="-11" width="22" height="22" rx="6" class="chamber-box"/>
-              <circle r="4.5" class="chamber-core"/>
-              <text id="thermal-stop-label-2" x="0" y="30" text-anchor="middle" class="chamber-label">2. Write fragile scripts</text>
-            </g>
-            <g id="thermal-stop-3" class="thermal-stop is-hit" transform="translate(586 196)">
-              <rect x="-11" y="-11" width="22" height="22" rx="6" class="chamber-box"/>
-              <circle r="4.5" class="chamber-core"/>
-              <text id="thermal-stop-label-3" x="0" y="30" text-anchor="middle" class="chamber-label">3. Reread huge logs</text>
-            </g>
+              <g class="thermal-callout" transform="translate(132 173)">
+                <rect x="-106" y="-13" width="212" height="26" rx="13" class="callout-pill"/>
+                <text id="thermal-fast-callout" x="0" y="4" text-anchor="middle" class="callout-text">Direct SQL &amp; compact logs</text>
+              </g>
 
-            <!-- Start & Done manifolds -->
-            <g class="thermal-hub" transform="translate(88 130)">
-              <text x="0" y="-26" text-anchor="middle" class="hub-code">START</text>
-              <circle r="11" class="hub-halo"/>
-              <circle r="5" class="hub-core"/>
-              <text id="thermal-origin-sub" x="0" y="30" text-anchor="middle" class="hub-sub">5 task session</text>
-            </g>
+              <!-- Vertical Standard AI lane with 3 stops -->
+              <path id="thermal-path-slow-guide" d="M 282 294 L 282 234 L 282 173 L 282 112 L 282 52" class="thermal-guide-slow"/>
+              <path id="thermal-path-slow" d="M 282 294 L 282 234 L 282 173 L 282 112 L 282 52" class="thermal-trail-slow"/>
 
-            <g class="thermal-hub is-dest" transform="translate(752 130)">
-              <text x="0" y="-26" text-anchor="middle" class="hub-code is-win">DONE</text>
-              <circle r="11" class="hub-halo is-win"/>
-              <circle r="5" class="hub-core is-win"/>
-              <text id="thermal-dest-sub" x="0" y="30" text-anchor="middle" class="hub-sub">36/36 verified</text>
-            </g>
+              <g id="thermal-stop-1" class="thermal-stop is-hit" transform="translate(282 234)">
+                <rect x="-10" y="-10" width="20" height="20" rx="5" class="chamber-box"/>
+                <circle r="4" class="chamber-core"/>
+                <text id="thermal-stop-label-1" x="20" y="4" text-anchor="start" class="chamber-label">1. Install packages</text>
+              </g>
+              <g id="thermal-stop-2" class="thermal-stop is-hit" transform="translate(282 173)">
+                <rect x="-10" y="-10" width="20" height="20" rx="5" class="chamber-box"/>
+                <circle r="4" class="chamber-core"/>
+                <text id="thermal-stop-label-2" x="20" y="4" text-anchor="start" class="chamber-label">2. Write fragile scripts</text>
+              </g>
+              <g id="thermal-stop-3" class="thermal-stop is-hit" transform="translate(282 112)">
+                <rect x="-10" y="-10" width="20" height="20" rx="5" class="chamber-box"/>
+                <circle r="4" class="chamber-core"/>
+                <text id="thermal-stop-label-3" x="20" y="4" text-anchor="start" class="chamber-label">3. Reread huge logs</text>
+              </g>
 
-            <!-- Animated probes -->
-            <g id="thermal-slow-marker" class="cold-probe" transform="translate(752 138)">
-              <circle r="7.5" class="cold-probe-outer"/>
-              <circle r="3" class="cold-probe-inner"/>
-            </g>
+              <!-- Bottom start hubs -->
+              <g class="thermal-hub" transform="translate(132 294)">
+                <circle r="10" class="hub-halo"/>
+                <circle r="4.5" class="hub-core"/>
+              </g>
+              <g class="thermal-hub" transform="translate(282 294)">
+                <circle r="10" class="hub-halo"/>
+                <circle r="4.5" class="hub-core"/>
+              </g>
 
-            <g id="thermal-fast-marker" class="hot-probe" transform="translate(752 122)">
-              <line x1="-22" y1="0" x2="-8" y2="0" class="hot-wake"/>
-              <rect x="-9" y="-5.5" width="18" height="11" rx="5.5" class="hot-capsule"/>
-              <circle cx="2" cy="0" r="2.5" class="hot-spark"/>
-            </g>
-          </svg>
-        </div>
+              <!-- Top finish hubs -->
+              <g id="thermal-fast-done" class="thermal-hub is-done" transform="translate(132 52)">
+                <circle r="11" class="hub-halo is-win"/>
+                <circle r="5" class="hub-core is-win"/>
+              </g>
+              <g id="thermal-slow-done" class="thermal-hub is-done" transform="translate(282 52)">
+                <circle r="10" class="hub-halo"/>
+                <circle r="4.5" class="hub-core"/>
+              </g>
 
-        <div class="thermal-receipts">
-          <div class="receipt-card">
-            <div class="receipt-head">
-              <span class="receipt-title">Cold start receipt</span>
-              <span id="rcpt-slow-tag" class="receipt-tag">COLD 20°C</span>
+              <text id="thermal-origin-sub" x="207" y="324" text-anchor="middle" class="hub-sub">5 task session</text>
+            </svg>
+          </div>
+
+          <div class="thermal-receipts">
+            <div class="receipt-card is-win">
+              <div class="receipt-head">
+                <span class="receipt-title">Boiler direct receipt</span>
+                <span id="rcpt-fast-tag" class="receipt-tag is-win">84.5% lower bill</span>
+              </div>
+              <dl class="receipt-rows">
+                <div class="receipt-row">
+                  <dt id="rcpt-fast-k1">Model needed</dt>
+                  <dd id="rcpt-fast-v1">Fast tier (Sonnet)</dd>
+                </div>
+                <div class="receipt-row">
+                  <dt id="rcpt-fast-k2">Time to finish</dt>
+                  <dd id="rcpt-fast-v2">120.9 s (2.4x faster)</dd>
+                </div>
+                <div class="receipt-row is-total">
+                  <dt id="rcpt-fast-k3">Session bill</dt>
+                  <dd id="rcpt-fast-v3" class="is-win">$0.51</dd>
+                </div>
+              </dl>
             </div>
-            <dl class="receipt-rows">
-              <div class="receipt-row">
-                <dt id="rcpt-slow-k1">Model required</dt>
-                <dd id="rcpt-slow-v1">Flagship (Fable)</dd>
-              </div>
-              <div class="receipt-row">
-                <dt id="rcpt-slow-k2">Time to finish</dt>
-                <dd id="rcpt-slow-v2">285.7 s</dd>
-              </div>
-              <div class="receipt-row is-total">
-                <dt id="rcpt-slow-k3">Session bill</dt>
-                <dd id="rcpt-slow-v3">$3.30</dd>
-              </div>
-            </dl>
-          </div>
 
-          <div class="receipt-card is-win">
-            <div class="receipt-head">
-              <span class="receipt-title">Boiler preheated receipt</span>
-              <span id="rcpt-fast-tag" class="receipt-tag is-win">84.5% lower bill</span>
+            <div class="receipt-card">
+              <div class="receipt-head">
+                <span class="receipt-title">Standard AI receipt</span>
+                <span id="rcpt-slow-tag" class="receipt-tag">3 pauses</span>
+              </div>
+              <dl class="receipt-rows">
+                <div class="receipt-row">
+                  <dt id="rcpt-slow-k1">Model required</dt>
+                  <dd id="rcpt-slow-v1">Flagship (Fable)</dd>
+                </div>
+                <div class="receipt-row">
+                  <dt id="rcpt-slow-k2">Time to finish</dt>
+                  <dd id="rcpt-slow-v2">285.7 s</dd>
+                </div>
+                <div class="receipt-row is-total">
+                  <dt id="rcpt-slow-k3">Session bill</dt>
+                  <dd id="rcpt-slow-v3">$3.30</dd>
+                </div>
+              </dl>
             </div>
-            <dl class="receipt-rows">
-              <div class="receipt-row">
-                <dt id="rcpt-fast-k1">Model needed</dt>
-                <dd id="rcpt-fast-v1">Fast tier (Sonnet)</dd>
-              </div>
-              <div class="receipt-row">
-                <dt id="rcpt-fast-k2">Time to finish</dt>
-                <dd id="rcpt-fast-v2">120.9 s (2.4x faster)</dd>
-              </div>
-              <div class="receipt-row is-total">
-                <dt id="rcpt-fast-k3">Session bill</dt>
-                <dd id="rcpt-fast-v3" class="is-win">$0.51</dd>
-              </div>
-            </dl>
           </div>
         </div>
 
-        <p id="thermal-takeaway" class="thermal-takeaway" aria-live="polite">Preheated queries and compact output let a lighter model finish the exact same 5 task workflow in under half the time for 84.5% less.</p>
+        <p id="thermal-takeaway" class="thermal-takeaway" aria-live="polite">Direct queries and compact output let a lighter model finish the exact same 5 task workflow in under half the time for 84.5% less.</p>
       </div>
 
       <div class="compare-grid">

@@ -331,9 +331,10 @@
   window.addEventListener('hashchange', () => openHashTarget(location.hash)?.scrollIntoView());
   openHashTarget(location.hash)?.scrollIntoView();
 
-  // 8. Interactive Preheated Core vs. Cold Start Pipeline
+  // 8. Interactive Vertical Boiler vs. Standard AI Pipeline
   const thermalBox = document.getElementById('boiler-thermal');
   const thermalPills = Array.from(document.querySelectorAll('.thermal-pill'));
+  const thermalSpeedBtn = document.getElementById('thermal-speed-btn');
   const thermalReplayBtn = document.getElementById('thermal-replay-btn');
   const fastTimeEl = document.getElementById('thermal-fast-time');
   const slowTimeEl = document.getElementById('thermal-slow-time');
@@ -342,8 +343,8 @@
 
   const fastPath = document.getElementById('thermal-path-fast');
   const slowPath = document.getElementById('thermal-path-slow');
-  const fastMarker = document.getElementById('thermal-fast-marker');
-  const slowMarker = document.getElementById('thermal-slow-marker');
+  const fastDoneHub = document.getElementById('thermal-fast-done');
+  const slowDoneHub = document.getElementById('thermal-slow-done');
 
   const originSubEl = document.getElementById('thermal-origin-sub');
   const destSubEl = document.getElementById('thermal-dest-sub');
@@ -377,13 +378,15 @@
     audit: {
       originSub: '5 task session',
       destSub: '36/36 verified',
-      fastCallout: 'HOT 100°C: Direct SQL & compact logs',
+      fastCallout: 'Direct SQL & compact logs',
       slowStops: ['1. Install packages', '2. Write fragile scripts', '3. Reread huge logs'],
       slowTotal: 285.7,
       fastTotal: 120.9,
+      realSlowMs: 285700,
+      realFastMs: 120900,
       unit: 's',
       decimals: 1,
-      slowTag: 'COLD 20°C',
+      slowTag: '3 pauses',
       fastTag: '84.5% lower bill',
       slowRows: [
         ['Model required', 'Flagship (Fable)'],
@@ -395,18 +398,20 @@
         ['Time to finish', '120.9 s (2.4x faster)'],
         ['Session bill', '$0.51']
       ],
-      takeaway: 'Preheated queries and compact output let a lighter model finish the exact same 5 task workflow in under half the time for 84.5% less.'
+      takeaway: 'Direct queries and compact output let a lighter model finish the exact same 5 task workflow in under half the time for 84.5% less.'
     },
     docs: {
       originSub: '50k row sheet',
       destSub: 'Grouped totals',
-      fastCallout: 'HOT 100°C: Stays warm in RAM SQLite',
+      fastCallout: 'Stays warm in RAM SQLite',
       slowStops: ['1. Boot Python', '2. Reopen & parse file', '3. Loop every row'],
       slowTotal: 49.60,
       fastTotal: 9.55,
+      realSlowMs: 49.60,
+      realFastMs: 9.55,
       unit: 'ms',
       decimals: 2,
-      slowTag: 'COLD 20°C',
+      slowTag: '3 pauses',
       fastTag: '5.2x faster',
       slowRows: [
         ['Across turns', 'Reparses file each turn'],
@@ -418,18 +423,20 @@
         ['Query latency', '9.55 ms (5.2x faster)'],
         ['Extra libraries', 'None (built in)']
       ],
-      takeaway: 'Spreadsheets, CSVs, and PDFs stay preheated inside resident SQLite so every follow up question answers directly in milliseconds.'
+      takeaway: 'Spreadsheets, CSVs, and PDFs load once into resident SQLite so every follow up question answers directly in milliseconds.'
     },
     logs: {
       originSub: '500k log rows',
       destSub: 'Top counts ready',
-      fastCallout: 'HOT 100°C: All CPU cores, native speed',
+      fastCallout: 'All CPU cores, native speed',
       slowStops: ['1. Start interpreter', '2. Parse line by line', '3. Hash on 1 core'],
       slowTotal: 2625.4,
       fastTotal: 179.6,
+      realSlowMs: 2625.4,
+      realFastMs: 179.6,
       unit: 'ms',
       decimals: 1,
-      slowTag: 'COLD 20°C',
+      slowTag: '3 pauses',
       fastTag: '14.6x faster',
       slowRows: [
         ['Execution', 'Single CPU thread'],
@@ -439,20 +446,22 @@
       fastRows: [
         ['Execution', 'Parallel across all cores'],
         ['Runtime (500k rows)', '179.6 ms (14.6x faster)'],
-        ['Startup cost', 'Zero (preheated core)']
+        ['Startup cost', 'Zero (cached binary)']
       ],
       takeaway: 'Heavy log and record files split automatically across every CPU core without writing boilerplate or waiting on Python loops.'
     },
     tests: {
       originSub: '120 test checks',
       destSub: 'Exact failure only',
-      fastCallout: 'HOT 100°C: Compacts chatter in 10.8 ms',
+      fastCallout: 'Compacts chatter in 10.8 ms',
       slowStops: ['1. 120 passing lines', '2. 60 repeat warnings', '3. Full log rebilled'],
       slowTotal: 7803,
       fastTotal: 256,
+      realSlowMs: 329.2,
+      realFastMs: 10.8,
       unit: 'B',
       decimals: 0,
-      slowTag: 'COLD 20°C',
+      slowTag: '3 pauses',
       fastTag: '96.7% less noise',
       slowRows: [
         ['Output sent to AI', '7,803 bytes'],
@@ -469,6 +478,7 @@
   };
 
   let activeScenarioKey = 'audit';
+  let realSpeed = false;
   let thermalRafId = 0;
 
   function formatThermalMeasure(val, spec) {
@@ -478,30 +488,15 @@
     return `${val.toFixed(spec.decimals)} ${spec.unit}`;
   }
 
-  // Exact vertex fractions on M 88 138 L 254 196 L 420 196 L 586 196 L 752 138
+  // Exact quarter fractions for evenly spaced vertical stops (y = 294 -> 234 -> 173 -> 112 -> 52)
   function mapColdRouteFraction(raw) {
-    if (raw <= 0.175) return (raw / 0.175) * 0.2572;
-    if (raw <= 0.275) return 0.2572;
-    if (raw <= 0.45) return 0.2572 + ((raw - 0.275) / 0.175) * 0.2428;
-    if (raw <= 0.55) return 0.5000;
-    if (raw <= 0.725) return 0.5000 + ((raw - 0.55) / 0.175) * 0.2428;
-    if (raw <= 0.825) return 0.7428;
-    return 0.7428 + ((raw - 0.825) / 0.175) * 0.2572;
-  }
-
-  function placeProbe(pathEl, markerEl, len, frac, rotateWithTangent) {
-    if (!pathEl || !markerEl || !len) return;
-    const clamped = Math.max(0, Math.min(1, frac));
-    const dist = clamped * len;
-    const p = pathEl.getPointAtLength(dist);
-    if (rotateWithTangent) {
-      const ahead = pathEl.getPointAtLength(Math.min(len, dist + 2));
-      const behind = pathEl.getPointAtLength(Math.max(0, dist - 2));
-      const deg = (Math.atan2(ahead.y - behind.y, ahead.x - behind.x) * 180) / Math.PI;
-      markerEl.setAttribute('transform', `translate(${p.x.toFixed(1)} ${p.y.toFixed(1)}) rotate(${deg.toFixed(1)})`);
-    } else {
-      markerEl.setAttribute('transform', `translate(${p.x.toFixed(1)} ${p.y.toFixed(1)})`);
-    }
+    if (raw <= 0.175) return (raw / 0.175) * 0.25;
+    if (raw <= 0.275) return 0.25;
+    if (raw <= 0.45) return 0.25 + ((raw - 0.275) / 0.175) * 0.25;
+    if (raw <= 0.55) return 0.5;
+    if (raw <= 0.725) return 0.5 + ((raw - 0.55) / 0.175) * 0.25;
+    if (raw <= 0.825) return 0.75;
+    return 0.75 + ((raw - 0.825) / 0.175) * 0.25;
   }
 
   function applyScenarioCopy(spec) {
@@ -525,7 +520,7 @@
   }
 
   function setChamberStates(slowFrac) {
-    const thresholds = [0.252, 0.495, 0.738];
+    const thresholds = [0.245, 0.495, 0.745];
     stopEls.forEach((el, i) => {
       el?.classList.toggle('is-hit', slowFrac >= thresholds[i]);
     });
@@ -552,42 +547,42 @@
       thermalBox.classList.remove('is-heating-fast');
       fastPath.style.strokeDashoffset = '0';
       slowPath.style.strokeDashoffset = '0';
-      placeProbe(fastPath, fastMarker, fastLen, 1, true);
-      placeProbe(slowPath, slowMarker, slowLen, 1, false);
+      fastDoneHub?.classList.add('is-done');
+      slowDoneHub?.classList.add('is-done');
       setChamberStates(1);
       if (fastTimeEl) fastTimeEl.textContent = formatThermalMeasure(spec.fastTotal, spec);
       if (slowTimeEl) slowTimeEl.textContent = formatThermalMeasure(spec.slowTotal, spec);
       if (fastStatusEl) {
-        fastStatusEl.textContent = 'Ready';
+        fastStatusEl.textContent = 'Done';
         fastStatusEl.classList.add('is-win');
       }
-      if (slowStatusEl) slowStatusEl.textContent = 'Finished';
+      if (slowStatusEl) slowStatusEl.textContent = 'Done';
       return;
     }
 
-    const SLOW_MS = 2800;
+    const SLOW_MS = realSpeed ? spec.realSlowMs : 2800;
     const fastRatio = Math.max(0.18, Math.min(0.48, spec.fastTotal / spec.slowTotal));
-    const FAST_MS = Math.round(SLOW_MS * fastRatio);
+    const FAST_MS = realSpeed ? spec.realFastMs : Math.round(SLOW_MS * fastRatio);
     const t0 = performance.now();
 
     thermalBox.classList.add('is-heating-fast');
+    fastDoneHub?.classList.remove('is-done');
+    slowDoneHub?.classList.remove('is-done');
     setChamberStates(0);
     if (fastStatusEl) {
-      fastStatusEl.textContent = 'Hot path';
+      fastStatusEl.textContent = 'Running';
       fastStatusEl.classList.remove('is-win');
     }
-    if (slowStatusEl) slowStatusEl.textContent = 'Cold start';
+    if (slowStatusEl) slowStatusEl.textContent = 'Running';
 
     const tick = (now) => {
       const elapsed = now - t0;
-      const fProg = Math.min(1, elapsed / FAST_MS);
-      const sRaw = Math.min(1, elapsed / SLOW_MS);
-      const sFrac = mapColdRouteFraction(sRaw);
+      const fProg = FAST_MS > 0 ? Math.min(1, elapsed / FAST_MS) : 1;
+      const sRaw = SLOW_MS > 0 ? Math.min(1, elapsed / SLOW_MS) : 1;
+      const sFrac = realSpeed ? sRaw : mapColdRouteFraction(sRaw);
 
       fastPath.style.strokeDashoffset = `${(fastLen * (1 - fProg)).toFixed(1)}`;
       slowPath.style.strokeDashoffset = `${(slowLen * (1 - sFrac)).toFixed(1)}`;
-      placeProbe(fastPath, fastMarker, fastLen, fProg, true);
-      placeProbe(slowPath, slowMarker, slowLen, sFrac, false);
       setChamberStates(sFrac);
 
       if (fastTimeEl) fastTimeEl.textContent = formatThermalMeasure(spec.fastTotal * fProg, spec);
@@ -595,35 +590,40 @@
 
       if (fProg >= 1) {
         thermalBox.classList.remove('is-heating-fast');
+        fastDoneHub?.classList.add('is-done');
         if (fastStatusEl) {
-          fastStatusEl.textContent = 'Ready';
+          fastStatusEl.textContent = 'Done';
           fastStatusEl.classList.add('is-win');
         }
       }
 
       if (sRaw < 1) {
         if (slowStatusEl) {
-          if (sFrac >= 0.738) slowStatusEl.textContent = 'Wrapping up';
-          else if (sFrac >= 0.495) slowStatusEl.textContent = 'Stall 3';
-          else if (sFrac >= 0.252) slowStatusEl.textContent = 'Stall 2';
-          else slowStatusEl.textContent = 'Stall 1';
+          if (sFrac >= 0.745) slowStatusEl.textContent = 'Step 4';
+          else if (sFrac >= 0.495) slowStatusEl.textContent = 'Pause 3';
+          else if (sFrac >= 0.245) slowStatusEl.textContent = 'Pause 2';
+          else slowStatusEl.textContent = 'Pause 1';
         }
         thermalRafId = requestAnimationFrame(tick);
       } else {
-        if (slowStatusEl) slowStatusEl.textContent = 'Finished';
+        slowDoneHub?.classList.add('is-done');
+        if (slowStatusEl) slowStatusEl.textContent = 'Done';
       }
     };
 
     fastPath.style.strokeDashoffset = `${fastLen}`;
     slowPath.style.strokeDashoffset = `${slowLen}`;
-    placeProbe(fastPath, fastMarker, fastLen, 0, true);
-    placeProbe(slowPath, slowMarker, slowLen, 0, false);
     thermalRafId = requestAnimationFrame(tick);
   }
 
   if (thermalBox && fastPath && slowPath) {
     thermalPills.forEach((pill) => {
       pill.addEventListener('click', () => runThermalCycle(pill.dataset.scenario || 'audit', false));
+    });
+    thermalSpeedBtn?.addEventListener('click', () => {
+      realSpeed = !realSpeed;
+      thermalSpeedBtn.setAttribute('aria-pressed', String(realSpeed));
+      runThermalCycle(activeScenarioKey, false);
     });
     thermalReplayBtn?.addEventListener('click', () => runThermalCycle(activeScenarioKey, false));
 

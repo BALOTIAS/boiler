@@ -1168,6 +1168,77 @@ fn test_cli_doctor() {
     assert_eq!(report["checks"].as_array().unwrap().len(), 10);
 }
 
+/// A worker that dies at startup (like a dyld "Library not loaded" abort) is reported with its
+/// stderr, `boiler run` and MCP `boiler_run` fall back to the direct path, and doctor fails it.
+#[cfg(unix)]
+#[test]
+fn test_broken_worker_reports_reason_and_falls_back() {
+    let dir = TempDir::new("broken_worker");
+    let stub = dir.path().join("broken_worker.sh");
+    fs::write(
+        &stub,
+        "#!/bin/sh\necho 'stub: Library not loaded' >&2\nexit 3\n",
+    )
+    .unwrap();
+    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+    let cmd = || {
+        let mut c = boiler_cmd(&dir);
+        c.env("BOILER_WORKER_BIN", &stub);
+        c
+    };
+
+    let out = cmd()
+        .args(["run", "-e", r#"println!("direct_ok");"#])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stderr: {stderr}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "direct_ok");
+    assert!(
+        stderr.contains("stub: Library not loaded") && stderr.contains("boiler setup --auto"),
+        "stderr: {stderr}"
+    );
+
+    let req = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "boiler_run", "arguments": {"code": r#"println!("mcp_direct_ok");"#}}});
+    let mut child = cmd()
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(format!("{req}\n").as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    let resp: Value =
+        serde_json::from_str(String::from_utf8_lossy(&out.stdout).lines().next().unwrap()).unwrap();
+    let text = resp["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("mcp_direct_ok"), "got: {text}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("stub: Library not loaded"));
+
+    let out = cmd().args(["doctor", "--json"]).output().unwrap();
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let worker = report["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "worker")
+        .unwrap();
+    assert_eq!(worker["ok"], false);
+    assert!(
+        worker["detail"]
+            .as_str()
+            .unwrap()
+            .contains("stub: Library not loaded"),
+        "{worker}"
+    );
+}
+
 #[test]
 fn test_cli_check_does_not_execute() {
     let dir = TempDir::new("check");

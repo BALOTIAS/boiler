@@ -282,6 +282,15 @@ fn resolve_system_sysroot_lib_dir(cache_root: &Path) -> Result<PathBuf> {
     Ok(dir)
 }
 
+/// Root of the private toolchain bundle `resolve_toolchain` tries first: `BOILER_TOOLCHAIN_DIR`,
+/// else `<setup dest>/current`. The path may not exist.
+pub fn private_toolchain_root() -> Option<PathBuf> {
+    match env::var("BOILER_TOOLCHAIN_DIR") {
+        Ok(dir) if !dir.trim().is_empty() => Some(PathBuf::from(dir)),
+        _ => default_setup_dest().ok().map(|d| d.join("current")),
+    }
+}
+
 pub fn resolve_toolchain(cache_root: &Path) -> Result<ToolchainInfo> {
     if let Ok(dir) = env::var("BOILER_TOOLCHAIN_DIR") {
         if !dir.trim().is_empty() {

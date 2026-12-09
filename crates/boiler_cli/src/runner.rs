@@ -1393,6 +1393,10 @@ pub fn run_snippet_warm(
     {
         return run_snippet(opts);
     }
+    if let Err(e) = worker.ensure_started() {
+        crate::worker::note_fallback(&e);
+        return run_snippet(opts);
+    }
     let total_start = Instant::now();
     let offline = env::var("BOILER_OFFLINE").ok().as_deref() == Some("1");
     let pack_names = merge_pack_names(&opts.packs, &opts.code)?;

@@ -1,5 +1,6 @@
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
+use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
@@ -18,7 +19,8 @@ pub struct WorkerRunResponse {
     pub jit_unsupported: bool,
 }
 
-/// Locate the `boiler_worker` binary from env override, exe sibling, or workspace target dirs.
+/// Locate the `boiler_worker` binary from env override, the private toolchain bundle's `bin/`,
+/// exe sibling, or workspace target dirs.
 pub fn find_worker_bin() -> Option<PathBuf> {
     if let Ok(raw) = std::env::var("BOILER_WORKER_BIN") {
         let trimmed = raw.trim();
@@ -34,6 +36,14 @@ pub fn find_worker_bin() -> Option<PathBuf> {
     let bin_name = "boiler_worker.exe";
     #[cfg(not(windows))]
     let bin_name = "boiler_worker";
+
+    // The bundle's worker is linked against that bundle's prelude and libstd.
+    if let Some(root) = crate::setup::private_toolchain_root() {
+        let bundled = root.join("bin").join(bin_name);
+        if bundled.is_file() {
+            return Some(bundled);
+        }
+    }
 
     if let Ok(exe) = std::env::current_exe() {
         let mut bases = Vec::new();
@@ -137,11 +147,34 @@ pub fn default_daemon_socket_path(prelude_dir: &Path) -> PathBuf {
     daemon_socket_path_for(prelude_dir, &cwd, &scope)
 }
 
+/// Lines of worker stderr kept to explain why a worker died.
+const STDERR_TAIL_LINES: usize = 12;
+
+/// Format the last lines of a dead worker's stderr for an error message ("" when it printed nothing).
+fn format_stderr_tail(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    if lines.is_empty() {
+        return String::new();
+    }
+    let tail = &lines[lines.len().saturating_sub(STDERR_TAIL_LINES)..];
+    format!("\nworker stderr:\n  {}", tail.join("\n  "))
+}
+
+/// One stderr note when a worker that should run cannot start and the caller runs the script directly.
+pub fn note_fallback(err: &anyhow::Error) {
+    eprintln!(
+        "boiler: boiler_worker failed to start, running directly (slower): {err:#}\n\
+         boiler: run `boiler setup --auto` to reinstall the toolchain bundle"
+    );
+}
+
 enum Transport {
     Stdio {
         child: Option<Child>,
         stdin: Option<ChildStdin>,
         rx: Option<Receiver<std::io::Result<String>>>,
+        /// Drains the worker's stderr (so it never blocks) and returns its last lines at EOF.
+        stderr: Option<thread::JoinHandle<String>>,
     },
     #[cfg(unix)]
     Daemon { sock_path: PathBuf },
@@ -165,6 +198,7 @@ impl WarmWorker {
                 child: None,
                 stdin: None,
                 rx: None,
+                stderr: None,
             },
             next_id: 1,
         }
@@ -193,12 +227,21 @@ impl WarmWorker {
 
     pub fn prewarm(&mut self) {
         if self.is_available() {
-            let _ = self.ensure_stdio_spawned();
+            let _ = self.ensure_started();
         }
     }
 
-    fn ensure_stdio_spawned(&mut self) -> Result<()> {
-        let Transport::Stdio { child, stdin, rx } = &mut self.transport else {
+    /// Spawn the stdio worker if it is not running and prove it started with one `ping` round trip
+    /// (the dynamic loader can kill it before `main`). No-op for the daemon transport, whose spawn
+    /// `connect_or_spawn_daemon` checks.
+    pub fn ensure_started(&mut self) -> Result<()> {
+        let Transport::Stdio {
+            child,
+            stdin,
+            rx,
+            stderr,
+        } = &mut self.transport
+        else {
             return Ok(());
         };
         if let Some(ref mut c) = child {
@@ -207,6 +250,7 @@ impl WarmWorker {
                 Ok(Some(_)) | Err(_) => {
                     stdin.take();
                     rx.take();
+                    stderr.take();
                     if let Some(mut old) = child.take() {
                         let _ = old.kill();
                         let _ = old.wait();
@@ -222,10 +266,10 @@ impl WarmWorker {
             let mut spawned = Command::new(&bin)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
-                .stderr(Stdio::null())
+                .stderr(Stdio::piped())
                 .spawn()
                 .with_context(|| format!("failed to spawn boiler_worker at {}", bin.display()))?;
-            let c_stdin = spawned
+            let mut c_stdin = spawned
                 .stdin
                 .take()
                 .context("missing boiler_worker stdin pipe")?;
@@ -233,6 +277,10 @@ impl WarmWorker {
                 .stdout
                 .take()
                 .context("missing boiler_worker stdout pipe")?;
+            let c_stderr = spawned
+                .stderr
+                .take()
+                .context("missing boiler_worker stderr pipe")?;
             let (tx, c_rx) = mpsc::channel();
             thread::spawn(move || {
                 let reader = BufReader::new(c_stdout);
@@ -242,18 +290,97 @@ impl WarmWorker {
                     }
                 }
             });
+            // Script output never reaches this pipe (the worker captures fds 1/2 per run and returns
+            // them in JSON); only the worker's own failures (loader errors, fatal) land here.
+            *stderr = Some(thread::spawn(move || {
+                let mut tail = VecDeque::new();
+                for line in BufReader::new(c_stderr).split(b'\n').map_while(Result::ok) {
+                    if tail.len() == STDERR_TAIL_LINES {
+                        tail.pop_front();
+                    }
+                    tail.push_back(String::from_utf8_lossy(&line).into_owned());
+                }
+                Vec::from(tail).join("\n")
+            }));
             *child = Some(spawned);
+            let pong = c_stdin
+                .write_all(b"{\"id\":0,\"op\":\"ping\"}\n")
+                .and_then(|()| c_stdin.flush())
+                .is_ok()
+                && match c_rx.recv_timeout(Duration::from_secs(30)) {
+                    Ok(Ok(l)) => {
+                        serde_json::from_str::<Value>(&l)
+                            .ok()
+                            .and_then(|v| v.get("ok")?.as_bool())
+                            == Some(true)
+                    }
+                    _ => false,
+                };
             *stdin = Some(c_stdin);
             *rx = Some(c_rx);
+            if !pong {
+                let why = self.stdio_death_reason();
+                bail!("boiler_worker at {} failed to start{why}", bin.display());
+            }
         }
         Ok(())
     }
 
+    /// Reap the stdio worker after it died (or stopped answering) and describe why: its exit status
+    /// and the tail of its stderr.
+    fn stdio_death_reason(&mut self) -> String {
+        let Transport::Stdio {
+            child,
+            stdin,
+            rx,
+            stderr,
+        } = &mut self.transport
+        else {
+            return String::new();
+        };
+        stdin.take();
+        rx.take();
+        let status = child.take().and_then(|mut c| {
+            let deadline = Instant::now() + Duration::from_millis(500);
+            loop {
+                match c.try_wait() {
+                    Ok(Some(st)) => return Some(st),
+                    Ok(None) if Instant::now() < deadline => {
+                        thread::sleep(Duration::from_millis(5))
+                    }
+                    _ => {
+                        let _ = c.kill();
+                        return c.wait().ok();
+                    }
+                }
+            }
+        });
+        // Bounded wait: a background child a script started may still hold the pipe open.
+        let tail = stderr
+            .take()
+            .and_then(|h| {
+                let deadline = Instant::now() + Duration::from_millis(500);
+                while !h.is_finished() && Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                h.is_finished().then(|| h.join().ok()).flatten()
+            })
+            .unwrap_or_default();
+        let status = status.map(|st| format!(" ({st})")).unwrap_or_default();
+        format!("{status}{}", format_stderr_tail(&tail))
+    }
+
     pub fn reset(&mut self) {
         match &mut self.transport {
-            Transport::Stdio { child, stdin, rx } => {
+            Transport::Stdio {
+                child,
+                stdin,
+                rx,
+                stderr,
+            } => {
                 stdin.take();
                 rx.take();
+                stderr.take();
                 if let Some(mut c) = child.take() {
                     if matches!(c.try_wait(), Ok(None)) {
                         let _ = c.kill();
@@ -274,7 +401,7 @@ impl WarmWorker {
 
         match &mut self.transport {
             Transport::Stdio { .. } => {
-                self.ensure_stdio_spawned()?;
+                self.ensure_started()?;
                 let Transport::Stdio { stdin, rx, .. } = &mut self.transport else {
                     unreachable!();
                 };
@@ -284,8 +411,8 @@ impl WarmWorker {
                     s.write_all(line.as_bytes()).and_then(|()| s.flush())
                 };
                 if let Err(e) = write_res {
-                    self.reset();
-                    bail!("failed writing request to boiler_worker: {e}");
+                    let why = self.stdio_death_reason();
+                    bail!("failed writing request to boiler_worker: {e}{why}");
                 }
 
                 let line_res = {
@@ -302,8 +429,8 @@ impl WarmWorker {
                 let resp_line = match line_res {
                     Ok(Ok(l)) => l,
                     Ok(Err(e)) => {
-                        self.reset();
-                        bail!("failed reading response from boiler_worker: {e}");
+                        let why = self.stdio_death_reason();
+                        bail!("failed reading response from boiler_worker: {e}{why}");
                     }
                     Err(RecvTimeoutError::Timeout) => {
                         self.reset();
@@ -315,8 +442,8 @@ impl WarmWorker {
                         }));
                     }
                     Err(RecvTimeoutError::Disconnected) => {
-                        self.reset();
-                        bail!("boiler_worker exited unexpectedly");
+                        let why = self.stdio_death_reason();
+                        bail!("boiler_worker exited unexpectedly{why}");
                     }
                 };
                 serde_json::from_str(&resp_line)
@@ -339,7 +466,10 @@ impl WarmWorker {
                 let mut resp_line = String::new();
                 match reader.read_line(&mut resp_line) {
                     Ok(0) => {
-                        bail!("boiler_worker daemon closed connection unexpectedly");
+                        bail!(
+                            "boiler_worker daemon closed connection unexpectedly{}",
+                            daemon_log_tail(sock_path)
+                        );
                     }
                     Ok(_) => serde_json::from_str(&resp_line).with_context(|| {
                         format!("invalid JSON from boiler_worker daemon: {resp_line}")
@@ -542,15 +672,23 @@ fn kill_daemon_by_pidfile(sock_path: &Path) {
     let _ = std::fs::remove_file(sock_path);
 }
 
+/// The daemon's stderr goes to `<sock>.log` (no reader could drain a pipe after we return).
+#[cfg(unix)]
+fn daemon_log_tail(sock_path: &Path) -> String {
+    format_stderr_tail(
+        &std::fs::read_to_string(sock_path.with_extension("log")).unwrap_or_default(),
+    )
+}
+
+#[cfg(unix)]
+const SANDBOX_BLOCKED: &str = "daemon socket connect blocked by OS/sandbox";
+
 #[cfg(unix)]
 fn connect_or_spawn_daemon(sock_path: &Path) -> Result<UnixStream> {
     match UnixStream::connect(sock_path) {
         Ok(s) => return Ok(s),
         Err(e) if e.kind() == ErrorKind::PermissionDenied => {
-            bail!(
-                "daemon socket connect blocked by OS/sandbox at {}",
-                sock_path.display()
-            );
+            bail!("{SANDBOX_BLOCKED} at {}", sock_path.display());
         }
         Err(_) => {}
     }
@@ -561,6 +699,9 @@ fn connect_or_spawn_daemon(sock_path: &Path) -> Result<UnixStream> {
     }
     let bin = find_worker_bin().ok_or_else(|| anyhow!("boiler_worker binary not found"))?;
     let idle = std::env::var("BOILER_DAEMON_IDLE_SECS").unwrap_or_else(|_| "300".to_string());
+    let log = std::fs::File::create(sock_path.with_extension("log"))
+        .map(Stdio::from)
+        .unwrap_or_else(|_| Stdio::null());
     let mut child = Command::new(&bin)
         .arg("--serve")
         .arg(sock_path)
@@ -568,7 +709,7 @@ fn connect_or_spawn_daemon(sock_path: &Path) -> Result<UnixStream> {
         .arg(&idle)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(log)
         .spawn()
         .with_context(|| format!("failed to spawn boiler_worker daemon at {}", bin.display()))?;
 
@@ -584,10 +725,7 @@ fn connect_or_spawn_daemon(sock_path: &Path) -> Result<UnixStream> {
                 }
                 let _ = std::fs::remove_file(sock_path);
                 let _ = std::fs::remove_file(sock_path.with_extension("pid"));
-                bail!(
-                    "daemon socket connect blocked by OS/sandbox at {}",
-                    sock_path.display()
-                );
+                bail!("{SANDBOX_BLOCKED} at {}", sock_path.display());
             }
             Err(_) => {}
         }
@@ -597,7 +735,11 @@ fn connect_or_spawn_daemon(sock_path: &Path) -> Result<UnixStream> {
                     // Another racing daemon already won the flock and is binding `sock_path`.
                     child_exited_ok = true;
                 } else {
-                    bail!("boiler_worker daemon exited early with {status}");
+                    bail!(
+                        "boiler_worker daemon at {} exited early with {status}{}",
+                        bin.display(),
+                        daemon_log_tail(sock_path)
+                    );
                 }
             }
         }
@@ -607,17 +749,28 @@ fn connect_or_spawn_daemon(sock_path: &Path) -> Result<UnixStream> {
                 let _ = child.wait();
             }
             bail!(
-                "timed out waiting for boiler_worker daemon socket at {}",
-                sock_path.display()
+                "timed out waiting for boiler_worker daemon socket at {}{}",
+                sock_path.display(),
+                daemon_log_tail(sock_path)
             );
         }
         thread::sleep(Duration::from_millis(5));
     }
 }
 
+/// Connect to (or start) the daemon; on a start failure print one note, since every caller then
+/// runs the script directly. A sandbox that blocks the socket stays silent (expected there).
 #[cfg(unix)]
 pub fn daemon_available_or_spawn(sock_path: &Path) -> bool {
-    connect_or_spawn_daemon(sock_path).is_ok()
+    match connect_or_spawn_daemon(sock_path) {
+        Ok(_) => true,
+        Err(e) => {
+            if !e.to_string().starts_with(SANDBOX_BLOCKED) {
+                note_fallback(&e);
+            }
+            false
+        }
+    }
 }
 
 #[cfg(not(unix))]

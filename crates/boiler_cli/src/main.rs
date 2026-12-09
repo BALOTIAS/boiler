@@ -2848,14 +2848,22 @@ fn cmd_doctor(args: &[String]) -> Result<()> {
                 detail: "direct binary mode (Unix daemon not used on Windows)".to_string(),
             });
         } else {
-            let worker_bin = worker::find_worker_bin();
+            // Start it for real (one ping round trip): a present binary can still fail to load.
+            let (ok, detail) = match worker::find_worker_bin() {
+                Some(p) => match worker::WarmWorker::new().ensure_started() {
+                    Ok(()) => (true, format!("ready ({})", p.display())),
+                    Err(e) => (false, format!("{e:#}")),
+                },
+                None => (
+                    false,
+                    "missing boiler_worker binary (run `boiler setup --auto`, or scripts/build.sh in a checkout)"
+                        .to_string(),
+                ),
+            };
             checks.push(DoctorCheck {
                 name: "worker",
-                ok: worker_bin.is_some(),
-                detail: match worker_bin {
-                    Some(ref p) => format!("ready ({})", p.display()),
-                    None => "missing boiler_worker binary (run scripts/build.sh)".to_string(),
-                },
+                ok,
+                detail,
             });
         }
 

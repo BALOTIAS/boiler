@@ -212,7 +212,7 @@ jobs:
           notes.append(f"<details>\n<summary>SHA-256 Checksums</summary>\n\n```\n{sums}\n```\n\n</details>\n")
           pathlib.Path("release-notes.md").write_text("\n\n".join(notes) + "\n", encoding="utf-8")
           PY
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           body_path: release-notes.md
           generate_release_notes: true

@@ -6,14 +6,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- **Update notice and `boiler update`:** On an interactive terminal Boiler checks for a new release at most once a day in the background and asks `Update now? [Y/n]`; a "no" is remembered for 24 hours. It never checks or prompts when stdin or stderr is not a terminal, in `boiler mcp` / `hook` / `exec`, in CI, or with `BOILER_NO_UPDATE_CHECK=1`. `boiler update` re-runs the release installer into the directory Boiler is installed in (Homebrew and Windows installs get the command to run instead), and `boiler doctor` prints a line when an update is available.
+
 ### Fixed
 - **Relocatable macOS release:** `libboiler_prelude.dylib` is now linked with the install name `@rpath/libboiler_prelude.dylib` instead of the CI runner's absolute build path, so compiled scripts and `boiler_worker` load the installed prelude on any machine (`boiler run`, `boiler doctor` `smoke_run`, and MCP `boiler_run` failed with `dyld: Library not loaded: /Users/runner/...` in 0.1.0).
 - **Worker failures explain themselves:** When `boiler_worker` exits unexpectedly or its daemon exits early, the error now includes the worker's exit status and the tail of its stderr (the daemon logs to `<socket>.log`) instead of only `boiler_worker exited unexpectedly`. A worker that fails to start no longer fails the run: `boiler run` and MCP `boiler_run` fall back to the direct compile-and-exec path with one stderr note suggesting `boiler setup --auto`.
 - **`boiler doctor` worker check:** It now starts the worker and completes one round trip, and reports the captured reason on failure, instead of only checking that the binary exists.
+- **Windows release can compile scripts:** The Windows zip now ships `deps\` (the prelude's rlibs and proc-macro DLLs) and a `manifest.json` naming the exact rustc it was built with. Boiler pins rustup to that version and stops with `rustup toolchain install <version>` when it is missing, instead of failing inside rustc.
+- **Upgrades leave nothing stale:** The warm daemon's socket name now includes the prelude fingerprint, so a daemon from before an upgrade is not reused; installing a bundle deletes older toolchain versions (about 1 GB each) and clears the macOS quarantine flag from bundles downloaded with a browser.
+- **`boiler setup --auto` never installs unverified:** A missing or unreadable `.sha256` for the toolchain bundle is now an error unless `--sha256` is given.
 
 ### Changed
 - **`boiler_worker` ships in the toolchain bundle:** It moved from the CLI archive (`~/.local/bin`) to `bin/boiler_worker` of the private toolchain bundle, next to the prelude and libstd it is linked against, with rpaths relative to the binary only. It is now built and bundled on Linux too. `boiler` looks for it in the bundle first, and `install.sh` removes the stale `~/.local/bin/boiler_worker` left by 0.1.0.
-- **Release CI verifies installs on clean machines:** New `verify-clean-macos` jobs (Apple Silicon and Intel, no checkout) and a `verify-clean-linux` matrix (x86_64 and arm64) install from the release archives and run `boiler run`, `boiler doctor`, and an MCP `boiler_run` through the worker; publishing requires them.
+- **Release CI verifies installs on clean machines:** New `verify-clean-macos` jobs (Apple Silicon and Intel, no checkout) and a `verify-clean-linux` matrix (x86_64 and arm64) install from the release archives and run `boiler run`, `boiler doctor`, and an MCP `boiler_run` through the worker; publishing requires them. A clean `windows-latest` runner installs the zip and the rustc named in its manifest, then runs a script and `boiler doctor`; the arm64 macOS check also verifies code signatures.
+- **CLI and toolchain bundle are tied to one release:** Bundle manifests record `boiler_version`, `boiler setup --auto` installs the bundle of the CLI's own version instead of `latest`, and a bundle built for another version is refused with a `boiler setup --auto` hint (also at install time, before it replaces a working install).
+- **Installers verify checksums:** `install.sh` and `install.ps1` check the downloaded archive against the release's `SHA256SUMS.txt` and stop on a mismatch or a missing entry. `install.sh` replaces the binary with an atomic rename, warns when no C linker is found, and on musl-only systems such as Alpine says `boiler run` is not supported yet instead of downloading the toolchain.
+- **Documented requirements:** glibc 2.34 or newer and a C toolchain on Linux, Xcode Command Line Tools on macOS, MSVC Build Tools and rustup on Windows. Upgrade from 0.1.0 by re-running the install command once.
+- **Dependencies:** `fancy-regex` 0.20.2 to 0.21.0.
 
 ## [0.1.0] - 2026-12-09
 

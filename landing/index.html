@@ -860,7 +860,11 @@ println!("median={}B p95={}B", stats["p50"], stats["p95"]);</code></pre>
                 </div>
                 <div class="cmd-row">
                   <dt><code>boiler setup [--auto | --status | --from-file | --url]</code></dt>
-                  <dd>Auto download and SHA 256 verify the matching private Boiler toolchain bundle.</dd>
+                  <dd>Auto download and SHA 256 verify the private Boiler toolchain bundle matching this CLI version.</dd>
+                </div>
+                <div class="cmd-row">
+                  <dt><code>boiler update</code></dt>
+                  <dd>Rerun the release installer into the folder Boiler is installed in (on Windows, rerun the PowerShell install command). On an interactive terminal Boiler checks once a day and asks first; <code>BOILER_NO_UPDATE_CHECK=1</code> turns the check off.</dd>
                 </div>
                 <div class="cmd-row">
                   <dt><code>boiler docs [query]</code></dt>
@@ -868,7 +872,7 @@ println!("median={}B p95={}B", stats["p50"], stats["p95"]);</code></pre>
                 </div>
                 <div class="cmd-row">
                   <dt><code>boiler doctor [--json]</code></dt>
-                  <dd>Verify compiler, prelude alignment, worker binary, uv runtime, and smoke tests.</dd>
+                  <dd>Verify compiler, prelude alignment, worker binary, uv runtime, and smoke tests, and show when an update is available.</dd>
                 </div>
                 <div class="cmd-row">
                   <dt><code>boiler info [--json]</code></dt>
@@ -996,6 +1000,10 @@ println!("median={}B p95={}B", stats["p50"], stats["p95"]);</code></pre>
             <div class="faq-body">Run <code>boiler init --agents</code> once to connect Claude Code, Cursor, Codex, Antigravity, and Gemini CLI.</div>
           </details>
           <details name="faq">
+            <summary>How do I update Boiler? <span class="faq-plus" aria-hidden="true">+</span></summary>
+            <div class="faq-body">Run <code>boiler update</code>. On an interactive terminal Boiler checks for a new release at most once a day and asks <code>Update now? [Y/n]</code>; a no is remembered for 24 hours. It never asks in CI, in <code>boiler mcp</code>, <code>boiler hook</code>, or <code>boiler exec</code>, outside a terminal, or with <code>BOILER_NO_UPDATE_CHECK=1</code>. Coming from 0.1.0, or on Windows, rerun the install command instead.</div>
+          </details>
+          <details name="faq">
             <summary>What happens to full command logs when output is trimmed? <span class="faq-plus" aria-hidden="true">+</span></summary>
             <div class="faq-body">Whenever output is trimmed by 512 bytes or more, the complete unedited log is saved safely under <code>.boiler_cache/outputs/</code> so you can always inspect every line.</div>
           </details>
@@ -1017,7 +1025,7 @@ println!("median={}B p95={}B", stats["p50"], stats["p95"]);</code></pre>
               data-os="macos"
               data-prompt="$"
               data-cmd="curl -fsSL https://boiler.sh/install.sh | sh"
-              data-caption="macOS Apple Silicon and Intel, auto fetches the private toolchain bundle."
+              data-caption="macOS Apple Silicon and Intel, auto fetches the private toolchain bundle. Needs the Xcode Command Line Tools."
               aria-pressed="true"
             >macOS</button>
             <button
@@ -1026,7 +1034,7 @@ println!("median={}B p95={}B", stats["p50"], stats["p95"]);</code></pre>
               data-os="linux"
               data-prompt="$"
               data-cmd="curl -fsSL https://boiler.sh/install.sh | sh"
-              data-caption="Linux x86_64 and arm64, auto fetches the private toolchain bundle."
+              data-caption="Linux x86_64 and arm64, auto fetches the private toolchain bundle. Needs glibc 2.34 or newer and a C toolchain such as gcc; Alpine and other musl systems are not supported yet."
               aria-pressed="false"
             >Linux</button>
             <button
@@ -1035,7 +1043,7 @@ println!("median={}B p95={}B", stats["p50"], stats["p95"]);</code></pre>
               data-os="windows"
               data-prompt="&gt;"
               data-cmd="irm https://boiler.sh/install.ps1 | iex"
-              data-caption="Windows PowerShell x86_64, installs boiler, boil, and bl and updates User PATH."
+              data-caption="Windows PowerShell x86_64, installs boiler, boil, and bl and updates User PATH. Needs the MSVC Build Tools and rustup."
               aria-pressed="false"
             >Windows</button>
             <button
@@ -1060,7 +1068,7 @@ println!("median={}B p95={}B", stats["p50"], stats["p95"]);</code></pre>
             ><span class="copy-state" aria-live="polite">Copy</span></button>
           </div>
 
-          <p class="install-caption" id="quickstart-caption">macOS Apple Silicon and Intel, auto fetches the private toolchain bundle.</p>
+          <p class="install-caption" id="quickstart-caption">macOS Apple Silicon and Intel, auto fetches the private toolchain bundle. Needs the Xcode Command Line Tools.</p>
 
           <div class="agent-followup">
             <div class="agent-followup-label">Next, connect your AI assistants (Claude Code, Cursor, Codex, Antigravity, Gemini CLI):</div>

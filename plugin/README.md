@@ -15,12 +15,15 @@ Packages the **Boiler (`boiler` / `boil` / `bl`)** MCP server (`boiler_mcp`) alo
 
 ```bash
 # Quickest: install prebuilt release + configure agents
+curl -fsSL https://boiler.sh/install.sh | sh   # Windows: irm https://boiler.sh/install.ps1 | iex
 boiler init --agents
 
 # Or build from source and install skills/MCP config
 ./scripts/build.sh
 ./scripts/install-plugin.sh
 ```
+
+Requirements: macOS needs the Xcode Command Line Tools; Linux needs glibc 2.34 or newer and a C toolchain (`build-essential`, or `gcc` + `glibc-devel`); Windows needs the MSVC Build Tools and rustup. Alpine/musl is not supported yet. Upgrade with `boiler update` (from 0.1.0, or on Windows, re-run the install script); set `BOILER_NO_UPDATE_CHECK=1` to turn off the once-a-day update prompt on interactive terminals.
 
 Supported targets (auto-detected by default, or selectable via `--all`, `--antigravity`, `--claude`, `--codex`, `--opencode`, `--cursor`, `--claude-desktop`):
 

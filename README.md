@@ -33,17 +33,17 @@ Install from the [latest release](https://github.com/BALOTIAS/boiler/releases/la
 
 **macOS** (Apple Silicon & Intel)
 ```bash
-curl -fsSL https://github.com/BALOTIAS/boiler/releases/latest/download/install.sh | sh
+curl -fsSL https://boiler.sh/install.sh | sh
 ```
 
 **Linux** (x86_64 & arm64)
 ```bash
-curl -fsSL https://github.com/BALOTIAS/boiler/releases/latest/download/install.sh | sh
+curl -fsSL https://boiler.sh/install.sh | sh
 ```
 
 **Windows** (PowerShell, x86_64)
 ```powershell
-irm https://github.com/BALOTIAS/boiler/releases/latest/download/install.ps1 | iex
+irm https://boiler.sh/install.ps1 | iex
 ```
 
 Then connect your AI coding agents (Claude Code, Cursor, Codex, Antigravity, Gemini CLI):

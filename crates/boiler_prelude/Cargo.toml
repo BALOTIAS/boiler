@@ -47,7 +47,7 @@ rand = "0.8"
 rayon = "=1.11.0"
 regex = "=1.12.3"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "gzip", "blocking"] }
-roxmltree = "0.20"
+roxmltree = "0.21"
 rusqlite = { version = "0.32", features = ["bundled", "functions"] }
 rust_decimal = { version = "1", features = ["serde"] }
 rust_xlsxwriter = "0.80"

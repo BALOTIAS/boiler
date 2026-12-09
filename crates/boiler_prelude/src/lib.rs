@@ -1094,7 +1094,7 @@ pub fn blake3_hex(data: impl AsRef<[u8]>) -> String {
 
 /// Compute lowercase hex HMAC-SHA256 signature of bytes.
 pub fn hmac_sha256_hex(secret: impl AsRef<[u8]>, data: impl AsRef<[u8]>) -> Result<String> {
-    use hmac::Mac as _;
+    use hmac::{KeyInit as _, Mac as _};
     type HmacSha256 = hmac::Hmac<Sha256>;
     let mut mac = HmacSha256::new_from_slice(secret.as_ref())
         .map_err(|e| anyhow!("invalid HMAC key: {e}"))?;
@@ -1191,58 +1191,9 @@ pub fn xlsx_write(path: impl AsRef<Path>, sheet: &str, rows: &[Vec<String>]) -> 
 
 /// Extract plain paragraph text from a Word `.docx` file via bundled `zip` and `quick_xml`.
 pub fn docx_text(path: impl AsRef<Path>) -> Result<String> {
-    use quick_xml::events::Event;
     let xml_bytes = zip_read_entry(path, "word/document.xml")?;
     let xml = String::from_utf8(xml_bytes).context("word/document.xml is not valid UTF-8")?;
-    let mut reader = quick_xml::Reader::from_str(&xml);
-    let mut out = String::new();
-    let mut in_text = false;
-
-    loop {
-        match reader.read_event() {
-            Ok(Event::Start(e)) => match e.local_name().as_ref() {
-                b"t" => in_text = true,
-                b"tab" => out.push('\t'),
-                b"br" | b"cr" => out.push('\n'),
-                _ => {}
-            },
-            Ok(Event::Empty(e)) => match e.local_name().as_ref() {
-                b"tab" => out.push('\t'),
-                b"br" | b"cr" => out.push('\n'),
-                _ => {}
-            },
-            Ok(Event::End(e)) => match e.local_name().as_ref() {
-                b"t" => in_text = false,
-                b"p" => out.push('\n'),
-                _ => {}
-            },
-            Ok(Event::Text(t)) if in_text => {
-                let s = String::from_utf8_lossy(t.as_ref());
-                match quick_xml::escape::unescape(&s) {
-                    Ok(decoded) => out.push_str(&decoded),
-                    Err(_) => out.push_str(&s),
-                }
-            }
-            Ok(Event::GeneralRef(e)) if in_text => {
-                let name = String::from_utf8_lossy(e.as_ref());
-                match name.as_ref() {
-                    "amp" => out.push('&'),
-                    "lt" => out.push('<'),
-                    "gt" => out.push('>'),
-                    "quot" => out.push('"'),
-                    "apos" => out.push('\''),
-                    _ => {
-                        if let Ok(Some(ch)) = e.resolve_char_ref() {
-                            out.push(ch);
-                        }
-                    }
-                }
-            }
-            Ok(Event::Eof) => break,
-            Err(e) => bail!("failed to parse word/document.xml: {e}"),
-            _ => {}
-        }
-    }
+    let out = extract_xml_runs_text(&xml, "failed to parse word/document.xml")?;
     Ok(out.trim_end().to_string())
 }
 
@@ -5102,7 +5053,7 @@ pub fn code_find_refs(dir: impl AsRef<Path>, symbol: &str, exts: &[&str]) -> Res
         .collect())
 }
 
-fn extract_xml_runs_text(xml: &str) -> Result<String> {
+fn extract_xml_runs_text(xml: &str, err_ctx: &str) -> Result<String> {
     use quick_xml::events::Event;
     let mut reader = quick_xml::Reader::from_str(xml);
     let mut out = String::new();
@@ -5110,51 +5061,48 @@ fn extract_xml_runs_text(xml: &str) -> Result<String> {
     loop {
         match reader.read_event() {
             Ok(Event::Start(e)) => match e.local_name().as_ref() {
-                b"t" => in_text = true,
-                b"tab" => out.push('\t'),
-                b"br" | b"cr" => out.push('\n'),
+                "t" => in_text = true,
+                "tab" => out.push('\t'),
+                "br" | "cr" => out.push('\n'),
                 _ => {}
             },
             Ok(Event::Empty(e)) => match e.local_name().as_ref() {
-                b"tab" => out.push('\t'),
-                b"br" | b"cr" => out.push('\n'),
+                "tab" => out.push('\t'),
+                "br" | "cr" => out.push('\n'),
                 _ => {}
             },
             Ok(Event::End(e)) => match e.local_name().as_ref() {
-                b"t" => in_text = false,
-                b"p" if !out.is_empty() && !out.ends_with('\n') => {
+                "t" => in_text = false,
+                "p" if !out.is_empty() && !out.ends_with('\n') => {
                     out.push('\n');
                 }
                 _ => {}
             },
             Ok(Event::Text(t)) if in_text => {
-                let s = String::from_utf8_lossy(t.as_ref());
-                match quick_xml::escape::unescape(&s) {
+                let s = t.as_ref();
+                match quick_xml::escape::unescape(s) {
                     Ok(decoded) => out.push_str(&decoded),
-                    Err(_) => out.push_str(&s),
+                    Err(_) => out.push_str(s),
                 }
             }
-            Ok(Event::GeneralRef(e)) if in_text => {
-                let name = String::from_utf8_lossy(e.as_ref());
-                match name.as_ref() {
-                    "amp" => out.push('&'),
-                    "lt" => out.push('<'),
-                    "gt" => out.push('>'),
-                    "quot" => out.push('"'),
-                    "apos" => out.push('\''),
-                    _ => {
-                        if let Ok(Some(ch)) = e.resolve_char_ref() {
-                            out.push(ch);
-                        }
+            Ok(Event::GeneralRef(e)) if in_text => match e.as_ref() {
+                "amp" => out.push('&'),
+                "lt" => out.push('<'),
+                "gt" => out.push('>'),
+                "quot" => out.push('"'),
+                "apos" => out.push('\''),
+                _ => {
+                    if let Ok(Some(ch)) = e.resolve_char_ref() {
+                        out.push(ch);
                     }
                 }
-            }
+            },
             Ok(Event::Eof) => break,
-            Err(e) => bail!("failed to parse slide XML: {e}"),
+            Err(e) => bail!("{err_ctx}: {e}"),
             _ => {}
         }
     }
-    Ok(out.trim().to_string())
+    Ok(out)
 }
 
 /// Extract slide-by-slide plain text from a PowerPoint `.pptx` file via bundled `zip` + `quick_xml`.
@@ -5186,7 +5134,11 @@ pub fn pptx_slides(path: impl AsRef<Path>) -> Result<Vec<String>> {
         let mut xml = String::new();
         entry.read_to_string(&mut xml)?;
         total_bytes += xml.len();
-        out.push(extract_xml_runs_text(&xml)?);
+        out.push(
+            extract_xml_runs_text(&xml, "failed to parse slide XML")?
+                .trim()
+                .to_string(),
+        );
     }
     __boiler_record_read(total_bytes);
     Ok(out)

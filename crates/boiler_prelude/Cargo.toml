@@ -27,7 +27,7 @@ encoding_rs = "0.8"
 flate2 = { version = "=1.1.9", default-features = false, features = ["zlib-rs"] }
 globset = "0.4"
 hex = "0.4"
-hmac = "0.12"
+hmac = "0.13"
 humantime = "2"
 ignore = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "ico"] }
@@ -42,12 +42,12 @@ minijinja = "2"
 pathdiff = "0.2"
 pulldown-cmark = { version = "0.12", default-features = false, features = ["html"] }
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
-quick-xml = "0.39"
+quick-xml = "0.42"
 rand = "0.8"
 rayon = "=1.11.0"
 regex = "=1.12.3"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "gzip", "blocking"] }
-roxmltree = "0.20"
+roxmltree = "0.21"
 rusqlite = { version = "0.32", features = ["bundled", "functions"] }
 rust_decimal = { version = "1", features = ["serde"] }
 rust_xlsxwriter = "0.80"
@@ -56,9 +56,9 @@ semver = "1"
 serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = "=1.0.150"
 serde_yaml_ng = "0.10"
-sha2 = "=0.10.9"
+sha2 = "0.11"
 shell-words = "1"
-similar = "2"
+similar = "3"
 strsim = "0.11"
 tar = "0.4"
 tokio = { version = "=1.50.0", features = ["rt-multi-thread", "fs", "time", "net", "io-util"] }
@@ -66,6 +66,6 @@ toml = "=1.1.2"
 toml_edit = "0.22"
 url = "=2.5.8"
 uuid = { version = "=1.23.2", features = ["v4"] }
-walkdir = "=2.5.0"
+walkdir = "2.5"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 zstd = "0.13"

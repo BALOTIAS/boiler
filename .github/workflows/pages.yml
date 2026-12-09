@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - "landing/**"
+      - "scripts/install.sh"
+      - "scripts/install.ps1"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
 
@@ -27,8 +29,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: actions/configure-pages@v6
+      - name: Stage Pages site
+        run: |
+          mkdir -p _site
+          cp -R landing/. _site/
+          cp scripts/install.sh _site/install.sh
+          cp scripts/install.ps1 _site/install.ps1
       - uses: actions/upload-pages-artifact@v5
         with:
-          path: "landing"
+          path: "_site"
       - id: deployment
         uses: actions/deploy-pages@v5

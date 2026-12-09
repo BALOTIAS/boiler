@@ -1,0 +1,17 @@
+{
+  "created_at_unix": 1796874900,
+  "description": "Audit crate/helper count parity, Cargo.toml vs docs.rs vs landing/index.html sync, and workspace version parity",
+  "has_source": true,
+  "last_used_unix": 0,
+  "name": "sync-audit",
+  "release": true,
+  "run_count": 0,
+  "scope": "project",
+  "tags": [
+    "rust",
+    "audit",
+    "docs",
+    "verify"
+  ],
+  "usage": "boiler plate sync-audit"
+}

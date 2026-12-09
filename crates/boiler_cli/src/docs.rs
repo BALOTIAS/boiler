@@ -6,29 +6,41 @@ pub const BUNDLED_CRATES: &[&str] = &[
     "anyhow",
     "base64",
     "blake3",
+    "brotli",
+    "bstr",
     "bytes",
     "calamine",
     "chrono",
     "chrono-tz",
+    "crc32fast",
     "cron",
     "csv",
     "dotenvy",
     "encoding_rs",
+    "fancy-regex",
     "flate2",
+    "futures-util",
     "globset",
     "hex",
     "hmac",
     "humantime",
     "ignore",
     "image",
+    "indexmap",
     "ipnet",
     "itertools",
+    "json-patch",
     "json5",
+    "jsonschema",
     "lopdf",
+    "md-5",
     "memchr",
     "memmap2",
     "minijinja",
     "pathdiff",
+    "pem",
+    "percent-encoding",
+    "petgraph",
     "pulldown-cmark",
     "qrcode",
     "quick-xml",
@@ -44,6 +56,8 @@ pub const BUNDLED_CRATES: &[&str] = &[
     "semver",
     "serde",
     "serde_json",
+    "serde_json_path",
+    "serde_urlencoded",
     "serde_yaml",
     "sha2",
     "shell-words",
@@ -53,9 +67,12 @@ pub const BUNDLED_CRATES: &[&str] = &[
     "tokio",
     "toml",
     "toml_edit",
+    "unicode-normalization",
+    "unicode-segmentation",
     "url",
     "uuid",
     "walkdir",
+    "x509-cert",
     "zip",
     "zstd",
 ];
@@ -214,6 +231,23 @@ pub const BUNDLED_HELPERS: &[&str] = &[
     "http_bench",
     "port_open",
     "dns_lookup",
+    "uuid_v7",
+    "md5_hex",
+    "crc32_u32",
+    "url_encode",
+    "url_decode",
+    "fancy_regex_cached",
+    "json_path",
+    "json_patch_diff",
+    "json_patch_apply",
+    "json_schema_validate",
+    "brotli_compress",
+    "brotli_decompress",
+    "strip_accents",
+    "graphemes",
+    "x509_inspect_pem",
+    "IndexMap",
+    "IndexSet",
 ];
 
 pub struct DocEntry {
@@ -1377,6 +1411,118 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
         summary: "Load PowerPoint slides (slides, content) or parsed Nginx/JSON/Syslog rows (status, latency_ms, ip, msg) into SQLite.",
         example: r#"boiler_mem(action="sql", path="logs:access.log", sql="SELECT status, COUNT(*) FROM access GROUP BY status")"#,
     },
+    DocEntry {
+        category: "Structured Data",
+        name: "json_path",
+        signature: "json_path(val: &Value, expr: &str) -> Result<Vec<Value>>",
+        summary: "Query nested JSON with RFC 9535 JSONPath expressions (`serde_json_path`).",
+        example: r#"let names = json_path(&doc, "$.items[*].name")?;"#,
+    },
+    DocEntry {
+        category: "Structured Data",
+        name: "json_patch_diff",
+        signature: "json_patch_diff(left: &Value, right: &Value) -> Value",
+        summary: "Compute an RFC 6902 JSON Patch array transforming `left` into `right` (`json-patch`).",
+        example: r#"let patch = json_patch_diff(&before, &after);"#,
+    },
+    DocEntry {
+        category: "Structured Data",
+        name: "json_patch_apply",
+        signature: "json_patch_apply(doc: &Value, patch: &Value) -> Result<Value>",
+        summary: "Apply an RFC 6902 JSON Patch array to `doc` without mutating the input.",
+        example: r#"let updated = json_patch_apply(&doc, &patch)?;"#,
+    },
+    DocEntry {
+        category: "Structured Data",
+        name: "json_schema_validate",
+        signature: "json_schema_validate(schema: &Value, instance: &Value) -> Result<Vec<String>>",
+        summary: "Validate JSON against Draft 4..2020-12 JSON Schema (`jsonschema`); empty Vec means valid.",
+        example: r#"let errs = json_schema_validate(&schema, &payload)?;"#,
+    },
+    DocEntry {
+        category: "Crypto, Diff & Utilities",
+        name: "uuid_v7",
+        signature: "uuid_v7() -> String",
+        summary: "Generate a time-ordered UUID v7 string.",
+        example: r#"let id = uuid_v7();"#,
+    },
+    DocEntry {
+        category: "Crypto, Diff & Utilities",
+        name: "md5_hex",
+        signature: "md5_hex(data) -> String",
+        summary: "Compute lowercase hex MD5 digest (`md5::Md5`, useful for S3 ETags and legacy manifests).",
+        example: r#"println!("{}", md5_hex(b"hello"));"#,
+    },
+    DocEntry {
+        category: "Crypto, Diff & Utilities",
+        name: "crc32_u32",
+        signature: "crc32_u32(data) -> u32",
+        summary: "Compute CRC32 checksum using `crc32fast`.",
+        example: r#"println!("{:08x}", crc32_u32(b"123456789"));"#,
+    },
+    DocEntry {
+        category: "Crypto, Diff & Utilities",
+        name: "x509_inspect_pem",
+        signature: "x509_inspect_pem(pem: &str) -> Result<Value>",
+        summary: "Parse an X.509 PEM certificate (`x509-cert`) and return subject, issuer, serial, and expiry.",
+        example: r#"let info = x509_inspect_pem(&read("cert.pem")?)?;"#,
+    },
+    DocEntry {
+        category: "HTTP & HTML",
+        name: "url_encode",
+        signature: "url_encode(s: &str) -> String",
+        summary: "Percent-encode a string using RFC 3986 unreserved characters (`percent-encoding`).",
+        example: r#"let q = url_encode("hello world");"#,
+    },
+    DocEntry {
+        category: "HTTP & HTML",
+        name: "url_decode",
+        signature: "url_decode(s: &str) -> Result<String>",
+        summary: "Decode a percent-encoded UTF-8 string (`percent-encoding`).",
+        example: r#"let s = url_decode("hello%20world")?;"#,
+    },
+    DocEntry {
+        category: "Archives & Compression",
+        name: "brotli_compress",
+        signature: "brotli_compress(bytes) -> Result<Vec<u8>>",
+        summary: "Compress bytes with Brotli (`brotli`, quality 6).",
+        example: r#"let br = brotli_compress(raw.as_bytes())?;"#,
+    },
+    DocEntry {
+        category: "Archives & Compression",
+        name: "brotli_decompress",
+        signature: "brotli_decompress(bytes) -> Result<Vec<u8>>",
+        summary: "Decompress Brotli-compressed bytes (`brotli`).",
+        example: r#"let raw = brotli_decompress(&read_bytes("data.br")?)?;"#,
+    },
+    DocEntry {
+        category: "Parallelism, Collections & State",
+        name: "fancy_regex_cached",
+        signature: "fancy_regex_cached(pattern: &str) -> Result<fancy_regex::Regex>",
+        summary: "Compile and cache regex supporting lookahead, lookbehind, and backreferences (`fancy-regex`).",
+        example: r#"let re = fancy_regex_cached(r"(\w+)=\1(?=;)")?;"#,
+    },
+    DocEntry {
+        category: "Parallelism, Collections & State",
+        name: "strip_accents",
+        signature: "strip_accents(s: &str) -> String",
+        summary: "Normalize text to NFD and strip combining diacritical marks (`unicode-normalization`).",
+        example: r#"assert_eq!(strip_accents("Café"), "Cafe");"#,
+    },
+    DocEntry {
+        category: "Parallelism, Collections & State",
+        name: "graphemes",
+        signature: "graphemes(s: &str) -> Vec<String>",
+        summary: "Split text into extended Unicode grapheme clusters (`unicode-segmentation`).",
+        example: r#"let gs = graphemes("a👨‍👩‍👧‍👦b");"#,
+    },
+    DocEntry {
+        category: "Parallelism, Collections & State",
+        name: "IndexMap / IndexSet",
+        signature: "IndexMap::new() | IndexSet::new()",
+        summary: "Insertion-order hash map and set (`indexmap`) plus `bstr`, `petgraph`, `futures_util`, `pem`, `serde_urlencoded`.",
+        example: r#"let mut m: IndexMap<&str, i32> = IndexMap::new(); m.insert("b", 1);"#,
+    },
 ];
 
 /// Compact one-line-per-entry search for `boiler_info(query=...)`: best matches first (name, then signature, then text).
@@ -1513,8 +1659,8 @@ mod tests {
 
     #[test]
     fn test_bundled_crate_count() {
-        assert_eq!(BUNDLED_CRATES.len(), 57);
-        assert_eq!(BUNDLED_HELPERS.len(), 153);
+        assert_eq!(BUNDLED_CRATES.len(), 74);
+        assert_eq!(BUNDLED_HELPERS.len(), 170);
     }
 
     #[test]
@@ -1529,7 +1675,7 @@ mod tests {
         assert!(all.contains("Parallelism, Collections & State"));
         assert!(all.contains("Office, PDF & Docs"));
         assert!(all.contains("Images, QR, Cron & Tables"));
-        assert!(all.contains("Bundled crates (57)"));
+        assert!(all.contains("Bundled crates (74)"));
 
         let yaml = format_docs(Some("yaml"));
         assert!(yaml.contains("yaml_to_json"));

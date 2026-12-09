@@ -947,15 +947,15 @@ fn test_cli_version_info_json_and_docs() {
     assert!(info_json.status.success());
     let parsed: Value = serde_json::from_slice(&info_json.stdout).unwrap();
     assert_eq!(parsed["boiler_version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(parsed["crates"].as_array().unwrap().len(), 57);
-    assert_eq!(parsed["helpers"].as_array().unwrap().len(), 153);
+    assert_eq!(parsed["crates"].as_array().unwrap().len(), 74);
+    assert_eq!(parsed["helpers"].as_array().unwrap().len(), 170);
 
     let docs_all = boiler_cmd(&dir).arg("docs").output().unwrap();
     assert!(docs_all.status.success());
     let docs_text = String::from_utf8_lossy(&docs_all.stdout);
     assert!(docs_text.contains("Structured Data"));
     assert!(docs_text.contains("Office, PDF & Docs"));
-    assert!(docs_text.contains("Bundled crates (57)"));
+    assert!(docs_text.contains("Bundled crates (74)"));
 
     let docs_yaml = boiler_cmd(&dir).args(["docs", "yaml"]).output().unwrap();
     assert!(docs_yaml.status.success());
@@ -3015,7 +3015,7 @@ fn test_mcp_token_cuts_row_cap_and_info_query() {
         "expected compact boiler_info JSON"
     );
     let full_info: Value = serde_json::from_str(full_info_txt).unwrap();
-    assert_eq!(full_info["helpers"].as_array().unwrap().len(), 153);
+    assert_eq!(full_info["helpers"].as_array().unwrap().len(), 170);
     let filt_info_txt = resps[3]["result"]["content"][0]["text"].as_str().unwrap();
     assert!(
         filt_info_txt.contains("sqlite_open(path) -> Result<rusqlite::Connection>  // ")
@@ -3335,7 +3335,7 @@ fn test_safety_rails_starter_tools_named_mem_sessions_and_universal_gain() {
         .unwrap();
     assert!(cat.status.success());
     let cat_v: Value = serde_json::from_slice(&cat.stdout).unwrap();
-    assert_eq!(cat_v["tools"].as_array().unwrap().len(), 5);
+    assert_eq!(cat_v["tools"].as_array().unwrap().len(), 16);
 
     let inst = boiler_cmd(&dir)
         .args(["tool", "install", "starter"])
@@ -3566,4 +3566,116 @@ fn test_plate_primary_and_tool_alias_cli_and_mcp() {
         .as_str()
         .unwrap()
         .contains("hello mcp-alias"));
+}
+
+#[test]
+fn test_all_starter_plates_compile_and_new_prelude_crates_smoke() {
+    let dir = TempDir::new("starter_compile_new_crates");
+
+    // 1. Install every starter bundle and verify every generated plate type-checks cleanly
+    for bundle in ["starter", "repo", "ops", "data", "security", "web"] {
+        let inst = boiler_cmd(&dir)
+            .args(["plate", "install", bundle])
+            .output()
+            .unwrap();
+        assert!(
+            inst.status.success(),
+            "install {bundle}: {}",
+            String::from_utf8_lossy(&inst.stderr)
+        );
+    }
+    let plate_dir = dir.path().join(".boiler/plates");
+    let mut checked = 0usize;
+    for entry in fs::read_dir(&plate_dir).unwrap() {
+        let p = entry.unwrap().path();
+        if p.extension().and_then(|s| s.to_str()) == Some("rs") {
+            checked += 1;
+            let chk = boiler_cmd(&dir)
+                .args(["check", &p.to_string_lossy()])
+                .output()
+                .unwrap();
+            assert!(
+                chk.status.success(),
+                "boiler check failed for {}: {}",
+                p.display(),
+                String::from_utf8_lossy(&chk.stderr)
+            );
+        }
+    }
+    assert_eq!(checked, 16);
+
+    // 2. Smoke-test new Tier 0 & Tier 1 prelude crates and helpers via `boiler run`
+    let smoke = r#"
+        let re = fancy_regex_cached(r"(\w+)=\1(?=;)")?;
+        assert!(re.is_match("k=k;")?);
+
+        let doc = json!({ "items": [{ "name": "a", "n": 1 }, { "name": "b", "n": 4 }] });
+        let hits = json_path(&doc, "$.items[?@.n > 2].name")?;
+        assert_eq!(hits, vec![json!("b")]);
+
+        let target = json!({ "items": [{ "name": "a", "n": 2 }, { "name": "b", "n": 4 }] });
+        let patch = json_patch_diff(&doc, &target);
+        assert_eq!(json_patch_apply(&doc, &patch)?, target);
+
+        let schema = json!({ "type": "object", "properties": { "n": { "type": "integer" } }, "required": ["n"] });
+        assert!(json_schema_validate(&schema, &json!({"n": 7}))?.is_empty());
+        assert!(!json_schema_validate(&schema, &json!({"n": "bad"}))?.is_empty());
+
+        let br = brotli_compress(b"boiler brotli test payload repeated")?;
+        assert_eq!(brotli_decompress(&br)?, b"boiler brotli test payload repeated");
+
+        let mut g = petgraph::graph::DiGraph::<&str, ()>::new();
+        let n1 = g.add_node("first");
+        let n2 = g.add_node("second");
+        g.add_edge(n1, n2, ());
+        assert_eq!(petgraph::algo::toposort(&g, None).unwrap(), vec![n1, n2]);
+
+        let mut m: IndexMap<&str, i32> = IndexMap::new();
+        m.insert("z", 1);
+        m.insert("a", 2);
+        assert_eq!(m.keys().copied().collect::<Vec<_>>(), vec!["z", "a"]);
+
+        assert_eq!(&uuid_v7()[14..15], "7");
+        assert_eq!(strip_accents("Café"), "Cafe");
+        assert_eq!(graphemes("a👨‍👩‍👧‍👦b").len(), 3);
+        assert_eq!(md5_hex(b"abc"), "900150983cd24fb0d6963f7d28e17f72");
+        assert_eq!(crc32_u32(b"123456789"), 0xcbf4_3926);
+        assert_eq!(url_decode(&url_encode("hi there"))?, "hi there");
+
+        let pem = "-----BEGIN CERTIFICATE-----\n\
+MIIDnDCCAoSgAwIBAgIJAKQzLo3paeO7MA0GCSqGSIb3DQEBCwUAMGQxFDASBgNV\n\
+BAMMC2V4YW1wbGUuY29tMRQwEgYDVQQHDAtMb3MgQW5nZWxlczETMBEGA1UECAwK\n\
+Q2FsaWZvcm5pYTEUMBIGA1UECgwLRXhhbXBsZSBJbmMxCzAJBgNVBAYTAlVTMB4X\n\
+DTIyMDEwODE4NDA1N1oXDTIzMDEwODE4NDA1N1owZDEUMBIGA1UEAwwLZXhhbXBs\n\
+ZS5jb20xFDASBgNVBAcMC0xvcyBBbmdlbGVzMRMwEQYDVQQIDApDYWxpZm9ybmlh\n\
+MRQwEgYDVQQKDAtFeGFtcGxlIEluYzELMAkGA1UEBhMCVVMwggEiMA0GCSqGSIb3\n\
+DQEBAQUAA4IBDwAwggEKAoIBAQC/Wff+cW3eR8c1ecqEbvqNMKs2EuDWpSQgSnLK\n\
+jlDJ9FlRPfDXMzG+09ei2no2Jxnkce5qnYeCfRAk7URgWrm0jzuAjF4XO58+xAA9\n\
+V/FxhIn1x6BCHEb71SekCrS6a52xalRdHs9uKlYzvYBZTrpK/ucfY+HTV8ZOmj/2\n\
+uDdGqIXDc/NSeYfkwrSvf+TU6hZAXl4VKF3ZOII6oY4mNLr+hHp2HK+rsEAdP6A6\n\
+B6nQl8uwx3FWzP42Ex2t8cEJwoI5cvCvIaNfNY54gwTAx4uVFznZH6v/0HqozU9p\n\
+dGs9DrRYdGn5059PvcdhIA37J9r2lWIxHYsZG37vquL41vjrAgMBAAGjUTBPMAkG\n\
+A1UdEwQCMAAwCwYDVR0PBAQDAgWgMB0GA1UdJQQWMBQGCCsGAQUFBwMBBggrBgEF\n\
+BQcDAjAWBgNVHREEDzANggtleGFtcGxlLmNvbTANBgkqhkiG9w0BAQsFAAOCAQEA\n\
+kqvA9M0WRVffA9Eb5h813vio3ceQ8JItVHWyvh9vNGOz3d3eywXIOAKMmzQRQUfY\n\
+7WMbjCM9ppTKRmfoFbMnDQb1aa93isuCoo5QRSpX6DmN/p4v3uz79p8m8in+xhKQ\n\
+1m6et1iwR9cbQxLsmsaVaVTn16xdsL+gq7V4IZXf8CVyxL0mH5FdRmj/nqiWTv6S\n\
+I9tIFiEhCqq1P5XGi6TJAg59M8Dlnd/j5eJHTIlADjG0O1LLvAcuc3rq+dYj0mOU\n\
+RX4MzusreyKRGdvr2IN2gYCDPOgOiqp3YKkOnXV8/pya1KSGrT51fEYTdUrjJ6dr\n\
+430thqsUED++/t+K76IRMw==\n\
+-----END CERTIFICATE-----\n";
+        let cert = x509_inspect_pem(pem)?;
+        assert!(cert.str_at("subject").contains("example.com"));
+        println!("smoke_ok");
+    "#;
+    let out = boiler_cmd(&dir)
+        .args(["run", "-e", smoke])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "new prelude smoke failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("smoke_ok"));
 }

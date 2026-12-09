@@ -1,0 +1,16 @@
+{
+  "created_at_unix": 1796874900,
+  "description": "Prepare a Boiler version bump across Cargo.toml, plugin.json, Formula/boiler.rb, and CHANGELOG.md (dry-run unless --apply)",
+  "has_source": true,
+  "last_used_unix": 0,
+  "name": "release-prep",
+  "release": true,
+  "run_count": 0,
+  "scope": "project",
+  "tags": [
+    "rust",
+    "release",
+    "changelog"
+  ],
+  "usage": "boiler plate release-prep <X.Y.Z[-pre]> [--apply]"
+}

@@ -1,10 +1,10 @@
-# Boiler Prelude Reference (57 Crates, 153 Helpers), Crate Packs & Local Code Mode
+# Boiler Prelude Reference (74 Crates, 170 Helpers), Crate Packs & Local Code Mode
 
 `use boiler_prelude::*;` is injected automatically in every `boiler_run` / `boiler run` snippet (`?` and `.await` work without boilerplate). Helpers shown with `?` return `Result`: keep the `?` when calling them. Path arguments take `&str`, `String` or `PathBuf`.
 
-## Bundled Crates (57)
+## Bundled Crates (74)
 
-`ahash`, `aho-corasick`, `anyhow`, `base64`, `blake3`, `bytes`, `calamine`, `chrono`, `chrono-tz`, `cron`, `csv`, `dotenvy`, `encoding_rs`, `flate2`, `globset`, `hex`, `hmac`, `humantime`, `ignore`, `image`, `ipnet`, `itertools`, `json5`, `lopdf`, `memchr`, `memmap2`, `minijinja`, `pathdiff`, `pulldown-cmark`, `qrcode`, `quick-xml`, `rand`, `rayon`, `regex`, `reqwest`, `roxmltree`, `rusqlite`, `rust_decimal`, `rust_xlsxwriter`, `scraper`, `semver`, `serde`, `serde_json`, `serde_yaml` (`serde_yaml_ng`), `sha2`, `shell-words`, `similar`, `strsim`, `tar`, `tokio`, `toml`, `toml_edit`, `url`, `uuid`, `walkdir`, `zip`, `zstd`.
+`ahash`, `aho-corasick`, `anyhow`, `base64`, `blake3`, `brotli`, `bstr`, `bytes`, `calamine`, `chrono`, `chrono-tz`, `crc32fast`, `cron`, `csv`, `dotenvy`, `encoding_rs`, `fancy-regex`, `flate2`, `futures-util`, `globset`, `hex`, `hmac`, `humantime`, `ignore`, `image`, `indexmap`, `ipnet`, `itertools`, `json-patch`, `json5`, `jsonschema`, `lopdf`, `md-5` (`md5::`), `memchr`, `memmap2`, `minijinja`, `pathdiff`, `pem`, `percent-encoding`, `petgraph`, `pulldown-cmark`, `qrcode`, `quick-xml`, `rand`, `rayon`, `regex`, `reqwest`, `roxmltree`, `rusqlite`, `rust_decimal`, `rust_xlsxwriter`, `scraper`, `semver`, `serde`, `serde_json`, `serde_json_path`, `serde_urlencoded`, `serde_yaml` (`serde_yaml_ng`), `sha2`, `shell-words`, `similar`, `strsim`, `tar`, `tokio`, `toml`, `toml_edit`, `unicode-normalization`, `unicode-segmentation`, `url`, `uuid`, `walkdir`, `x509-cert`, `zip`, `zstd`.
 
 Every bundled crate is also nameable directly by path (`regex::Regex::new(..)`, `url::Url::parse(..)`, `sha2::Sha256`).
 
@@ -16,7 +16,7 @@ Every bundled crate is also nameable directly by path (`regex::Regex::new(..)`, 
 - `code_symbols(path)?` / `code_imports(path)?` / `code_outline(dir, &[".rs"])?` / `code_find_refs(dir, "sym", &[])?` (comment/string-aware)
 - `git_status()?` / `git_diff_files(None)?` / `git_log(10, None)?` / `git_blame_lines(path)?` / `git_hot_files(30, 10)?` (read-only)
 - `cmd("git", &["status"])?` → `String` | `cmd_status(prog, args)?` → `(i32, String, String)` | `cmd_compact(prog, args)?` → `String` | `sh("cmd")?` → `String` | `sh_lines("cmd")?` → `Vec<String>` | `shell_quote(s)` → `String` | `rel_path(path, base)` → `PathBuf`
-- `grep(r"pattern", path)?` → `Vec<(usize, String)>` | `regex_cached(r"pat")?` → `Regex` | `par_read_files(&paths)` → `Vec<(PathBuf, String)>` | `par_count_regex_matches(&paths, pat)?` → `usize` | `multi_match_counts(text, &["ERR", "WARN"])?` → `HashMap<String, usize>` (`aho-corasick`) | `memchr::memmem::find` | `diff(old, new)` / `diff_text(old, new)` → `String` | `table(&hdrs, &rows)`
+- `grep(r"pattern", path)?` → `Vec<(usize, String)>` | `regex_cached(r"pat")?` → `Regex` | `fancy_regex_cached(r"(\w+)=\1(?=;)")?` → `fancy_regex::Regex` | `par_read_files(&paths)` → `Vec<(PathBuf, String)>` | `par_count_regex_matches(&paths, pat)?` → `usize` | `multi_match_counts(text, &["ERR", "WARN"])?` → `HashMap<String, usize>` (`aho-corasick`) | `memchr::memmem::find` | `strip_accents(s)` | `graphemes(s)` | `diff(old, new)` / `diff_text(old, new)` → `String` | `table(&hdrs, &rows)`
 - `args()` → `Vec<String>` | `env_var("KEY")` → `Option<String>` | `dotenv_file(".env")?` → `HashMap<String, String>` | `counter(iter)` → `HashMap<T, usize>` | `top_n(counts_map, 10)` → `Vec<(K, usize)>` (`0` = all)
 - `mean_std(&xs, ddof)` → `(mean, std)` (`ddof` 0 = population / `np.std`, 1 = sample / pandas) | `percentile(&xs, 99.0)` → `f64` (linear) | `percentile_nearest(&xs, 95.0)` → `f64`
 - `mem_set(key, &val)?` / `mem_get(key)?` / `mem_bytes_set` / `mem_mmap` / `mem_keys` / `mem_rm` / `mem_clear` (all return `Result`: add `?`)
@@ -25,7 +25,7 @@ Every bundled crate is also nameable directly by path (`regex::Regex::new(..)`, 
 
 ## JSON, JSON5, TOML, YAML, Templates, CSV, HTML, XML & SQLite
 
-- `jsonl_file(path)?` → `Vec<Value>` (parallel parse, skips blank lines, errors name the bad line) | `json_file(path)?` / `json_str(s)?` / `summarize_json(&val)` / `json5_file(path)?` / `json5_str(s)?` → `Value` | `yaml_file(path)?` / `yaml_str(s)?` / `yaml_to_json(s)?` | `parse_log_line(line)` → `Value`
+- `jsonl_file(path)?` → `Vec<Value>` (parallel parse, skips blank lines, errors name the bad line) | `json_file(path)?` / `json_str(s)?` / `summarize_json(&val)` / `json_path(&val, "$.a[*]")?` / `json_patch_diff(&l, &r)` / `json_patch_apply(&doc, &patch)?` / `json_schema_validate(&schema, &val)?` / `json5_file(path)?` / `json5_str(s)?` → `Value` | `yaml_file(path)?` / `yaml_str(s)?` / `yaml_to_json(s)?` | `parse_log_line(line)` → `Value`
 - `ValExt`: `v.str_at("k")`, `v.i64_at("k")`, `v.f64_at("k")`, `v.bool_at("k")`, `v.arr_at("k")`, `v.has_str_in("arr", |s| s.starts_with("auth:"))`
 - `toml_file(path)?` / `toml_str(s)?` | `toml_set(&mut doc, "server.timeout_secs", 30, Some("port"))?` on `toml_edit::DocumentMut` (keeps inline `#` comments)
 - `toml::Value` uses `as_integer()` / `as_float()` (not `as_i64()` / `as_f64()`).
@@ -37,15 +37,15 @@ Every bundled crate is also nameable directly by path (`regex::Regex::new(..)`, 
 
 ## HTTP, Office, PDF, Images, Archives, Parallelism & Crypto
 
-- `http_get(url).await?` / `http_get_json(url).await?` / `http_post_json(url, &val).await?` (or `http_get_sync(url)?` / `http_get_json_sync(url)?` / `fetch_md(url)?`) | `http_bench(url, reqs, conc)?` / `port_open(host, port, ms)?` / `dns_lookup(host)?`
+- `http_get(url).await?` / `http_get_json(url).await?` / `http_post_json(url, &val).await?` (or `http_get_sync(url)?` / `http_get_json_sync(url)?` / `fetch_md(url)?`) | `url_encode(s)` / `url_decode(s)?` | `http_bench(url, reqs, conc)?` / `port_open(host, port, ms)?` / `dns_lookup(host)?`
 - `xlsx_sheets(path)?` → `Vec<String>` | `xlsx_rows(path, sheet)?` → `Vec<Vec<String>>` | `xlsx_write(path, sheet, &rows)?` | `docx_text(path)?` → `String` | `pptx_slides(path)?` / `pptx_text(path)?` | `pdf_pages(path)?` → `usize` | `pdf_text(path)?` → `String`
 - `img_info(path)?` → `(u32, u32, String)` (`w, h, fmt`) | `img_resize(src, dst, w, h)?` | `img_convert(src, dst)?` | `md_to_html(md)` → `String` | `fuzzy_score(a, b)` → `f64`
-- `qr_svg(data)?` / `qr_text(data)?` | `cron_next(expr, n)?` | `parse_tz("Europe/Berlin")?` | `ip_in_cidr(ip, cidr)?` | `humantime` | `jwt_decode(tok)?` | `format_table(&hdrs, &rows)` / `print_table(&hdrs, &rows)`
+- `qr_svg(data)?` / `qr_text(data)?` | `cron_next(expr, n)?` | `parse_tz("Europe/Berlin")?` | `ip_in_cidr(ip, cidr)?` | `humantime` | `jwt_decode(tok)?` | `x509_inspect_pem(pem)?` | `format_table(&hdrs, &rows)` / `print_table(&hdrs, &rows)`
 - `local_llm(prompt)?` / `local_llm_with(url, model, system, prompt)?` (uses `BOILER_LOCAL_LLM_URL` / `BOILER_LOCAL_LLM_MODEL`)
-- `zip_list(path)?`, `zip_read_entry(path, name)?` | `tar` | `gzip_compress(bytes)?` → `Vec<u8>` | `gzip_decompress(bytes)?` | `par_gzip_sizes(&paths)?` → `Vec<(PathBuf, usize, usize, String)>` (`path, raw, gz, sha256`; RFC 1952 `zlib-rs` level 6) | `zstd_compress(bytes)?` / `zstd_decompress(bytes)?`
-- `lines.par_iter()` / `text.par_lines()` (`rayon`) | `Itertools` (`.unique()`, `.chunks()`, `.join()`) | `AHashMap` / `AHashSet`
-- `sha256_hex(bytes)` | `blake3_hex(bytes)` | `hmac_sha256_hex(secret, data)?` | `hex_encode(bytes)` / `hex_decode(s)?` | `fnv1a_hex(str)` | `scan_secrets(path)?` / `redact_secrets(s)` / `redact_pii(s)`
-- `b64_encode(bytes)` / `b64_decode(str)?` | `uuid_v4()` | `rand_range(lo, hi)` | `rand_f64()` | `semver` | `globset`
+- `zip_list(path)?`, `zip_read_entry(path, name)?` | `tar` | `gzip_compress(bytes)?` → `Vec<u8>` | `gzip_decompress(bytes)?` | `brotli_compress(bytes)?` / `brotli_decompress(bytes)?` | `par_gzip_sizes(&paths)?` → `Vec<(PathBuf, usize, usize, String)>` (`path, raw, gz, sha256`; RFC 1952 `zlib-rs` level 6) | `zstd_compress(bytes)?` / `zstd_decompress(bytes)?`
+- `lines.par_iter()` / `text.par_lines()` (`rayon`) | `Itertools` (`.unique()`, `.chunks()`, `.join()`) | `AHashMap` / `AHashSet` / `IndexMap` / `IndexSet` | `petgraph` | `bstr` | `futures_util` | `serde_urlencoded` | `pem`
+- `sha256_hex(bytes)` | `blake3_hex(bytes)` | `md5_hex(bytes)` | `crc32_u32(bytes)` | `hmac_sha256_hex(secret, data)?` | `hex_encode(bytes)` / `hex_decode(s)?` | `fnv1a_hex(str)` | `scan_secrets(path)?` / `redact_secrets(s)` / `redact_pii(s)`
+- `b64_encode(bytes)` / `b64_decode(str)?` | `uuid_v4()` / `uuid_v7()` | `rand_range(lo, hi)` | `rand_f64()` | `semver` | `globset`
 
 ## Extensible Crate Packs (`boiler pack`)
 

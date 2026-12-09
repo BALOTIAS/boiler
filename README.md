@@ -22,7 +22,7 @@
 
 Boiler (`boiler`, `boil`, `bl`) gives CLI workflows and AI coding assistants preheated native tools out of the box, without virtual environments, throwaway Cargo manifests, or noisy logs burning your budget:
 
-- **Zero setup:** Open spreadsheets, PowerPoint, PDFs, Word docs, server logs, CSV/JSON/YAML, HTTP endpoints, and SQLite directly (`57` bundled crates, `153` helpers).
+- **Zero setup:** Open spreadsheets, PowerPoint, PDFs, Word docs, server logs, CSV/JSON/YAML, HTTP endpoints, and SQLite directly (`74` bundled crates, `170` helpers).
 - **Preheated speed:** `0.20 ms` warm MCP execution (`2.84 ms` CLI daemon, `~137 ms` cold), up to `14.6×` faster than Python on large files.
 - **Lower AI bills:** Direct file SQL and automatic output compaction (coexists cleanly with [`rtk`](https://github.com/rtk-ai/rtk)) cut a 5-task agent workflow from `$3.30` to `$0.51` (`-84.5%`) on Sonnet, tracked across `run`, `mem`, `plate`, and `exec` via `boiler gain`.
 - **Safe & compounding:** Run untrusted scripts with `--read-only`, `--dry-run` (diff preview), or `--no-net`, and save reusable **plates** in `.boiler/plates/` (`boiler plate install starter`, or `boiler tool` alias).
@@ -114,7 +114,7 @@ bl plate install starter && bl plate repo-health
 | :--- | :--- |
 | `boiler run [<file> \| - \| -e <code>]` | Compile (`MAP_JIT`), cache, auto-heal, and run Rust (`--read-only`, `--dry-run`, `--no-net`) or Python (`--py`) |
 | `boiler mem [--session <name>] <sql \| inspect \| load \| sessions>` | Zero-compile SQLite analytics over `jsonl`, `csv`, `tsv`, `xlsx@*`, `pptx:`, `logs:`, `fs:`, `text:`, `pdf:`, `docx:`, `env:` |
-| `boiler plate <catalog \| install \| list \| search \| save \| run>` | Install starter packs (`starter`, `repo`, `ops`) or manage reusable plates in `.boiler/plates/` (`tool` works as alias) |
+| `boiler plate <catalog \| install \| list \| search \| save \| run>` | Install starter packs (`starter`, `repo`, `ops`, `data`, `security`, `web`) or manage reusable plates in `.boiler/plates/` (`tool` works as alias) |
 | `boiler pack <list \| add \| build \| export \| install>` | Extend Boiler with opt-in companion crate packs & binary wheels |
 | `boiler exec [--raw] [--] <cmd>` & `boiler gain [--since 24h]` | Strip noisy CLI output and track byte/token savings across `run`, `mem`, `plate`, and `exec` |
 | `boiler hook <status \| install \| uninstall \| rewrite>` | Opt-in Claude Code Bash hook; auto-detects `PATH`, Claude Code, and Antigravity [`rtk`](https://github.com/rtk-ai/rtk) hooks |
@@ -141,15 +141,15 @@ See the full [Plugin README](plugin/README.md) for per-client configuration path
 </details>
 
 <details>
-<summary><strong>Bundled Capabilities (57 Crates, 153 Helpers) & Examples</strong></summary>
+<summary><strong>Bundled Capabilities (74 Crates, 170 Helpers) & Examples</strong></summary>
 
 Every script can call built-in helpers or reference any bundled crate directly by path (`csv::`, `toml_edit::`, `chrono::`, `regex::`) without editing `Cargo.toml`:
 
 - **Files & Office:** `read`, `write`, `write_text`, `files`, `glob_files`, `walk_repo`, `xlsx_rows`, `xlsx_write`, `pdf_text`, `docx_text`, `pptx_slides`/`pptx_text`, `img_info`/`img_resize`, `mmap_file`
 - **Code & Git Analysis:** `code_symbols`, `code_imports`, `code_outline`, `code_find_refs`, `git_status`, `git_diff_files`, `git_log`, `git_blame_lines`, `git_hot_files`
-- **Data, Logs & Security:** `json_file`, `summarize_json`, `jsonl_file`, `parse_log_line`, `yaml_to_json`, `toml_set`, `csv_records`, `xml_texts`, `dotenv_file`, `scan_secrets`, `redact_secrets`/`redact_pii`, `minijinja`
-- **Stats, SQL & Text:** `par_read_files`, `regex_cached`, `grep`, `diff`, `table`, `counter`, `top_n`, `mean_std`, `percentile`, `sqlite_memory`, `svg_bar_chart`, `svg_line_chart`
-- **Web, Net & Archive:** `fetch_md`, `html_to_md`, `html_tables`, `http_bench`, `port_open`, `dns_lookup`, `http_get`/`http_post_json`, `jwt_decode`, `sha256_hex`, `blake3_hex`, `gzip_compress`, `zstd_compress`
+- **Data, Logs & Security:** `json_file`, `summarize_json`, `jsonl_file`, `json_path`, `json_patch_diff`/`json_patch_apply`, `json_schema_validate`, `parse_log_line`, `yaml_to_json`, `toml_set`, `csv_records`, `xml_texts`, `dotenv_file`, `scan_secrets`, `redact_secrets`/`redact_pii`, `x509_inspect_pem`, `minijinja`
+- **Stats, SQL & Text:** `par_read_files`, `regex_cached`, `fancy_regex_cached`, `grep`, `diff`, `table`, `counter`, `top_n`, `mean_std`, `percentile`, `strip_accents`, `graphemes`, `IndexMap`, `petgraph`, `sqlite_memory`, `svg_bar_chart`, `svg_line_chart`
+- **Web, Net & Archive:** `fetch_md`, `html_to_md`, `html_tables`, `http_bench`, `port_open`, `dns_lookup`, `http_get`/`http_post_json`, `url_encode`/`url_decode`, `jwt_decode`, `sha256_hex`, `blake3_hex`, `md5_hex`, `crc32_u32`, `gzip_compress`, `brotli_compress`, `zstd_compress`
 - **Polyglot & Interop:** `cmd_compact`, `mcp_call` (Local Code Mode), `py_run` / `py_json` (`uv` escape hatch for PyPI/ML), `local_llm`
 
 Browse the complete helper index in [helpers.md](plugin/skills/boiler/references/helpers.md) or run the examples in [examples/README.md](examples/README.md).

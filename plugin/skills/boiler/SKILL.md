@@ -17,7 +17,7 @@ description: Use `boiler` (`boil` / `bl`) instead of writing python3/node/bash s
 
 Statements only: no `fn main`, `?` and `.await` work, `println!` is the output. Helpers shown with `?` return `Result`: keep the `?` (`read(p)?`, not `read(p)`). Paths may be `&str` or `PathBuf` (`read(&p)?` for a `glob_files` entry). Keep `release: false` (default) unless input is over 50 MB.
 
-In scope without paths: `json!`, `Value`, `Regex`, `Result`, `anyhow!`, `bail!`, `ensure!`, `Context`, `Decimal`, `BTreeMap`, `BTreeSet`, `HashMap`, `HashSet`, `VecDeque`, `Path`, `PathBuf`, `fs`, `Serialize`, `Deserialize`, `Utc`, `DateTime`, `Url`, `Itertools`, rayon (`par_iter`, `par_lines`), `AHashMap`. Every bundled crate by path (`toml_edit::`, `csv::`, `chrono::`, `serde_json::`).
+In scope without paths: `json!`, `Value`, `Regex`, `Result`, `anyhow!`, `bail!`, `ensure!`, `Context`, `Decimal`, `BTreeMap`, `BTreeSet`, `HashMap`, `HashSet`, `IndexMap`, `IndexSet`, `VecDeque`, `Path`, `PathBuf`, `fs`, `Serialize`, `Deserialize`, `Utc`, `DateTime`, `Url`, `Itertools`, rayon (`par_iter`, `par_lines`), `AHashMap`. Every bundled crate by path (`toml_edit::`, `csv::`, `chrono::`, `serde_json::`, `petgraph::`, `bstr::`).
 
 ```rust
 // files and processes
@@ -81,7 +81,7 @@ boiler exec -- cargo test      # compact noisy CLI output when rtk is not instal
 ## More
 
 - Safety modes: pass `read_only: true`, `dry_run: true`, or `no_net: true` on `boiler_run` (or `--read-only` / `--dry-run` / `--no-net` on `boiler run`).
-- Saved plates & starter bundles (`plate` primary, `tool` alias): `boiler_plate(action="search", query=...)`; `boiler_run(save_as="name")` saves one; `boiler plate install starter` installs `repo-health`, `log-triage`, `dep-audit`, `json-diff`, and `env-check`.
+- Saved plates & starter bundles (`plate` primary, `tool` alias): `boiler_plate(action="search", query=...)`; `boiler_run(save_as="name")` saves one; `boiler plate install <bundle>` installs `starter`, `repo`, `ops`, `data`, `security`, or `web`.
 - Named memory sessions: `boiler mem --session <name> ...` isolates SQLite/KV state across workflows (`boiler mem sessions` lists them).
 - Python only for PyPI/ML: `boiler_run(lang="python", py_packages=["numpy"])` or `boiler --py --with numpy`.
-- Full list (57 crates, 153 helpers), packs, and `mcp_call`: [references/helpers.md](references/helpers.md).
+- Full list (74 crates, 170 helpers), packs, and `mcp_call`: [references/helpers.md](references/helpers.md).

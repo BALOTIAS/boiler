@@ -7,27 +7,40 @@ pub use ahash::{self, AHashMap, AHashSet};
 pub use aho_corasick;
 pub use base64;
 pub use blake3;
+pub use brotli;
+pub use bstr;
 pub use bytes::{self, Bytes};
 pub use calamine;
 pub use chrono::{self, DateTime, NaiveDate, NaiveDateTime, Utc};
 pub use chrono_tz;
+pub use crc32fast;
 pub use cron;
 pub use csv;
 pub use dotenvy;
 pub use encoding_rs;
+pub use fancy_regex;
 pub use flate2;
+pub use futures_util;
 pub use globset;
 pub use hex;
 pub use hmac;
 pub use humantime;
 pub use ignore;
 pub use image;
+pub use indexmap::{self, IndexMap, IndexSet};
 pub use ipnet;
+pub use json_patch;
+pub use jsonschema;
 pub use lopdf;
+pub use md5;
+pub use md5 as md_5;
 pub use memchr;
 pub use memmap2;
 pub use minijinja;
 pub use pathdiff;
+pub use pem;
+pub use percent_encoding;
+pub use petgraph;
 pub use pulldown_cmark;
 pub use qrcode;
 pub use quick_xml;
@@ -43,6 +56,8 @@ pub use scraper;
 pub use semver;
 pub use serde::{self, Deserialize, Serialize};
 pub use serde_json::{self, json, Value};
+pub use serde_json_path;
+pub use serde_urlencoded;
 pub use serde_yaml_ng as serde_yaml;
 pub use sha2;
 pub use shell_words;
@@ -60,9 +75,12 @@ pub use tar;
 pub use tokio;
 pub use toml;
 pub use toml_edit;
+pub use unicode_normalization;
+pub use unicode_segmentation;
 pub use url::{self, Url};
 pub use uuid;
 pub use walkdir::{self, WalkDir};
+pub use x509_cert;
 pub use zip;
 pub use zstd;
 
@@ -101,8 +119,19 @@ impl Default for __BoilerTelemetryGuard {
     }
 }
 
+/// Ensure the `rustls` ring crypto provider is installed once for `reqwest` 0.13+.
+#[doc(hidden)]
+pub fn __boiler_init_tls() {
+    static INIT: OnceLock<()> = OnceLock::new();
+    INIT.get_or_init(|| {
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    });
+}
+
 impl __BoilerTelemetryGuard {
     pub fn new() -> Self {
+        __boiler_init_tls();
         LOCAL_READ_BYTES.store(0, Ordering::Relaxed);
         LOCAL_READ_FILES.store(0, Ordering::Relaxed);
         #[cfg(test)]
@@ -550,6 +579,11 @@ pub fn uuid_v4() -> String {
     Uuid::new_v4().to_string()
 }
 
+/// Generate a time-ordered UUID v7 string.
+pub fn uuid_v7() -> String {
+    Uuid::now_v7().to_string()
+}
+
 /// Run an async snippet block on a multi-threaded Tokio runtime inside `boiler_prelude`.
 pub fn run_async<F>(fut: F) -> Result<()>
 where
@@ -611,18 +645,21 @@ pub fn walk_repo(dir: impl AsRef<Path>, exts: &[&str]) -> Vec<PathBuf> {
 
 /// Async HTTP GET returning UTF-8 response body (checks HTTP error status).
 pub async fn http_get(url: &str) -> Result<String> {
+    __boiler_init_tls();
     let resp = reqwest::get(url).await?.error_for_status()?;
     Ok(resp.text().await?)
 }
 
 /// Async HTTP GET parsing JSON into `serde_json::Value`.
 pub async fn http_get_json(url: &str) -> Result<Value> {
+    __boiler_init_tls();
     let resp = reqwest::get(url).await?.error_for_status()?;
     Ok(resp.json::<Value>().await?)
 }
 
 /// Async HTTP POST with JSON payload returning parsed JSON `Value`.
 pub async fn http_post_json(url: &str, body: &Value) -> Result<Value> {
+    __boiler_init_tls();
     let resp = reqwest::Client::new()
         .post(url)
         .json(body)
@@ -637,6 +674,7 @@ pub fn http_get_sync(url: &str) -> Result<String> {
     if is_no_net() {
         bail!("blocked by --no-net: http_get_sync({url})");
     }
+    __boiler_init_tls();
     let resp = reqwest::blocking::get(url)?.error_for_status()?;
     let body = resp.text()?;
     __boiler_record_read(body.len());
@@ -1433,6 +1471,7 @@ pub fn local_llm_with(url: &str, model: &str, system: &str, prompt: &str) -> Res
     if is_no_net() {
         bail!("blocked by --no-net: local_llm_with({url})");
     }
+    __boiler_init_tls();
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(30))
         .build()
@@ -1576,6 +1615,7 @@ pub fn parse_tz(name: &str) -> Result<chrono_tz::Tz> {
 }
 
 fn bridge_post(endpoint: &str, payload: &Value) -> Result<Value> {
+    __boiler_init_tls();
     let url = env_var("BOILER_BRIDGE_URL")
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| {
@@ -5546,6 +5586,7 @@ pub fn http_bench(url: &str, requests: usize, concurrency: usize) -> Result<Valu
     }
     let total_reqs = requests.max(1);
     let workers = concurrency.clamp(1, total_reqs).min(128);
+    __boiler_init_tls();
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -5638,6 +5679,159 @@ pub fn http_bench(url: &str, requests: usize, concurrency: usize) -> Result<Valu
         "p95_ms": r2(percentile(&lats, 95.0)),
         "p99_ms": r2(percentile(&lats, 99.0)),
         "max_ms": r2(max_ms),
+    }))
+}
+
+/// Compute lowercase hex MD5 digest of `data` (e.g. S3 ETag / legacy checksum verification).
+pub fn md5_hex(data: impl AsRef<[u8]>) -> String {
+    use md5::Digest as _;
+    hex::encode(md5::Md5::digest(data.as_ref()))
+}
+
+/// Compute CRC32 checksum of `data`.
+pub fn crc32_u32(data: impl AsRef<[u8]>) -> u32 {
+    crc32fast::hash(data.as_ref())
+}
+
+/// Percent-encode a string using RFC 3986 unreserved characters (`A-Za-z0-9-._~`).
+pub fn url_encode(s: &str) -> String {
+    const RFC3986_UNRESERVED: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+        .remove(b'-')
+        .remove(b'.')
+        .remove(b'_')
+        .remove(b'~');
+    percent_encoding::utf8_percent_encode(s, RFC3986_UNRESERVED).to_string()
+}
+
+/// Decode a percent-encoded UTF-8 string.
+pub fn url_decode(s: &str) -> Result<String> {
+    let decoded = percent_encoding::percent_decode_str(s)
+        .decode_utf8()
+        .context("percent-decoded bytes are not valid UTF-8")?;
+    Ok(decoded.into_owned())
+}
+
+static FANCY_REGEX_CACHE: OnceLock<Mutex<AHashMap<String, fancy_regex::Regex>>> = OnceLock::new();
+
+/// Compile (and cache process-wide in warm workers) a `fancy-regex` supporting lookahead, lookbehind, and backreferences.
+pub fn fancy_regex_cached(pattern: &str) -> Result<fancy_regex::Regex> {
+    let cache = FANCY_REGEX_CACHE.get_or_init(|| Mutex::new(AHashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(re) = guard.get(pattern) {
+            return Ok(re.clone());
+        }
+    }
+    let compiled = fancy_regex::Regex::new(pattern)
+        .with_context(|| format!("invalid fancy_regex_cached pattern: {pattern}"))?;
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() > 1024 {
+            guard.clear();
+        }
+        guard.insert(pattern.to_string(), compiled.clone());
+    }
+    Ok(compiled)
+}
+
+/// Evaluate an RFC 9535 JSONPath expression (e.g. `"$.items[*].name"`) against `val`.
+pub fn json_path(val: &Value, expr: &str) -> Result<Vec<Value>> {
+    let path = serde_json_path::JsonPath::parse(expr)
+        .with_context(|| format!("invalid JSONPath `{expr}`"))?;
+    Ok(path.query(val).all().into_iter().cloned().collect())
+}
+
+/// Compute an RFC 6902 JSON Patch (`Value::Array`) transforming `left` into `right`.
+pub fn json_patch_diff(left: &Value, right: &Value) -> Value {
+    serde_json::to_value(json_patch::diff(left, right)).unwrap_or_else(|_| Value::Array(Vec::new()))
+}
+
+/// Apply an RFC 6902 JSON Patch (`Value::Array`) to `doc` without mutating the input.
+pub fn json_patch_apply(doc: &Value, patch: &Value) -> Result<Value> {
+    let mut out = doc.clone();
+    let parsed: json_patch::Patch =
+        serde_json::from_value(patch.clone()).context("invalid RFC 6902 JSON Patch")?;
+    json_patch::patch(&mut out, &parsed).context("failed to apply JSON Patch")?;
+    Ok(out)
+}
+
+/// Validate `instance` against a JSON Schema (Draft 4..2020-12); returns empty `Vec` when valid.
+pub fn json_schema_validate(schema: &Value, instance: &Value) -> Result<Vec<String>> {
+    let validator =
+        jsonschema::validator_for(schema).map_err(|e| anyhow!("invalid JSON Schema: {e}"))?;
+    Ok(validator
+        .iter_errors(instance)
+        .map(|e| {
+            let path = e.instance_path().to_string();
+            if path.is_empty() {
+                e.to_string()
+            } else {
+                format!("{path}: {e}")
+            }
+        })
+        .collect())
+}
+
+/// Compress `bytes` using Brotli (quality 6, window 22).
+pub fn brotli_compress(bytes: impl AsRef<[u8]>) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    {
+        let mut encoder = brotli::CompressorWriter::new(&mut out, 4096, 6, 22);
+        encoder.write_all(bytes.as_ref())?;
+        encoder.flush()?;
+    }
+    Ok(out)
+}
+
+/// Decompress Brotli-encoded `bytes`.
+pub fn brotli_decompress(bytes: impl AsRef<[u8]>) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut decoder = brotli::Decompressor::new(bytes.as_ref(), 4096);
+    decoder
+        .read_to_end(&mut out)
+        .context("failed to decompress Brotli stream")?;
+    Ok(out)
+}
+
+/// Normalize to NFD and strip Unicode combining diacritics (e.g. `"café"` -> `"cafe"`).
+pub fn strip_accents(s: &str) -> String {
+    use unicode_normalization::UnicodeNormalization as _;
+    s.nfd()
+        .filter(|c| !unicode_normalization::char::is_combining_mark(*c))
+        .collect()
+}
+
+/// Split `s` into extended Unicode grapheme clusters.
+pub fn graphemes(s: &str) -> Vec<String> {
+    use unicode_segmentation::UnicodeSegmentation as _;
+    s.graphemes(true).map(str::to_string).collect()
+}
+
+/// Parse the first X.509 PEM certificate in `pem_str` and inspect subject, issuer, serial, and expiry.
+pub fn x509_inspect_pem(pem_str: &str) -> Result<Value> {
+    use x509_cert::der::DecodePem as _;
+    let cert = x509_cert::Certificate::from_pem(pem_str.as_bytes())
+        .map_err(|e| anyhow!("failed to parse X.509 PEM certificate: {e}"))?;
+    let tbs = cert.tbs_certificate();
+    let nb_unix = tbs.validity().not_before.to_unix_duration().as_secs() as i64;
+    let na_unix = tbs.validity().not_after.to_unix_duration().as_secs() as i64;
+    let nb_dt = chrono::DateTime::from_timestamp(nb_unix, 0)
+        .map(|d| d.to_rfc3339())
+        .unwrap_or_default();
+    let na_dt = chrono::DateTime::from_timestamp(na_unix, 0)
+        .map(|d| d.to_rfc3339())
+        .unwrap_or_default();
+    let now_unix = Utc::now().timestamp();
+    let expired = now_unix > na_unix;
+    let days_remaining = (na_unix - now_unix) / 86_400;
+    Ok(json!({
+        "subject": tbs.subject().to_string(),
+        "issuer": tbs.issuer().to_string(),
+        "serial": hex_encode(tbs.serial_number().as_bytes()),
+        "not_before_unix": nb_unix,
+        "not_after_unix": na_unix,
+        "not_before": nb_dt,
+        "not_after": na_dt,
+        "expired": expired,
+        "days_remaining": days_remaining,
     }))
 }
 
@@ -6006,6 +6200,7 @@ mod tests {
         let f = rand_f64();
         assert!((0.0..1.0).contains(&f));
 
+        __boiler_init_tls();
         assert!(reqwest::Client::builder().build().is_ok());
         assert!(reqwest::blocking::Client::builder().build().is_ok());
 
@@ -7109,5 +7304,123 @@ mod tests {
         assert!(port_open("127.0.0.1", port, 500).unwrap());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_new_prelude_crates_and_helpers() {
+        // 1. uuid_v7, md5_hex, crc32_u32, url_encode/decode
+        let u7 = uuid_v7();
+        assert_eq!(u7.len(), 36);
+        assert_eq!(&u7[14..15], "7");
+        assert_eq!(md5_hex(b"abc"), "900150983cd24fb0d6963f7d28e17f72");
+        assert_eq!(crc32_u32(b"123456789"), 0xcbf4_3926);
+        let enc = url_encode("hello world/a?b=1&~_.");
+        assert_eq!(enc, "hello%20world%2Fa%3Fb%3D1%26~_.");
+        assert_eq!(url_decode(&enc).unwrap(), "hello world/a?b=1&~_.");
+
+        // 2. IndexMap / IndexSet insertion order
+        let mut imap: IndexMap<&str, i32> = IndexMap::new();
+        imap.insert("z", 1);
+        imap.insert("a", 2);
+        imap.insert("m", 3);
+        let keys: Vec<&str> = imap.keys().copied().collect();
+        assert_eq!(keys, vec!["z", "a", "m"]);
+        let mut iset: IndexSet<&str> = IndexSet::new();
+        iset.insert("second");
+        iset.insert("first");
+        assert_eq!(
+            iset.iter().copied().collect::<Vec<_>>(),
+            vec!["second", "first"]
+        );
+
+        // 3. fancy_regex lookahead & backreference
+        let fre = fancy_regex_cached(r"(\w+)=\1(?=;)").unwrap();
+        assert!(fre.is_match("foo=foo;").unwrap());
+        assert!(!fre.is_match("foo=bar;").unwrap());
+
+        // 4. json_path, json_patch_diff/apply, json_schema_validate
+        let doc = json!({
+            "items": [
+                {"name": "alpha", "count": 2},
+                {"name": "beta", "count": 5}
+            ]
+        });
+        assert_eq!(
+            json_path(&doc, "$.items[?@.count > 3].name").unwrap(),
+            vec![json!("beta")]
+        );
+        let target = json!({
+            "items": [
+                {"name": "alpha", "count": 3},
+                {"name": "beta", "count": 5}
+            ]
+        });
+        let patch = json_patch_diff(&doc, &target);
+        assert_eq!(json_patch_apply(&doc, &patch).unwrap(), target);
+
+        let schema = json!({
+            "type": "object",
+            "properties": { "port": { "type": "integer", "minimum": 1 } },
+            "required": ["port"]
+        });
+        assert!(json_schema_validate(&schema, &json!({"port": 8080}))
+            .unwrap()
+            .is_empty());
+        assert!(!json_schema_validate(&schema, &json!({"port": 0}))
+            .unwrap()
+            .is_empty());
+
+        // 5. brotli round-trip
+        let sample = b"boiler brotli compression roundtrip payload repeated repeated repeated";
+        let br = brotli_compress(sample).unwrap();
+        assert_eq!(brotli_decompress(&br).unwrap(), sample);
+
+        // 6. Unicode normalization & grapheme segmentation
+        assert_eq!(strip_accents("Café naïve résumé"), "Cafe naive resume");
+        assert_eq!(graphemes("a👨‍👩‍👧‍👦b"), vec!["a", "👨‍👩‍👧‍👦", "b"]);
+
+        // 7. petgraph topological sort & cycle detection
+        let mut g = petgraph::graph::DiGraph::<&str, ()>::new();
+        let a = g.add_node("a");
+        let b = g.add_node("b");
+        g.add_edge(a, b, ());
+        let order = petgraph::algo::toposort(&g, None).unwrap();
+        assert_eq!(order, vec![a, b]);
+
+        // 8. bstr & serde_urlencoded & pem
+        use bstr::ByteSlice as _;
+        assert_eq!(b"foo\xffbar\nbaz".lines().count(), 2);
+        let qs = serde_urlencoded::to_string([("k", "v 1")]).unwrap();
+        assert_eq!(qs, "k=v+1");
+        let pem_txt = "-----BEGIN CERTIFICATE-----\n\
+MIIDnDCCAoSgAwIBAgIJAKQzLo3paeO7MA0GCSqGSIb3DQEBCwUAMGQxFDASBgNV\n\
+BAMMC2V4YW1wbGUuY29tMRQwEgYDVQQHDAtMb3MgQW5nZWxlczETMBEGA1UECAwK\n\
+Q2FsaWZvcm5pYTEUMBIGA1UECgwLRXhhbXBsZSBJbmMxCzAJBgNVBAYTAlVTMB4X\n\
+DTIyMDEwODE4NDA1N1oXDTIzMDEwODE4NDA1N1owZDEUMBIGA1UEAwwLZXhhbXBs\n\
+ZS5jb20xFDASBgNVBAcMC0xvcyBBbmdlbGVzMRMwEQYDVQQIDApDYWxpZm9ybmlh\n\
+MRQwEgYDVQQKDAtFeGFtcGxlIEluYzELMAkGA1UEBhMCVVMwggEiMA0GCSqGSIb3\n\
+DQEBAQUAA4IBDwAwggEKAoIBAQC/Wff+cW3eR8c1ecqEbvqNMKs2EuDWpSQgSnLK\n\
+jlDJ9FlRPfDXMzG+09ei2no2Jxnkce5qnYeCfRAk7URgWrm0jzuAjF4XO58+xAA9\n\
+V/FxhIn1x6BCHEb71SekCrS6a52xalRdHs9uKlYzvYBZTrpK/ucfY+HTV8ZOmj/2\n\
+uDdGqIXDc/NSeYfkwrSvf+TU6hZAXl4VKF3ZOII6oY4mNLr+hHp2HK+rsEAdP6A6\n\
+B6nQl8uwx3FWzP42Ex2t8cEJwoI5cvCvIaNfNY54gwTAx4uVFznZH6v/0HqozU9p\n\
+dGs9DrRYdGn5059PvcdhIA37J9r2lWIxHYsZG37vquL41vjrAgMBAAGjUTBPMAkG\n\
+A1UdEwQCMAAwCwYDVR0PBAQDAgWgMB0GA1UdJQQWMBQGCCsGAQUFBwMBBggrBgEF\n\
+BQcDAjAWBgNVHREEDzANggtleGFtcGxlLmNvbTANBgkqhkiG9w0BAQsFAAOCAQEA\n\
+kqvA9M0WRVffA9Eb5h813vio3ceQ8JItVHWyvh9vNGOz3d3eywXIOAKMmzQRQUfY\n\
+7WMbjCM9ppTKRmfoFbMnDQb1aa93isuCoo5QRSpX6DmN/p4v3uz79p8m8in+xhKQ\n\
+1m6et1iwR9cbQxLsmsaVaVTn16xdsL+gq7V4IZXf8CVyxL0mH5FdRmj/nqiWTv6S\n\
+I9tIFiEhCqq1P5XGi6TJAg59M8Dlnd/j5eJHTIlADjG0O1LLvAcuc3rq+dYj0mOU\n\
+RX4MzusreyKRGdvr2IN2gYCDPOgOiqp3YKkOnXV8/pya1KSGrT51fEYTdUrjJ6dr\n\
+430thqsUED++/t+K76IRMw==\n\
+-----END CERTIFICATE-----\n";
+        let parsed_pem = pem::parse(pem_txt).unwrap();
+        assert_eq!(parsed_pem.tag(), "CERTIFICATE");
+        let cert_info = x509_inspect_pem(pem_txt).unwrap();
+        assert!(cert_info["subject"]
+            .as_str()
+            .unwrap()
+            .contains("example.com"));
+        assert_eq!(cert_info["expired"], true);
     }
 }

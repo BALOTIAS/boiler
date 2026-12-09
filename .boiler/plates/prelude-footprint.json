@@ -1,0 +1,17 @@
+{
+  "created_at_unix": 1796874900,
+  "description": "Audit libboiler_prelude dylib/rlib footprint, Cargo.lock duplicates, and verify zero jiff/time/aws-lc-rs deps",
+  "has_source": true,
+  "last_used_unix": 0,
+  "name": "prelude-footprint",
+  "release": true,
+  "run_count": 0,
+  "scope": "project",
+  "tags": [
+    "rust",
+    "audit",
+    "deps",
+    "verify"
+  ],
+  "usage": "boiler plate prelude-footprint"
+}

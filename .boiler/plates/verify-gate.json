@@ -1,0 +1,16 @@
+{
+  "created_at_unix": 1796874900,
+  "description": "Run AGENTS.md Section 3 verification gate (fmt, clippy, doctor, bundle-landing, sync-audit, mcp-budget, prelude-footprint)",
+  "has_source": true,
+  "last_used_unix": 0,
+  "name": "verify-gate",
+  "release": true,
+  "run_count": 0,
+  "scope": "project",
+  "tags": [
+    "rust",
+    "verify",
+    "ci"
+  ],
+  "usage": "boiler plate verify-gate [--tests]"
+}

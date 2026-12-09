@@ -766,6 +766,7 @@ mod unix_worker {
         let _ = fs::set_permissions(sock_path, fs::Permissions::from_mode(0o600));
 
         let mut state = WorkerState::init(true)?;
+        boiler_prelude::__boiler_init_tls();
         let mut last_active = Instant::now();
         let idle_limit = Duration::from_secs(idle_secs.max(5));
 

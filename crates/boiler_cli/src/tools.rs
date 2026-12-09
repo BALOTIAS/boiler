@@ -918,8 +918,17 @@ pub const STARTER_BUNDLES: &[(&str, &[&str])] = &[
             "env-check",
         ],
     ),
-    ("repo", &["repo-health", "dep-audit"]),
-    ("ops", &["log-triage", "env-check"]),
+    (
+        "repo",
+        &["repo-health", "dep-audit", "pr-brief", "todo-blame"],
+    ),
+    (
+        "ops",
+        &["log-triage", "env-check", "http-probe", "cron-preview"],
+    ),
+    ("data", &["sheet-profile", "doc-extract", "csv-clean"]),
+    ("security", &["secret-scan", "jwt-inspect", "cert-check"]),
+    ("web", &["link-check", "http-probe"]),
 ];
 
 pub const STARTER_TOOLS: &[StarterToolSpec] = &[
@@ -1124,6 +1133,581 @@ println!("env={} template={} missing={} extra={}", actual_p, example_p, missing.
 if !missing.is_empty() { println!("missing_keys: {}", missing.join(", ")); }
 if !extra.is_empty() { println!("extra_keys: {}", extra.join(", ")); }
 "#,
+    },
+    StarterToolSpec {
+        name: "sheet-profile",
+        description: "Profile .xlsx, .csv, .tsv, or .jsonl columns: row counts, nulls, numeric stats, and top values",
+        tags: &["data", "xlsx", "csv", "eda"],
+        usage: "boiler plate sheet-profile <file> [sheet]",
+        code: r##"let argv = args();
+let path = argv.first().ok_or_else(|| anyhow!("Usage: boiler plate sheet-profile <file> [sheet]"))?;
+let sheet_arg = argv.get(1).map(String::as_str);
+let ext = Path::new(path).extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+
+let mut headers: Vec<String> = Vec::new();
+let mut rows: Vec<Vec<String>> = Vec::new();
+match ext.as_str() {
+    "xlsx" | "xlsm" | "xls" | "ods" => {
+        let sheets = xlsx_sheets(path)?;
+        let target = sheet_arg.unwrap_or_else(|| sheets.first().map(String::as_str).unwrap_or(""));
+        println!("file={path} sheets={:?} active_sheet={target}", sheets);
+        let raw = xlsx_rows(path, target)?;
+        if let Some((hdr, body)) = raw.split_first() {
+            headers = hdr.clone();
+            rows = body.to_vec();
+        }
+    }
+    "jsonl" | "ndjson" => {
+        let vals = jsonl_file(path)?;
+        let mut key_set: IndexSet<String> = IndexSet::new();
+        for v in &vals {
+            if let Some(obj) = v.as_object() {
+                for k in obj.keys() { key_set.insert(k.clone()); }
+            }
+        }
+        headers = key_set.into_iter().collect();
+        for v in vals {
+            rows.push(headers.iter().map(|k| match v.get(k) {
+                None | Some(Value::Null) => String::new(),
+                Some(Value::String(s)) => s.clone(),
+                Some(other) => other.to_string(),
+            }).collect());
+        }
+    }
+    "tsv" => {
+        let txt = read_text_auto(path)?;
+        let mut rdr = csv::ReaderBuilder::new().delimiter(b'\t').flexible(true).from_reader(txt.as_bytes());
+        if let Ok(hdr) = rdr.headers() { headers = hdr.iter().map(str::to_string).collect(); }
+        for rec in rdr.records().flatten() {
+            rows.push(rec.iter().map(str::to_string).collect());
+        }
+    }
+    _ => {
+        let parsed = csv_rows(&read_text_auto(path)?);
+        if let Some((hdr, body)) = parsed.split_first() {
+            headers = hdr.clone();
+            rows = body.to_vec();
+        }
+    }
+}
+
+println!("rows={} cols={}", rows.len(), headers.len());
+let mut summary_rows: Vec<Vec<String>> = Vec::new();
+for (ci, h) in headers.iter().enumerate() {
+    let mut nulls = 0usize;
+    let mut nums: Vec<f64> = Vec::new();
+    let mut freq: HashMap<String, usize> = HashMap::new();
+    for r in &rows {
+        let val = r.get(ci).map(|s| s.trim()).unwrap_or("");
+        if val.is_empty() {
+            nulls += 1;
+        } else {
+            if let Ok(n) = val.parse::<f64>() {
+                if n.is_finite() { nums.push(n); }
+            }
+            *freq.entry(val.to_string()).or_insert(0) += 1;
+        }
+    }
+    let kind = if !nums.is_empty() && nums.len() == rows.len().saturating_sub(nulls) { "num" } else { "text" };
+    let stats = if kind == "num" && !nums.is_empty() {
+        let (mean, std) = mean_std(&nums, 1);
+        let p50 = percentile(&nums, 50.0);
+        format!("mean={mean:.2} std={std:.2} p50={p50:.2}")
+    } else {
+        let top: Vec<String> = top_n(freq.clone(), 3).into_iter().map(|(k, n)| format!("{k}({n})")).collect();
+        format!("uniq={} top=[{}]", freq.len(), top.join(", "))
+    };
+    summary_rows.push(vec![h.clone(), kind.to_string(), nulls.to_string(), stats]);
+}
+table(&["column", "type", "nulls", "summary"], &summary_rows);
+"##,
+    },
+    StarterToolSpec {
+        name: "doc-extract",
+        description: "Extract text from .pdf, .docx, .pptx, .xlsx, or .html with optional --grep <regex> and --json",
+        tags: &["data", "pdf", "docx", "pptx"],
+        usage: "boiler plate doc-extract <file> [--grep <regex>] [--json]",
+        code: r##"let argv = args();
+let mut path_opt: Option<String> = None;
+let mut grep_pat: Option<String> = None;
+let mut as_json = false;
+let mut i = 0;
+while i < argv.len() {
+    match argv[i].as_str() {
+        "--grep" => {
+            i += 1;
+            grep_pat = argv.get(i).cloned();
+        }
+        "--json" => as_json = true,
+        other if !other.starts_with("--") && path_opt.is_none() => path_opt = Some(other.to_string()),
+        other => bail!("unknown flag `{other}`"),
+    }
+    i += 1;
+}
+let path = path_opt.ok_or_else(|| anyhow!("Usage: boiler plate doc-extract <file> [--grep <regex>] [--json]"))?;
+let ext = Path::new(&path).extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+let text = match ext.as_str() {
+    "pdf" => pdf_text(&path)?,
+    "docx" => docx_text(&path)?,
+    "pptx" => pptx_text(&path)?,
+    "xlsx" | "xlsm" | "xls" | "ods" => {
+        let mut out = Vec::new();
+        for s in xlsx_sheets(&path)? {
+            out.push(format!("--- Sheet: {s} ---"));
+            for row in xlsx_rows(&path, &s)? { out.push(row.join("\t")); }
+        }
+        out.join("\n")
+    }
+    "html" | "htm" => html_to_md(&read_text_auto(&path)?),
+    _ => read_text_auto(&path)?,
+};
+let filtered = if let Some(pat) = grep_pat {
+    let re = regex_cached(&pat)?;
+    text.lines().filter(|l| re.is_match(l)).collect::<Vec<_>>().join("\n")
+} else {
+    text
+};
+if as_json {
+    println!("{}", serde_json::to_string_pretty(&json!({
+        "file": path,
+        "ext": ext,
+        "chars": filtered.len(),
+        "lines": filtered.lines().count(),
+        "text": filtered,
+    }))?);
+} else {
+    println!("{filtered}");
+}
+"##,
+    },
+    StarterToolSpec {
+        name: "csv-clean",
+        description: "Auto-decode BOM/Win-1252 CSV, trim cells, deduplicate rows, validate widths, and write CSV or .xlsx",
+        tags: &["data", "csv", "xlsx"],
+        usage: "boiler plate csv-clean <input.csv> [--out <clean.csv|clean.xlsx>]",
+        code: r##"let argv = args();
+let mut in_path: Option<String> = None;
+let mut out_path: Option<String> = None;
+let mut i = 0;
+while i < argv.len() {
+    match argv[i].as_str() {
+        "--out" => {
+            i += 1;
+            out_path = argv.get(i).cloned();
+        }
+        other if !other.starts_with("--") && in_path.is_none() => in_path = Some(other.to_string()),
+        other => bail!("unknown flag `{other}`"),
+    }
+    i += 1;
+}
+let src = in_path.ok_or_else(|| anyhow!("Usage: boiler plate csv-clean <input.csv> [--out <clean.csv|clean.xlsx>]"))?;
+let raw = read_text_auto(&src)?;
+let parsed = csv_rows(&raw);
+if parsed.is_empty() {
+    bail!("empty CSV input: {src}");
+}
+let expected_cols = parsed[0].len();
+let header: Vec<String> = parsed[0].iter().map(|s| s.trim().to_string()).collect();
+let mut seen: HashSet<Vec<String>> = HashSet::new();
+let mut clean_rows: Vec<Vec<String>> = vec![header];
+let mut bad_width = 0usize;
+let mut dupes = 0usize;
+for row in parsed.into_iter().skip(1) {
+    let mut trimmed: Vec<String> = row.into_iter().map(|c| c.trim().to_string()).collect();
+    if trimmed.iter().all(|c| c.is_empty()) { continue; }
+    if trimmed.len() != expected_cols {
+        bad_width += 1;
+        trimmed.resize(expected_cols, String::new());
+    }
+    if !seen.insert(trimmed.clone()) {
+        dupes += 1;
+        continue;
+    }
+    clean_rows.push(trimmed);
+}
+if let Some(out) = out_path {
+    if out.ends_with(".xlsx") {
+        xlsx_write(&out, "clean", &clean_rows)?;
+    } else {
+        let mut wtr = csv::Writer::from_writer(Vec::new());
+        for r in &clean_rows { wtr.write_record(r)?; }
+        write(&out, wtr.into_inner()?)?;
+    }
+    println!("wrote={} rows={} dupes_removed={} width_fixed={bad_width}", out, clean_rows.len() - 1, dupes);
+} else {
+    let mut wtr = csv::Writer::from_writer(Vec::new());
+    for r in &clean_rows { wtr.write_record(r)?; }
+    print!("{}", String::from_utf8(wtr.into_inner()?)?);
+    eprintln!("rows={} dupes_removed={} width_fixed={bad_width}", clean_rows.len() - 1, dupes);
+}
+"##,
+    },
+    StarterToolSpec {
+        name: "secret-scan",
+        description: "Scan tracked repo files (or --diff changed files) for leaked keys/tokens with masked output",
+        tags: &["security", "repo", "git"],
+        usage: "boiler plate secret-scan [dir] [--diff [rev]]",
+        code: r##"let argv = args();
+let mut root = ".".to_string();
+let mut diff_mode = false;
+let mut diff_rev: Option<String> = None;
+let mut i = 0;
+while i < argv.len() {
+    match argv[i].as_str() {
+        "--diff" => {
+            diff_mode = true;
+            if let Some(next) = argv.get(i + 1) {
+                if !next.starts_with("--") {
+                    diff_rev = Some(next.clone());
+                    i += 1;
+                }
+            }
+        }
+        other if !other.starts_with("--") => root = other.to_string(),
+        other => bail!("unknown flag `{other}`"),
+    }
+    i += 1;
+}
+let paths: Vec<PathBuf> = if diff_mode {
+    git_diff_files(diff_rev.as_deref())?
+        .into_iter()
+        .filter_map(|v| v.get("path").and_then(|p| p.as_str()).map(PathBuf::from))
+        .filter(|p| p.is_file())
+        .collect()
+} else {
+    walk_repo(&root, &[])
+};
+let mut findings: Vec<Value> = paths
+    .par_iter()
+    .filter_map(|p| scan_secrets(p).ok())
+    .flatten()
+    .collect();
+findings.sort_by(|a, b| {
+    a.str_at("file").cmp(b.str_at("file"))
+        .then_with(|| a.i64_at("line").cmp(&b.i64_at("line")))
+});
+if findings.is_empty() {
+    println!("clean: scanned {} files, 0 secrets found", paths.len());
+} else {
+    for f in &findings {
+        println!("{}:{}: {} ({})", f.str_at("file"), f.i64_at("line"), f.str_at("kind"), f.str_at("masked"));
+    }
+    bail!("found {} potential secret(s) across {} files", findings.len(), paths.len());
+}
+"##,
+    },
+    StarterToolSpec {
+        name: "jwt-inspect",
+        description: "Decode a JWT from arg or stdin, format timestamps, and warn on alg=none or expiration",
+        tags: &["security", "jwt", "ops"],
+        usage: "boiler plate jwt-inspect [<token>]   (reads stdin if omitted)",
+        code: r##"let tok = match args().into_iter().next() {
+    Some(t) => t,
+    None => read_stdin()?,
+};
+let trimmed = tok.trim();
+if trimmed.is_empty() {
+    bail!("Usage: boiler plate jwt-inspect <token>");
+}
+let (hdr, claims) = jwt_decode(trimmed)?;
+let alg = hdr.str_at("alg");
+let mut warnings: Vec<String> = Vec::new();
+if alg.eq_ignore_ascii_case("none") || alg.is_empty() {
+    warnings.push(format!("insecure or missing JWT alg `{alg}`"));
+}
+let now = Utc::now().timestamp();
+let mut ts_human = serde_json::Map::new();
+for k in ["iat", "nbf", "exp"] {
+    if let Some(sec) = claims.get(k).and_then(|v| v.as_i64()) {
+        if let Some(dt) = chrono::DateTime::from_timestamp(sec, 0) {
+            ts_human.insert(k.to_string(), json!(dt.to_rfc3339()));
+        }
+        if k == "exp" && sec < now {
+            warnings.push(format!("token expired {}s ago", now - sec));
+        }
+    }
+}
+println!("{}", serde_json::to_string_pretty(&json!({
+    "header": hdr,
+    "claims": claims,
+    "timestamps": ts_human,
+    "warnings": warnings,
+}))?);
+if !warnings.is_empty() {
+    bail!("{} JWT warning(s) detected", warnings.len());
+}
+"##,
+    },
+    StarterToolSpec {
+        name: "cert-check",
+        description: "Inspect X.509 PEM certificate subject, issuer, serial, and expiry (--warn-days N)",
+        tags: &["security", "tls", "ops"],
+        usage: "boiler plate cert-check [<cert.pem>] [--warn-days 14]",
+        code: r##"let argv = args();
+let mut path_opt: Option<String> = None;
+let mut warn_days: i64 = 14;
+let mut i = 0;
+while i < argv.len() {
+    match argv[i].as_str() {
+        "--warn-days" => {
+            i += 1;
+            warn_days = argv.get(i).and_then(|s| s.parse().ok()).ok_or_else(|| anyhow!("invalid --warn-days"))?;
+        }
+        other if !other.starts_with("--") && path_opt.is_none() => path_opt = Some(other.to_string()),
+        other => bail!("unknown flag `{other}`"),
+    }
+    i += 1;
+}
+let pem_raw = match path_opt {
+    Some(p) => read(&p)?,
+    None => read_stdin()?,
+};
+let info = x509_inspect_pem(&pem_raw)?;
+println!("{}", serde_json::to_string_pretty(&info)?);
+let expired = info.bool_at("expired");
+let rem = info.i64_at("days_remaining");
+if expired {
+    bail!("certificate expired ({} days)", rem);
+}
+if rem < warn_days {
+    bail!("certificate expires in {rem} days (< warn threshold {warn_days})");
+}
+"##,
+    },
+    StarterToolSpec {
+        name: "pr-brief",
+        description: "Compact PR/diff digest: changed files, affected symbols, secret check, and 30d hot files",
+        tags: &["repo", "git"],
+        usage: "boiler plate pr-brief [rev_range]",
+        code: r##"let rev = args().into_iter().next();
+let diffs = git_diff_files(rev.as_deref())?;
+let mut changed_rows: Vec<Vec<String>> = Vec::new();
+let mut symbols_out: Vec<Value> = Vec::new();
+let mut secrets_out: Vec<Value> = Vec::new();
+for d in &diffs {
+    let status = d.str_at("status").to_string();
+    let path = d.str_at("path").to_string();
+    let (syms_n, sec_n) = if Path::new(&path).is_file() {
+        let s = code_symbols(&path).unwrap_or_default();
+        let sc = scan_secrets(&path).unwrap_or_default();
+        let sn = s.len();
+        let scn = sc.len();
+        if !s.is_empty() {
+            symbols_out.push(json!({ "file": path, "symbols": s.into_iter().take(15).collect::<Vec<_>>() }));
+        }
+        secrets_out.extend(sc);
+        (sn, scn)
+    } else {
+        (0, 0)
+    };
+    changed_rows.push(vec![status, path, syms_n.to_string(), sec_n.to_string()]);
+}
+let hot = git_hot_files(30, 8).unwrap_or_default();
+println!("changed_files={} secrets_found={}", changed_rows.len(), secrets_out.len());
+if !changed_rows.is_empty() {
+    table(&["status", "path", "symbols", "secrets"], &changed_rows);
+}
+if !hot.is_empty() {
+    println!("hot_30d: {}", hot.iter().map(|(p, n)| format!("{p}({n})")).collect::<Vec<_>>().join(", "));
+}
+if !secrets_out.is_empty() {
+    bail!("secret scan flagged {} hit(s) in changed files", secrets_out.len());
+}
+"##,
+    },
+    StarterToolSpec {
+        name: "todo-blame",
+        description: "Find TODO/FIXME/HACK comments in repo files enriched with git blame author and date",
+        tags: &["repo", "git"],
+        usage: "boiler plate todo-blame [dir] [max_items]",
+        code: r##"let argv = args();
+let root = argv.first().map(String::as_str).unwrap_or(".");
+let limit: usize = argv.get(1).and_then(|s| s.parse().ok()).unwrap_or(50);
+let re = regex_cached(r"\b(TODO|FIXME|HACK)\b")?;
+let paths = walk_repo(root, &[]);
+let mut hits: Vec<(String, usize, String, String, String)> = Vec::new();
+for p in paths {
+    let Ok(txt) = fs::read_to_string(&p) else { continue };
+    let line_hits: Vec<(usize, String)> = txt
+        .lines()
+        .enumerate()
+        .filter_map(|(idx, l)| re.is_match(l).then(|| (idx + 1, l.trim().chars().take(80).collect())))
+        .collect();
+    if line_hits.is_empty() { continue; }
+    let blame = git_blame_lines(&p).unwrap_or_default();
+    for (ln, snippet) in line_hits {
+        let entry = blame.iter().find(|b| b.i64_at("line") as usize == ln);
+        let author = entry.map(|b| b.str_at("author")).unwrap_or("uncommitted").to_string();
+        let date = entry.map(|b| b.str_at("date")).unwrap_or("").to_string();
+        hits.push((date, ln, p.to_string_lossy().into_owned(), author, snippet));
+    }
+}
+hits.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.2.cmp(&b.2)));
+println!("total_todos={}", hits.len());
+let rows: Vec<Vec<String>> = hits
+    .into_iter()
+    .take(limit)
+    .map(|(d, ln, f, a, s)| vec![d, format!("{f}:{ln}"), a, s])
+    .collect();
+if !rows.is_empty() {
+    table(&["date", "location", "author", "text"], &rows);
+}
+"##,
+    },
+    StarterToolSpec {
+        name: "link-check",
+        description: "Check Markdown and HTML files for broken relative file links and missing #anchor IDs",
+        tags: &["web", "docs", "lint"],
+        usage: "boiler plate link-check [dir]",
+        code: r##"let root = PathBuf::from(args().into_iter().next().unwrap_or_else(|| ".".to_string()));
+let files = walk_repo(&root, &[".md", ".html", ".htm"]);
+let id_sel = scraper::Selector::parse("[id]").map_err(|e| anyhow!("{e:?}"))?;
+let a_sel = scraper::Selector::parse("a[href]").map_err(|e| anyhow!("{e:?}"))?;
+let mut broken: Vec<String> = Vec::new();
+let mut checked = 0usize;
+
+fn check_target(src_file: &Path, href: &str, local_ids: &HashSet<String>, id_sel: &scraper::Selector, broken: &mut Vec<String>) {
+    let h = href.trim();
+    if h.is_empty() || h.starts_with("http://") || h.starts_with("https://") || h.starts_with("mailto:") || h.starts_with("javascript:") || h.starts_with("data:") {
+        return;
+    }
+    if let Some(frag) = h.strip_prefix('#') {
+        if !frag.is_empty() && !local_ids.is_empty() && !local_ids.contains(frag) {
+            broken.push(format!("{}: missing anchor #{frag}", src_file.display()));
+        }
+        return;
+    }
+    let (rel_part, frag_opt) = match h.split_once('#') {
+        Some((r, f)) => (r, Some(f)),
+        None => (h, None),
+    };
+    let clean_rel = rel_part.split('?').next().unwrap_or(rel_part);
+    let target = src_file.parent().unwrap_or_else(|| Path::new(".")).join(clean_rel);
+    if !target.exists() {
+        broken.push(format!("{}: missing target {h}", src_file.display()));
+        return;
+    }
+    if let Some(frag) = frag_opt.filter(|f| !f.is_empty()) {
+        if target.is_file() && matches!(target.extension().and_then(|s| s.to_str()), Some("html" | "htm")) {
+            if let Ok(html) = fs::read_to_string(&target) {
+                let doc = scraper::Html::parse_document(&html);
+                let has_id = doc.select(id_sel).any(|el| el.value().id() == Some(frag));
+                if !has_id {
+                    broken.push(format!("{}: missing anchor #{frag} in {}", src_file.display(), target.display()));
+                }
+            }
+        }
+    }
+}
+
+for f in &files {
+    let Ok(txt) = fs::read_to_string(f) else { continue };
+    let ext = f.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+    if ext == "md" {
+        let parser = pulldown_cmark::Parser::new(&txt);
+        let empty_ids = HashSet::new();
+        for ev in parser {
+            if let pulldown_cmark::Event::Start(pulldown_cmark::Tag::Link { dest_url, .. }) = ev {
+                checked += 1;
+                check_target(f, dest_url.as_ref(), &empty_ids, &id_sel, &mut broken);
+            }
+        }
+    } else {
+        let doc = scraper::Html::parse_document(&txt);
+        let ids: HashSet<String> = doc.select(&id_sel).filter_map(|el| el.value().id().map(str::to_string)).collect();
+        for el in doc.select(&a_sel) {
+            if let Some(href) = el.value().attr("href") {
+                checked += 1;
+                check_target(f, href, &ids, &id_sel, &mut broken);
+            }
+        }
+    }
+}
+println!("files={} links_checked={} broken={}", files.len(), checked, broken.len());
+for b in &broken { println!("  {b}"); }
+if !broken.is_empty() {
+    bail!("{} broken link(s) found", broken.len());
+}
+"##,
+    },
+    StarterToolSpec {
+        name: "http-probe",
+        description: "Probe one or more URLs (args or stdin) for DNS, status code, and latency",
+        tags: &["ops", "web", "net"],
+        usage: "boiler plate http-probe <url...> [--timeout 10]",
+        code: r##"let argv = args();
+let mut urls: Vec<String> = Vec::new();
+let mut timeout_secs: u64 = 10;
+let mut i = 0;
+while i < argv.len() {
+    match argv[i].as_str() {
+        "--timeout" => {
+            i += 1;
+            timeout_secs = argv.get(i).and_then(|s| s.parse().ok()).ok_or_else(|| anyhow!("invalid --timeout"))?;
+        }
+        other if !other.starts_with("--") => urls.push(other.to_string()),
+        other => bail!("unknown flag `{other}`"),
+    }
+    i += 1;
+}
+if urls.is_empty() {
+    let stdin = read_stdin()?;
+    urls = stdin.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
+}
+if urls.is_empty() {
+    bail!("Usage: boiler plate http-probe <url...> [--timeout 10]");
+}
+let client = reqwest::blocking::Client::builder()
+    .timeout(Duration::from_secs(timeout_secs))
+    .build()?;
+let mut rows: Vec<Vec<String>> = Vec::new();
+let mut failures = 0usize;
+for u in &urls {
+    let parsed = Url::parse(u).with_context(|| format!("invalid URL `{u}`"))?;
+    let host = parsed.host_str().unwrap_or("");
+    let dns = dns_lookup(host).map(|ips| ips.into_iter().take(2).collect::<Vec<_>>().join(",")).unwrap_or_else(|_| "dns_err".to_string());
+    let t0 = Instant::now();
+    match client.get(u).send() {
+        Ok(resp) => {
+            let status = resp.status().as_u16();
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            if status >= 400 { failures += 1; }
+            rows.push(vec![u.clone(), status.to_string(), format!("{ms:.1}ms"), dns]);
+        }
+        Err(e) => {
+            failures += 1;
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            rows.push(vec![u.clone(), format!("ERR: {e}"), format!("{ms:.1}ms"), dns]);
+        }
+    }
+}
+table(&["url", "status", "latency", "dns"], &rows);
+if failures > 0 {
+    bail!("{failures} URL probe(s) failed");
+}
+"##,
+    },
+    StarterToolSpec {
+        name: "cron-preview",
+        description: "Validate a cron expression and print the next N runs in UTC and an optional IANA timezone",
+        tags: &["ops", "cron"],
+        usage: "boiler plate cron-preview \"<cron_expr>\" [count] [timezone]",
+        code: r##"let argv = args();
+let expr = argv.first().ok_or_else(|| anyhow!("Usage: boiler plate cron-preview \"<cron_expr>\" [count] [timezone]"))?;
+let count: usize = argv.get(1).and_then(|s| s.parse().ok()).unwrap_or(5);
+let tz_name = argv.get(2).map(String::as_str).unwrap_or("UTC");
+let tz = parse_tz(tz_name)?;
+let runs = cron_next(expr, count)?;
+let rows: Vec<Vec<String>> = runs
+    .into_iter()
+    .enumerate()
+    .map(|(i, dt)| {
+        let local = dt.with_timezone(&tz);
+        vec![(i + 1).to_string(), dt.to_rfc3339(), local.to_rfc3339()]
+    })
+    .collect();
+table(&["#", "utc", tz_name], &rows);
+"##,
     },
 ];
 
@@ -1429,12 +2013,26 @@ mod tests {
         let proj = dir.join(".boiler/plates");
 
         let cat = catalog_json();
-        assert_eq!(cat["tools"].as_array().unwrap().len(), 5);
-        assert_eq!(cat["bundles"].as_array().unwrap().len(), 3);
+        assert_eq!(cat["tools"].as_array().unwrap().len(), 16);
+        assert_eq!(cat["bundles"].as_array().unwrap().len(), 6);
 
         let installed =
             install_tool_from_source_in(&proj, ToolScope::Project, "starter", None).unwrap();
         assert_eq!(installed.len(), 5);
+        for name in [
+            "repo-health",
+            "log-triage",
+            "dep-audit",
+            "json-diff",
+            "env-check",
+        ] {
+            assert!(proj.join(format!("{name}.rs")).is_file());
+            assert!(proj.join(format!("{name}.json")).is_file());
+        }
+        for bundle in ["repo", "ops", "data", "security", "web"] {
+            let b = install_tool_from_source_in(&proj, ToolScope::Project, bundle, None).unwrap();
+            assert!(!b.is_empty(), "bundle `{bundle}` should install >= 1 tool");
+        }
         for spec in STARTER_TOOLS {
             assert!(proj.join(format!("{}.rs", spec.name)).is_file());
             assert!(proj.join(format!("{}.json", spec.name)).is_file());

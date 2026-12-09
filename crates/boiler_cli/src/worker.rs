@@ -3,6 +3,8 @@ use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 #[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -37,8 +39,9 @@ pub fn find_worker_bin() -> Option<PathBuf> {
     #[cfg(not(windows))]
     let bin_name = "boiler_worker";
 
-    // The bundle's worker is linked against that bundle's prelude and libstd.
-    if let Some(root) = crate::setup::private_toolchain_root() {
+    // The bundle's worker is linked against that bundle's prelude and libstd: use it exactly when
+    // `resolve_toolchain` uses the bundle.
+    if let Some(root) = crate::setup::usable_private_toolchain_root() {
         let bundled = root.join("bin").join(bin_name);
         if bundled.is_file() {
             return Some(bundled);
@@ -115,17 +118,23 @@ pub fn daemon_socket_path_for(prelude_dir: &Path, cwd: &Path, scope: &str) -> Pa
     #[cfg(not(unix))]
     let uid = 0u32;
 
-    let canon_prelude =
-        std::fs::canonicalize(prelude_dir).unwrap_or_else(|_| prelude_dir.to_path_buf());
+    // The fingerprint keeps a daemon from before an upgrade (same path, new prelude) from being reused.
+    let canon_prelude = format!(
+        "{}\n{}",
+        std::fs::canonicalize(prelude_dir)
+            .unwrap_or_else(|_| prelude_dir.to_path_buf())
+            .display(),
+        crate::runner::prelude_fingerprint(prelude_dir)
+    );
     let key = match scope.trim().to_ascii_lowercase().as_str() {
-        "global" => format!("global\n{}", canon_prelude.display()),
+        "global" => format!("global\n{canon_prelude}"),
         "cwd" => {
             let canon_cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
-            format!("cwd\n{}\n{}", canon_prelude.display(), canon_cwd.display())
+            format!("cwd\n{canon_prelude}\n{}", canon_cwd.display())
         }
         _ => {
             let ws_root = resolve_workspace_root(cwd);
-            format!("ws\n{}\n{}", canon_prelude.display(), ws_root.display())
+            format!("ws\n{canon_prelude}\n{}", ws_root.display())
         }
     };
     let fp = crate::runner::fnv1a_64(key.as_bytes());
@@ -699,7 +708,13 @@ fn connect_or_spawn_daemon(sock_path: &Path) -> Result<UnixStream> {
     }
     let bin = find_worker_bin().ok_or_else(|| anyhow!("boiler_worker binary not found"))?;
     let idle = std::env::var("BOILER_DAEMON_IDLE_SECS").unwrap_or_else(|_| "300".to_string());
-    let log = std::fs::File::create(sock_path.with_extension("log"))
+    // O_NOFOLLOW: /tmp is shared, so never follow a symlink planted at the log path.
+    let log = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(sock_path.with_extension("log"))
         .map(Stdio::from)
         .unwrap_or_else(|_| Stdio::null());
     let mut child = Command::new(&bin)

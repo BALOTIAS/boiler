@@ -7,6 +7,7 @@ mod packs;
 mod runner;
 mod setup;
 mod tools;
+mod update;
 mod upstreams;
 mod worker;
 
@@ -2850,6 +2851,9 @@ fn cmd_doctor(args: &[String]) -> Result<()> {
         } else {
             // Start it for real (one ping round trip): a present binary can still fail to load.
             let (ok, detail) = match worker::find_worker_bin() {
+                _ if env::var("BOILER_NO_WORKER").as_deref() == Ok("1") => {
+                    (true, "disabled via BOILER_NO_WORKER=1".to_string())
+                }
                 Some(p) => match worker::WarmWorker::new().ensure_started() {
                     Ok(()) => (true, format!("ready ({})", p.display())),
                     Err(e) => (false, format!("{e:#}")),
@@ -3023,6 +3027,9 @@ fn cmd_doctor(args: &[String]) -> Result<()> {
             println!("[{tag:<4}] {:<14} {}", c.name, c.detail);
         }
         println!("doctor: {passed}/{total} checks passed");
+        if let Some(notice) = update::doctor_notice() {
+            println!("{notice}");
+        }
     }
 
     if !all_ok {
@@ -3525,6 +3532,7 @@ fn print_help() {
            boiler docs [query]\n\
            boiler doctor [--json]\n\
            boiler setup [--status | --auto [--repo owner/repo] [--version tag] | --from-file <tar.gz> | --url <url>] [--sha256 <hex>]\n\
+           boiler update                                (install the latest release over this binary)\n\
            boiler mcp\n\
            boiler info [--json]\n\
            boiler --version",
@@ -3538,6 +3546,7 @@ fn main() -> Result<()> {
         print_help();
         return Ok(());
     }
+    update::maybe_prompt(&args);
     match args[0].as_str() {
         "-h" | "--help" | "help" => {
             print_help();
@@ -3569,6 +3578,7 @@ fn main() -> Result<()> {
         "info" => cmd_info(&args[1..]),
         "mcp" => mcp::cmd_mcp(),
         "setup" => cmd_setup(&args[1..], Path::new(".boiler_cache")),
+        "update" => update::cmd_update(&args[1..]),
         first => {
             let p = Path::new(first);
             if p.is_file() || first.ends_with(".rs") || first.ends_with(".py") {

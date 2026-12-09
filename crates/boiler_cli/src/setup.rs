@@ -107,43 +107,62 @@ fn system_cc_exists() -> bool {
         .unwrap_or(false)
 }
 
+/// A string field of `<dir>/manifest.json` (bundle or Windows zip), if present.
+pub fn manifest_field(dir: &Path, key: &str) -> Option<String> {
+    let txt = fs::read_to_string(dir.join("manifest.json")).ok()?;
+    let val: Value = serde_json::from_str(&txt).ok()?;
+    val.get(key)?.as_str().map(str::to_string)
+}
+
+/// The one decision whether this CLI may use the private bundle at `root` (the toolchain and the
+/// worker both ask here, so they never disagree). A bundle is built for one boiler release.
+/// Returns the bundle's libstd dir.
+fn check_private_bundle(root: &Path) -> Result<PathBuf> {
+    let cli = env!("CARGO_PKG_VERSION");
+    let bundle = manifest_field(root, "boiler_version");
+    if bundle.as_deref() != Some(cli) {
+        bail!(
+            "the toolchain bundle at {} is for boiler {}, this is boiler {cli}; run `boiler setup --auto`",
+            root.display(),
+            bundle.as_deref().unwrap_or("unknown")
+        );
+    }
+    let rustc_bin = root.join(if cfg!(windows) {
+        "bin/rustc.exe"
+    } else {
+        "bin/rustc"
+    });
+    if !rustc_bin.is_file() {
+        bail!("missing rustc binary at {}", rustc_bin.display());
+    }
+    let prelude_dir = root.join("prelude");
+    if !prelude_dir.join(PRELUDE_LIB_NAME).is_file() {
+        bail!("missing {} at {}", PRELUDE_LIB_NAME, prelude_dir.display());
+    }
+    let rustlib_dir = root.join("lib/rustlib");
+    find_libstd_dir(&rustlib_dir).ok_or_else(|| {
+        anyhow!(
+            "missing libstd shared library under {}",
+            rustlib_dir.display()
+        )
+    })
+}
+
+/// The private bundle root (see `private_toolchain_root`) when this CLI may use it.
+pub fn usable_private_toolchain_root() -> Option<PathBuf> {
+    private_toolchain_root().filter(|root| check_private_bundle(root).is_ok())
+}
+
 fn load_toolchain_from_root(root: &Path, source: &str) -> Result<ToolchainInfo> {
+    let sysroot_lib_dir = check_private_bundle(root)?;
     let rustc_bin = root.join(if cfg!(windows) {
         "bin/rustc.exe"
     } else {
         "bin/rustc"
     });
     let prelude_dir = strip_windows_verbatim(root.join("prelude"));
-    let rustlib_dir = root.join("lib/rustlib");
-
-    if !rustc_bin.is_file() {
-        bail!("missing rustc binary at {}", rustc_bin.display());
-    }
-    if !prelude_dir.join(PRELUDE_LIB_NAME).is_file() {
-        bail!("missing {} at {}", PRELUDE_LIB_NAME, prelude_dir.display());
-    }
-    let sysroot_lib_dir = find_libstd_dir(&rustlib_dir).ok_or_else(|| {
-        anyhow!(
-            "missing libstd shared library under {}",
-            rustlib_dir.display()
-        )
-    })?;
-
-    let mut manifest_version = None;
-    let mut manifest_linker = None;
-    let manifest_path = root.join("manifest.json");
-    if let Ok(txt) = fs::read_to_string(&manifest_path) {
-        if let Ok(val) = serde_json::from_str::<Value>(&txt) {
-            manifest_version = val
-                .get("version")
-                .and_then(|v| v.as_str())
-                .map(str::to_string);
-            manifest_linker = val
-                .get("linker")
-                .and_then(|v| v.as_str())
-                .map(str::to_string);
-        }
-    }
+    let manifest_version = manifest_field(root, "version");
+    let manifest_linker = manifest_field(root, "linker");
 
     let force_bundled = env::var("BOILER_USE_BUNDLED_LINKER")
         .map(|v| v == "1" || v == "true")
@@ -220,14 +239,22 @@ fn is_arch_compatible_sysroot_libdir(dir: &Path) -> bool {
         .unwrap_or(true)
 }
 
-fn resolve_system_sysroot_lib_dir(cache_root: &Path) -> Result<PathBuf> {
+/// `rustc_version`: the verified rustc version the prelude needs; the cache is keyed on it so a
+/// directory cached for another toolchain is never handed back.
+fn resolve_system_sysroot_lib_dir(
+    cache_root: &Path,
+    rustc_version: Option<&str>,
+) -> Result<PathBuf> {
     if let Ok(p) = env::var("BOILER_SYSROOT_LIB_DIR") {
         let pb = strip_windows_verbatim(PathBuf::from(p));
         if pb.is_dir() {
             return Ok(pb);
         }
     }
-    let cache_file = cache_root.join("sysroot_lib_dir");
+    let cache_file = cache_root.join(match rustc_version {
+        Some(v) => format!("sysroot_lib_dir-{v}"),
+        None => "sysroot_lib_dir".to_string(),
+    });
     if let Ok(cached) = fs::read_to_string(&cache_file) {
         let pb = strip_windows_verbatim(PathBuf::from(cached.trim()));
         if pb.is_dir() && is_arch_compatible_sysroot_libdir(&pb) {
@@ -298,17 +325,66 @@ pub fn resolve_toolchain(cache_root: &Path) -> Result<ToolchainInfo> {
         }
     }
 
+    let mut bundle_err = None;
     if let Ok(dest) = default_setup_dest() {
         let current = dest.join("current");
         if current.exists() {
-            if let Ok(tc) = load_toolchain_from_root(&current, "private_cache") {
-                return Ok(tc);
+            match load_toolchain_from_root(&current, "private_cache") {
+                Ok(tc) => return Ok(tc),
+                Err(e) => bundle_err = Some(e),
             }
         }
     }
 
+    // An installed bundle we could not use explains the failure better than the system fallback.
+    resolve_system_toolchain(cache_root).map_err(|e| bundle_err.unwrap_or(e))
+}
+
+/// Parse `rustc 1.100.1 (20ddd0171 2026-11-25)` to `1.100.1`.
+fn rustc_version_number(full: &str) -> Option<&str> {
+    let num = full.split_whitespace().nth(1)?;
+    num.chars().next()?.is_ascii_digit().then_some(num)
+}
+
+/// A prelude built outside a bundle (the Windows zip) only loads into the exact rustc that built
+/// it: its `manifest.json` names that rustc. Pin rustup to it and verify `rustc -V`.
+fn ensure_prelude_rustc(prelude_dir: &Path) -> Result<Option<String>> {
+    let Some(want) = manifest_field(prelude_dir, "rustc_version") else {
+        return Ok(None);
+    };
+    let num = rustc_version_number(&want)
+        .ok_or_else(|| {
+            anyhow!(
+                "invalid rustc_version `{want}` in {}/manifest.json",
+                prelude_dir.display()
+            )
+        })?
+        .to_string();
+    if env::var_os("RUSTUP_TOOLCHAIN").is_none() {
+        // rustup's `rustc` proxy (here and in every rustc this process spawns) picks this toolchain.
+        env::set_var("RUSTUP_TOOLCHAIN", &num);
+    }
+    // ponytail: one `rustc -V` per resolution; cache it keyed on the rustc path if it shows up in timings.
+    let got = Command::new("rustc")
+        .arg("-V")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+    if got.as_deref() != Some(want.trim()) {
+        bail!(
+            "this build needs `{}`, found `{}`; install it with `rustup toolchain install {num}`",
+            want.trim(),
+            got.as_deref().unwrap_or("no working rustc")
+        );
+    }
+    Ok(Some(num))
+}
+
+fn resolve_system_toolchain(cache_root: &Path) -> Result<ToolchainInfo> {
     let prelude_dir = resolve_repo_prelude_dir()?;
-    let sysroot_lib_dir = resolve_system_sysroot_lib_dir(cache_root)?;
+    let pinned = ensure_prelude_rustc(&prelude_dir)?;
+    let sysroot_lib_dir = resolve_system_sysroot_lib_dir(cache_root, pinned.as_deref())?;
     Ok(ToolchainInfo {
         source: "system_rustc".to_string(),
         root_dir: None,
@@ -471,6 +547,12 @@ fn install_bundle_from_tarball(
             }
         };
 
+    // Reject a bundle this CLI cannot use before it replaces a working install of the same name.
+    if let Err(e) = check_private_bundle(&unpacked_root) {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(e);
+    }
+
     let mut version = "local".to_string();
     if let Ok(txt) = fs::read_to_string(unpacked_root.join("manifest.json")) {
         if let Ok(val) = serde_json::from_str::<Value>(&txt) {
@@ -500,6 +582,12 @@ fn install_bundle_from_tarball(
     if staging.exists() && staging != unpacked_root {
         let _ = fs::remove_dir_all(&staging);
     }
+    // A tarball downloaded with a browser passes its quarantine flag to every extracted file.
+    #[cfg(target_os = "macos")]
+    let _ = Command::new("xattr")
+        .args(["-dr", "com.apple.quarantine"])
+        .arg(&final_dir)
+        .output();
 
     let tc = load_toolchain_from_root(&final_dir, "private_cache")?;
 
@@ -512,15 +600,31 @@ fn install_bundle_from_tarball(
         .context("failed to create toolchain current symlink")?;
     fs::rename(&tmp_link, &current_link).context("failed to update current symlink")?;
 
+    // Each old bundle is about 1 GB and nothing else removes it.
+    for entry in fs::read_dir(&versions_dir).into_iter().flatten().flatten() {
+        if entry.path() != final_dir {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+
     Ok(tc)
+}
+
+/// The Linux bundle is glibc-only, but this CLI is a static musl binary everywhere, so `cfg` cannot
+/// tell: look for the glibc loader.
+fn require_glibc(loader: &str, triple: &'static str) -> Result<&'static str> {
+    if !Path::new(loader).exists() {
+        bail!("`boiler run` needs glibc 2.34 or newer; musl-only systems such as Alpine are not supported yet (no {loader})");
+    }
+    Ok(triple)
 }
 
 pub fn host_toolchain_triple() -> Result<&'static str> {
     match (env::consts::OS, env::consts::ARCH) {
         ("macos", "aarch64") => Ok("aarch64-apple-darwin"),
         ("macos", "x86_64") => Ok("x86_64-apple-darwin"),
-        ("linux", "x86_64") => Ok("x86_64-unknown-linux-gnu"),
-        ("linux", "aarch64") => Ok("aarch64-unknown-linux-gnu"),
+        ("linux", "x86_64") => require_glibc("/lib64/ld-linux-x86-64.so.2", "x86_64-unknown-linux-gnu"),
+        ("linux", "aarch64") => require_glibc("/lib/ld-linux-aarch64.so.1", "aarch64-unknown-linux-gnu"),
         ("windows", _) => bail!(
             "Windows release archives bundle `boiler_prelude.dll` alongside `boiler.exe`; system `rustc` (msvc) is used automatically."
         ),
@@ -559,7 +663,15 @@ pub fn select_toolchain_release_assets(
     Ok((tar, sha_url))
 }
 
-fn fetch_curl_text(url: &str, github_headers: bool) -> Result<String> {
+/// GitHub `owner/repo` releases come from: `BOILER_REPO`, else `BALOTIAS/boiler`.
+pub fn release_repo() -> String {
+    env::var("BOILER_REPO")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "BALOTIAS/boiler".to_string())
+}
+
+pub fn fetch_curl_text(url: &str, github_headers: bool) -> Result<String> {
     let mut cmd = Command::new("curl");
     cmd.args(["-fsSL"]);
     if github_headers {
@@ -584,11 +696,9 @@ fn fetch_curl_text(url: &str, github_headers: bool) -> Result<String> {
 pub fn cmd_setup(args: &[String], cache_root: &Path) -> Result<()> {
     let mut status_only = false;
     let mut auto_fetch = false;
-    let mut repo = env::var("BOILER_REPO")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "BALOTIAS/boiler".to_string());
-    let mut version = "latest".to_string();
+    let mut repo = release_repo();
+    // The bundle must match this CLI (see `check_private_bundle`), so default to its own release.
+    let mut version = format!("v{}", env!("CARGO_PKG_VERSION"));
     let mut from_file: Option<PathBuf> = None;
     let mut url: Option<String> = None;
     let mut sha256: Option<String> = None;
@@ -671,6 +781,13 @@ pub fn cmd_setup(args: &[String], cache_root: &Path) -> Result<()> {
         if let Some(ml) = &tc.manifest_linker {
             println!("manifest_linker: {ml}");
         }
+        if let Some(root) = private_toolchain_root().filter(|r| r.join("manifest.json").is_file()) {
+            println!(
+                "bundle_boiler_version: {} (this cli: {})",
+                manifest_field(&root, "boiler_version").unwrap_or_else(|| "unknown".to_string()),
+                env!("CARGO_PKG_VERSION")
+            );
+        }
         return Ok(());
     }
 
@@ -705,17 +822,19 @@ pub fn cmd_setup(args: &[String], cache_root: &Path) -> Result<()> {
         let rel_json: Value =
             serde_json::from_str(&body).with_context(|| format!("invalid JSON from {api_url}"))?;
         let (tar_url, sha_url_opt) = select_toolchain_release_assets(&rel_json, triple)?;
+        // Never install unverified: no checksum is an error unless `--sha256` was given.
         if sha256.is_none() {
-            if let Some(sha_url) = sha_url_opt {
-                if let Ok(raw_sha) = fetch_curl_text(&sha_url, false) {
-                    if let Some(first_tok) = raw_sha.split_whitespace().next() {
-                        if first_tok.len() == 64 && first_tok.chars().all(|c| c.is_ascii_hexdigit())
-                        {
-                            sha256 = Some(first_tok.to_ascii_lowercase());
-                        }
-                    }
-                }
-            }
+            let sha_url = sha_url_opt.ok_or_else(|| {
+                anyhow!("release has no .sha256 for the toolchain bundle; pass --sha256 <hex>")
+            })?;
+            let raw_sha = fetch_curl_text(&sha_url, false)
+                .context("could not fetch the toolchain bundle checksum")?;
+            let first_tok = raw_sha
+                .split_whitespace()
+                .next()
+                .filter(|t| t.len() == 64 && t.chars().all(|c| c.is_ascii_hexdigit()))
+                .ok_or_else(|| anyhow!("no SHA-256 digest in {sha_url}"))?;
+            sha256 = Some(first_tok.to_ascii_lowercase());
         }
         url = Some(tar_url);
     }
@@ -768,6 +887,54 @@ mod tests {
     fn test_load_toolchain_rejects_missing_dir() {
         let missing = Path::new("/tmp/boiler_nonexistent_toolchain_dir_12345");
         assert!(load_toolchain_from_root(missing, "test").is_err());
+    }
+
+    /// A fake bundle is usable only when its manifest names this CLI's version.
+    #[test]
+    fn test_check_private_bundle_version_gate() {
+        let root = std::env::temp_dir().join(format!("boiler_bundle_gate_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let libstd = root.join(format!("lib/rustlib/{}-test/lib", env::consts::ARCH));
+        fs::create_dir_all(&libstd).unwrap();
+        fs::create_dir_all(root.join("bin")).unwrap();
+        fs::create_dir_all(root.join("prelude")).unwrap();
+        fs::write(libstd.join("libstd-1.so"), b"").unwrap();
+        fs::write(libstd.join("std-1.dll"), b"").unwrap();
+        fs::write(
+            root.join(if cfg!(windows) {
+                "bin/rustc.exe"
+            } else {
+                "bin/rustc"
+            }),
+            b"",
+        )
+        .unwrap();
+        fs::write(root.join("prelude").join(PRELUDE_LIB_NAME), b"").unwrap();
+
+        let err = check_private_bundle(&root).unwrap_err().to_string();
+        assert!(
+            err.contains("is for boiler unknown") && err.contains("boiler setup --auto"),
+            "{err}"
+        );
+
+        fs::write(root.join("manifest.json"), r#"{"boiler_version": "0.0.1"}"#).unwrap();
+        let err = check_private_bundle(&root).unwrap_err().to_string();
+        assert!(err.contains("is for boiler 0.0.1, this is boiler"), "{err}");
+
+        let manifest = serde_json::json!({"boiler_version": env!("CARGO_PKG_VERSION")});
+        fs::write(root.join("manifest.json"), manifest.to_string()).unwrap();
+        assert_eq!(check_private_bundle(&root).unwrap(), libstd);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_rustc_version_number() {
+        assert_eq!(
+            rustc_version_number("rustc 1.100.1 (20ddd0171 2026-11-25)"),
+            Some("1.100.1")
+        );
+        assert_eq!(rustc_version_number("rustc"), None);
+        assert_eq!(rustc_version_number("garbage text"), None);
     }
 
     #[test]

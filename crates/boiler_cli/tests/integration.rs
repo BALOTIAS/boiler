@@ -1168,6 +1168,60 @@ fn test_cli_doctor() {
     assert_eq!(report["checks"].as_array().unwrap().len(), 10);
 }
 
+/// The test binary lives in cargo's `target/`, so `boiler update` must refuse before any download
+/// (an empty PATH means a `curl` or `sh` attempt would fail with a different error).
+#[test]
+fn test_update_refuses_dev_build_offline() {
+    let dir = TempDir::new("update_dev");
+    let out = boiler_cmd(&dir)
+        .env("PATH", dir.path())
+        .env("BOILER_HOME", dir.path())
+        .arg("update")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(stderr.contains("is a dev build"), "stderr: {stderr}");
+    assert!(!dir.path().join("update_check.json").exists());
+}
+
+/// A prelude whose `manifest.json` names another rustc (the Windows zip case) stops with the
+/// rustup command instead of failing later with a crate version mismatch.
+#[test]
+fn test_prelude_manifest_rustc_mismatch() {
+    let dir = TempDir::new("rustc_pin");
+    let prelude = dir.path().join("prelude");
+    fs::create_dir_all(&prelude).unwrap();
+    let lib = if cfg!(target_os = "macos") {
+        "libboiler_prelude.dylib"
+    } else if cfg!(windows) {
+        "boiler_prelude.dll"
+    } else {
+        "libboiler_prelude.so"
+    };
+    fs::write(prelude.join(lib), b"").unwrap();
+    fs::write(
+        prelude.join("manifest.json"),
+        r#"{"rustc_version": "rustc 0.0.1 (000000000 2015-05-15)"}"#,
+    )
+    .unwrap();
+    let out = boiler_cmd(&dir)
+        .env("BOILER_PRELUDE_DIR", &prelude)
+        .env("BOILER_HOME", dir.path().join("home"))
+        .env_remove("BOILER_TOOLCHAIN_DIR")
+        .env("RUSTUP_AUTO_INSTALL", "0")
+        .args(["setup", "--status"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(
+        stderr.contains("this build needs `rustc 0.0.1")
+            && stderr.contains("rustup toolchain install 0.0.1"),
+        "stderr: {stderr}"
+    );
+}
+
 /// A worker that dies at startup (like a dyld "Library not loaded" abort) is reported with its
 /// stderr, `boiler run` and MCP `boiler_run` fall back to the direct path, and doctor fails it.
 #[cfg(unix)]

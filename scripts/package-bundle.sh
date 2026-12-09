@@ -48,7 +48,13 @@ for dep in "$ROOT"/target/prelude/release/deps/*.rlib "$ROOT"/target/prelude/rel
   [ -e "$dep" ] && cp -a "$dep" "$BUNDLE_DIR/prelude/deps/"
 done
 
-# 4. Write manifest.json
+# 4. Copy boiler_worker: linked against this exact prelude + libstd, found via rpaths relative to bin/
+if [ -f "$ROOT/target/release/boiler_worker" ]; then
+  cp "$ROOT/target/release/boiler_worker" "$BUNDLE_DIR/bin/boiler_worker"
+  chmod +x "$BUNDLE_DIR/bin/boiler_worker"
+fi
+
+# 5. Write manifest.json
 cat > "$BUNDLE_DIR/manifest.json" <<EOF
 {
   "version": "${VER_TAG}-${HOST}",
@@ -58,8 +64,11 @@ cat > "$BUNDLE_DIR/manifest.json" <<EOF
 }
 EOF
 
-# 5. Self-check bundled rustc loads its shared libs cleanly
+# 6. Self-check bundled rustc (and worker: stdin at EOF => clean exit 0) load their shared libs
 "$BUNDLE_DIR/bin/rustc" --version >/dev/null
+if [ -f "$BUNDLE_DIR/bin/boiler_worker" ]; then
+  "$BUNDLE_DIR/bin/boiler_worker" </dev/null
+fi
 
 TARBALL="$OUT_DIR/${BUNDLE_NAME}.tar.gz"
 tar -czf "$TARBALL" -C "$STAGING" "$BUNDLE_NAME"

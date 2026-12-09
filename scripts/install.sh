@@ -37,7 +37,8 @@ tar -xzf "${TMP_DIR}/${BIN_ARCHIVE}" -C "$INSTALL_DIR"
 chmod +x "${INSTALL_DIR}/boiler"
 ln -sf boiler "${INSTALL_DIR}/boil"
 ln -sf boiler "${INSTALL_DIR}/bl"
-[ -f "${INSTALL_DIR}/boiler_worker" ] && chmod +x "${INSTALL_DIR}/boiler_worker"
+# 0.1.0 shipped boiler_worker here; it now lives in the toolchain bundle (`boiler setup`).
+rm -f "${INSTALL_DIR}/boiler_worker"
 
 echo "Installed boiler (aliases: boil, bl) to ${INSTALL_DIR}/boiler"
 

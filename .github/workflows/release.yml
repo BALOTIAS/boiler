@@ -70,29 +70,19 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          SYSROOT_LIBDIR="$(rustc --print target-libdir)"
           if [ "$(uname -s)" = "Darwin" ]; then
             CARGO_TARGET_DIR="$PWD/target/prelude" RUSTFLAGS="-C prefer-dynamic" \
               cargo rustc -p boiler_prelude --release --message-format=json-render-diagnostics --lib -- \
                 -C link-arg=-Wl,-exported_symbol,_sqlite3_* \
                 -C link-arg=-Wl,-exported_symbol,_ZSTD_* \
                 -C link-arg=-Wl,-exported_symbol,_ring_core_* \
-                -C link-arg=-Wl,-exported_symbol,_blake3_* | \
+                -C link-arg=-Wl,-exported_symbol,_blake3_* \
+                -C link-arg=-Wl,-install_name,@rpath/libboiler_prelude.dylib | \
                 python3 scripts/stage-cargo-deps.py target/prelude/release/deps --root-pkg boiler_prelude --root-dylib target/prelude/release/libboiler_prelude.dylib
             python3 scripts/fix-macos-dylib-align.py target/prelude/release/libboiler_prelude.dylib
             for f in target/prelude/release/deps/libboiler_prelude*.dylib; do
               [ -f "$f" ] && python3 scripts/fix-macos-dylib-align.py "$f"
             done
-            mkdir -p target/release
-            rustc --edition=2021 -O -C prefer-dynamic \
-              --target "${{ matrix.target }}" \
-              -L "dependency=$PWD/target/prelude/release/deps" \
-              --extern "boiler_prelude=$PWD/target/prelude/release/libboiler_prelude.dylib" \
-              -C "link-arg=-Wl,-rpath,@executable_path/../.cache/boiler/active/prelude" \
-              -C "link-arg=-Wl,-rpath,$PWD/target/prelude/release" \
-              -C "link-arg=-Wl,-rpath,$SYSROOT_LIBDIR" \
-              crates/boiler_worker/src/main.rs \
-              -o target/release/boiler_worker
           elif [ "${{ runner.os }}" = "Windows" ]; then
             CARGO_TARGET_DIR="$PWD/target/prelude" RUSTFLAGS="-C prefer-dynamic" \
               cargo build -p boiler_prelude --release --message-format=json-render-diagnostics | \
@@ -103,6 +93,25 @@ jobs:
               cargo rustc -p boiler_prelude --release --message-format=json-render-diagnostics --lib -- \
                 -C "linker=$PWD/scripts/linux-prelude-linker.py" | \
                 python3 scripts/stage-cargo-deps.py target/prelude/release/deps --root-pkg boiler_prelude --root-dylib target/prelude/release/libboiler_prelude.so
+          fi
+          if [ "${{ runner.os }}" != "Windows" ]; then
+            # boiler_worker ships in the toolchain bundle (<root>/bin) next to the prelude and libstd it is
+            # linked against, so its rpaths are relative to the binary only. Host target (gnu on Linux),
+            # like the prelude and the bundle; only the CLI is built for the musl target.
+            HOST="$(rustc -vV | awk '/^host:/{print $2}')"
+            if [ "$(uname -s)" = "Darwin" ]; then
+              ORIGIN_DIR='@executable_path'; PRELUDE_LIB=libboiler_prelude.dylib
+            else
+              ORIGIN_DIR='$ORIGIN'; PRELUDE_LIB=libboiler_prelude.so
+            fi
+            mkdir -p target/release
+            rustc --edition=2021 -O -C prefer-dynamic \
+              -L "dependency=$PWD/target/prelude/release/deps" \
+              --extern "boiler_prelude=$PWD/target/prelude/release/$PRELUDE_LIB" \
+              -C "link-arg=-Wl,-rpath,$ORIGIN_DIR/../prelude" \
+              -C "link-arg=-Wl,-rpath,$ORIGIN_DIR/../lib/rustlib/$HOST/lib" \
+              crates/boiler_worker/src/main.rs \
+              -o target/release/boiler_worker
           fi
           cargo build -p boiler_cli --release --target "${{ matrix.target }}"
 
@@ -130,12 +139,8 @@ jobs:
             cp "target/${{ matrix.target }}/release/boiler" dist/bin/boiler
             ln -sf boiler dist/bin/boil
             ln -sf boiler dist/bin/bl
-            if [ -f target/release/boiler_worker ]; then
-              cp target/release/boiler_worker dist/bin/boiler_worker
-              tar -czf "dist/${{ matrix.archive }}" -C dist/bin boiler boil bl boiler_worker
-            else
-              tar -czf "dist/${{ matrix.archive }}" -C dist/bin boiler boil bl
-            fi
+            tar -czf "dist/${{ matrix.archive }}" -C dist/bin boiler boil bl
+            # The toolchain bundle carries bin/boiler_worker (see build step).
             bash scripts/package-bundle.sh dist
           fi
           rm -rf dist/bin
@@ -147,27 +152,106 @@ jobs:
 
   verify-clean-linux:
     needs: build
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+    runs-on: ${{ matrix.os }}
     container:
       image: ubuntu:24.04
     steps:
       - uses: actions/download-artifact@v8
         with:
-          name: release-x86_64-unknown-linux-musl
+          name: release-${{ matrix.target }}
           path: /tmp/boiler-artifacts
       - name: Run inside clean Ubuntu container (no Rust, no Python)
+        shell: bash
         run: |
-          tar -xzf /tmp/boiler-artifacts/boiler-x86_64-unknown-linux-musl.tar.gz -C /usr/local/bin
+          set -euo pipefail
+          tar -xzf /tmp/boiler-artifacts/boiler-${{ matrix.target }}.tar.gz -C /usr/local/bin
+          test ! -e /usr/local/bin/boiler_worker
           /usr/local/bin/boiler --version
           /usr/local/bin/boil --version
           /usr/local/bin/bl --version
           /usr/local/bin/boiler setup --from-file /tmp/boiler-artifacts/boiler-toolchain-*.tar.gz
           apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev
-          /usr/local/bin/boiler run -e 'println!("clean_container_ok");'
+          mkdir -p /tmp/work && cd /tmp/work
+          # A worker that cannot start falls back to the direct path with a note: fail on the note.
+          OUT="$(/usr/local/bin/boiler run -e 'println!("clean_container_ok");' 2>run.err)"
+          cat run.err
+          [ "$OUT" = "clean_container_ok" ]
+          if grep -q "boiler_worker failed to start" run.err; then exit 1; fi
+          /usr/local/bin/boiler doctor
+          printf '%s\n' \
+            '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' \
+            '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"boiler_run","arguments":{"code":"println!(\"clean_mcp_ok\");"}}}' \
+            | /usr/local/bin/boiler mcp >mcp.out 2>mcp.err
+          cat mcp.out mcp.err
+          grep -q clean_mcp_ok mcp.out
+          if grep -q "boiler_worker failed to start" mcp.err; then exit 1; fi
+
+  verify-clean-macos:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    # No checkout: the runner must not have this repo's target/, so a build path baked into a
+    # binary cannot be satisfied by accident.
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-${{ matrix.target }}
+          path: ${{ runner.temp }}/boiler-artifacts
+      - name: Install from the release archives and run through the worker
+        shell: bash
+        run: |
+          set -euo pipefail
+          ART="$RUNNER_TEMP/boiler-artifacts"
+          BIN="$RUNNER_TEMP/boiler-bin"
+          mkdir -p "$BIN"
+          tar -xzf "$ART/boiler-${{ matrix.target }}.tar.gz" -C "$BIN"
+          test ! -e "$BIN/boiler_worker"
+          "$BIN/boiler" --version
+          "$BIN/boil" --version
+          "$BIN/bl" --version
+          "$BIN/boiler" setup --from-file "$ART"/boiler-toolchain-*.tar.gz
+          TC="$HOME/.cache/boiler/current"
+          otool -D "$TC/prelude/libboiler_prelude.dylib"
+          otool -L "$TC/bin/boiler_worker"
+          if { otool -L "$TC/prelude/libboiler_prelude.dylib"; otool -l "$TC/prelude/libboiler_prelude.dylib"; \
+               otool -L "$TC/bin/boiler_worker"; otool -l "$TC/bin/boiler_worker"; } \
+               | grep -E '/Users/runner/(work|\.rustup|\.cargo)'; then
+            echo "error: CI runner path baked into the installed prelude or worker" >&2
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/work" && cd "$RUNNER_TEMP/work"
+          # A worker that cannot start falls back to the direct path with a note: fail on the note.
+          OUT="$("$BIN/boiler" run -e 'println!("clean_macos_ok");' 2>run.err)"
+          cat run.err
+          [ "$OUT" = "clean_macos_ok" ]
+          if grep -q "boiler_worker failed to start" run.err; then exit 1; fi
+          "$BIN/boiler" doctor
+          printf '%s\n' \
+            '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' \
+            '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"boiler_run","arguments":{"code":"println!(\"clean_mcp_ok\");"}}}' \
+            | "$BIN/boiler" mcp >mcp.out 2>mcp.err
+          cat mcp.out mcp.err
+          grep -q clean_mcp_ok mcp.out
+          if grep -q "boiler_worker failed to start" mcp.err; then exit 1; fi
 
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [validate, build, verify-clean-linux]
+    needs: [validate, build, verify-clean-linux, verify-clean-macos]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7

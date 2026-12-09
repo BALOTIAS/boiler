@@ -35,7 +35,8 @@ if [ "$IS_DARWIN" = "1" ]; then
     -C link-arg=-Wl,-exported_symbol,_sqlite3_* \
     -C link-arg=-Wl,-exported_symbol,_ZSTD_* \
     -C link-arg=-Wl,-exported_symbol,_ring_core_* \
-    -C link-arg=-Wl,-exported_symbol,_blake3_* | \
+    -C link-arg=-Wl,-exported_symbol,_blake3_* \
+    -C link-arg=-Wl,-install_name,@rpath/libboiler_prelude.dylib | \
     python3 "$ROOT/scripts/stage-cargo-deps.py" "$ROOT/target/prelude/release/deps" --root-pkg boiler_prelude --root-dylib "$ROOT/target/prelude/release/libboiler_prelude.$PRELUDE_EXT"
   python3 "$ROOT/scripts/fix-macos-dylib-align.py" "$ROOT/target/prelude/release/libboiler_prelude.dylib"
   for f in "$ROOT/target/prelude/release/deps/libboiler_prelude"*.dylib; do
@@ -75,10 +76,15 @@ else
   ln -sf boiler "$ROOT/target/release/bl"
   echo "Building boiler_worker (dynamic binary sharing libboiler_prelude)..."
   SYSROOT_LIBDIR="$(rustc --print target-libdir)"
+  HOST="$(rustc -vV | awk '/^host:/{print $2}')"
+  # Relative rpaths first: they resolve when package-bundle.sh copies this worker to <bundle>/bin.
+  if [ "$IS_DARWIN" = "1" ]; then ORIGIN_DIR='@executable_path'; else ORIGIN_DIR='$ORIGIN'; fi
   mkdir -p "$ROOT/target/release"
   rustc --edition=2021 -O -C prefer-dynamic \
     -L "dependency=$ROOT/target/prelude/release/deps" \
     --extern "boiler_prelude=$ROOT/target/prelude/release/libboiler_prelude.$PRELUDE_EXT" \
+    -C "link-arg=-Wl,-rpath,$ORIGIN_DIR/../prelude" \
+    -C "link-arg=-Wl,-rpath,$ORIGIN_DIR/../lib/rustlib/$HOST/lib" \
     -C "link-arg=-Wl,-rpath,$ROOT/target/prelude/release" \
     -C "link-arg=-Wl,-rpath,$SYSROOT_LIBDIR" \
     "$ROOT/crates/boiler_worker/src/main.rs" \

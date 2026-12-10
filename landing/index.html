@@ -10,7 +10,16 @@
   <meta property="og:description" content="Preheated local execution, direct SQL over files, output compaction, safety rails, and MCP server with 74 crates and 170 helpers.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://boiler.sh/">
-  <meta name="twitter:card" content="summary">
+  <meta property="og:image" content="https://boiler.sh/assets/og-image.png">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Boiler, local speed for everyday AI work.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Boiler, local speed for everyday AI work">
+  <meta name="twitter:description" content="Preheated local execution, direct SQL over files, output compaction, safety rails, and MCP server with 74 crates and 170 helpers.">
+  <meta name="twitter:image" content="https://boiler.sh/assets/og-image.png">
+  <meta name="twitter:image:alt" content="Boiler, local speed for everyday AI work.">
   <link rel="icon" type="image/svg+xml" href="assets/logo.svg">
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -68,13 +77,27 @@
         <p class="hero-lead">Stop paying AI assistants to install packages, write throwaway scripts, and reread thousands of noisy log lines. Boiler keeps fast local tools warm on your machine.</p>
 
         <div class="hero-actions">
-          <a class="btn-orange btn-lg" href="#install">Start in under a minute</a>
+          <button
+            type="button"
+            id="hero-start-btn"
+            class="btn-orange btn-lg hero-copy-btn"
+            data-copy-target="hero-install-cmd"
+          >
+            <span class="hero-copy-default">Start in under a minute</span>
+            <span class="hero-copy-done" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="3.2 8.5 6.5 11.8 12.8 4.5"/>
+              </svg>
+              <span>Copied</span>
+            </span>
+            <span class="sr-only copy-live" aria-live="polite"></span>
+          </button>
           <div class="quiet-copy">
-            <code>curl -fsSL https://boiler.sh/install.sh | sh</code>
+            <code id="hero-install-cmd">curl -fsSL https://boiler.sh/install.sh | sh</code>
             <button
               type="button"
               class="copy-btn copy-light"
-              data-copy="curl -fsSL https://boiler.sh/install.sh | sh"
+              data-copy-target="hero-install-cmd"
               aria-label="Copy install command"
             ><span class="copy-state" aria-live="polite">Copy</span></button>
           </div>

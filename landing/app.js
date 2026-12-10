@@ -208,7 +208,34 @@
   });
 
   // 5. Copy buttons across Hero, Examples, and Install Card
-  document.querySelectorAll('.copy-btn').forEach((btn) => {
+  async function writeClipboard(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      let ok = false;
+      try {
+        ok = document.execCommand('copy');
+      } catch {
+        ok = false;
+      }
+      ta.remove();
+      return ok;
+    }
+  }
+
+  document.querySelectorAll('[data-copy], [data-copy-target]').forEach((btn) => {
+    const labelEl = btn.querySelector('.copy-state') || (btn.classList.contains('copy-btn') ? btn : null);
+    const defaultLabel = labelEl ? (labelEl.textContent || 'Copy') : '';
+    let resetTimer = null;
+
     btn.addEventListener('click', async () => {
       const targetId = btn.getAttribute('data-copy-target');
       const text = targetId
@@ -216,17 +243,28 @@
         : btn.getAttribute('data-copy') || '';
       if (!text) return;
 
-      const labelEl = btn.querySelector('.copy-state') || btn;
-      const prev = labelEl.textContent;
-      try {
-        await navigator.clipboard.writeText(text);
-        labelEl.textContent = 'Copied';
-      } catch {
-        labelEl.textContent = 'Ready';
+      const copied = await writeClipboard(text);
+      window.clearTimeout(resetTimer);
+
+      if (btn.classList.contains('hero-copy-btn')) {
+        const liveEl = btn.querySelector('.copy-live');
+        if (copied) {
+          btn.classList.add('is-copied');
+          if (liveEl) liveEl.textContent = 'Install command copied';
+          resetTimer = window.setTimeout(() => {
+            btn.classList.remove('is-copied');
+            if (liveEl) liveEl.textContent = '';
+          }, 2000);
+        }
+        return;
       }
-      window.setTimeout(() => {
-        labelEl.textContent = prev || 'Copy';
-      }, 1500);
+
+      if (labelEl) {
+        labelEl.textContent = copied ? 'Copied' : 'Ready';
+        resetTimer = window.setTimeout(() => {
+          labelEl.textContent = defaultLabel;
+        }, 1500);
+      }
     });
   });
 

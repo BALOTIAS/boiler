@@ -394,6 +394,46 @@ code, pre {
   gap: 1.15rem;
 }
 
+.hero-copy-btn {
+  display: inline-grid;
+  place-items: center;
+}
+
+.hero-copy-default,
+.hero-copy-done {
+  grid-area: 1 / 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  transition: opacity 150ms ease, transform 150ms ease;
+}
+
+.hero-copy-done {
+  opacity: 0;
+  transform: translateY(4px);
+  pointer-events: none;
+}
+
+.hero-copy-btn.is-copied {
+  background: var(--ink);
+  color: var(--white);
+}
+
+.hero-copy-btn.is-copied:hover {
+  background: var(--obsidian-card);
+}
+
+.hero-copy-btn.is-copied .hero-copy-default {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+
+.hero-copy-btn.is-copied .hero-copy-done {
+  opacity: 1;
+  transform: translateY(0);
+}
+
 .quiet-copy {
   display: inline-flex;
   align-items: center;

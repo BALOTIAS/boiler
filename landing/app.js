@@ -69,22 +69,28 @@
   const teamVal = document.getElementById('team-size-val');
   const runsVal = document.getElementById('daily-runs-val');
   const outWithout = document.getElementById('est-without');
-  const outWith = document.getElementById('est-with');
-  const outSaved = document.getElementById('est-saved');
+  // Measured single session costs: vanilla Fable, Fable with Boiler, Sonnet with Boiler.
+  const outFable = document.getElementById('est-fable');
+  const outSonnet = document.getElementById('est-sonnet');
+  const outSavedFable = document.getElementById('est-saved-fable');
+  const outSavedSonnet = document.getElementById('est-saved-sonnet');
+  const usd = (n) => `$${n.toLocaleString('en-US')}`;
 
   function updateEstimator() {
     const team = Number(teamInput?.value || 10);
     const runs = Number(runsInput?.value || 5);
     const sessions = team * runs * 22;
     const withoutCost = Math.round(sessions * 3.30);
-    const withCost = Math.round(sessions * 0.51);
-    const saved = withoutCost - withCost;
+    const fableCost = Math.round(sessions * 2.76);
+    const sonnetCost = Math.round(sessions * 0.51);
 
     if (teamVal) teamVal.textContent = `${team} ${team === 1 ? 'person' : 'people'}`;
     if (runsVal) runsVal.textContent = `${runs} ${runs === 1 ? 'workflow' : 'workflows'}`;
-    if (outWithout) outWithout.textContent = `$${withoutCost.toLocaleString('en-US')}`;
-    if (outWith) outWith.textContent = `$${withCost.toLocaleString('en-US')}`;
-    if (outSaved) outSaved.textContent = `$${saved.toLocaleString('en-US')}`;
+    if (outWithout) outWithout.textContent = usd(withoutCost);
+    if (outFable) outFable.textContent = usd(fableCost);
+    if (outSonnet) outSonnet.textContent = usd(sonnetCost);
+    if (outSavedFable) outSavedFable.textContent = usd(withoutCost - fableCost);
+    if (outSavedSonnet) outSavedSonnet.textContent = usd(withoutCost - sonnetCost);
   }
 
   teamInput?.addEventListener('input', updateEstimator);

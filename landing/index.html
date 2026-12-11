@@ -137,8 +137,8 @@
                 <p>Boiler loads spreadsheets, PDFs, Word files, presentations, and logs directly into warm local memory once, trims repetitive chatter automatically while saving full logs on disk, and hands clean answers back to your assistant.</p>
               </div>
               <div>
-                <div class="direct-stat">2.4x faster</div>
-                <span class="direct-sub">120.9 seconds instead of 285.7 seconds across five tasks with zero setup turns</span>
+                <div class="direct-stat">21% less time</div>
+                <span class="direct-sub">225.8 seconds instead of 285.7 seconds across five tasks on the same model with zero setup turns</span>
               </div>
             </div>
           </div>
@@ -149,13 +149,26 @@
     <!-- Band 3: Deep Obsidian Savings & Estimator -->
     <section id="savings" class="band band-dark">
       <div class="container">
-        <h2 class="band-title">Same accuracy, 84.5% smaller bill.</h2>
-        <p class="band-lead">Measured across five multi step office and engineering tasks. Built in local tools let fast models finish what normally needs flagship pricing.</p>
+        <h2 class="band-title">Same model, 4% to 16.4% cheaper.</h2>
+        <p class="band-lead">Measured on Fable across five multi step office and engineering tasks, with 36 of 36 checks passed with and without Boiler. These numbers come from a small number of runs, so read them as a range, not a promise.</p>
 
-        <div class="bill-hero">
-          <span class="bill-old">$3.30</span>
-          <span class="bill-new">$0.51</span>
-          <p class="bill-note">Per five task workflow session on measured evaluations with zero package installs.</p>
+        <div class="bill-compare">
+          <div>
+            <h3 class="bill-label">Same model</h3>
+            <div class="bill-hero">
+              <span class="bill-old"><span class="sr-only">From </span>$3.30</span>
+              <span class="bill-new"><span class="sr-only">to </span>$2.76</span>
+              <p class="bill-note">Fable without Boiler against Fable with Boiler, per five task session. 16.4% cheaper, 36 of 36 checks in both.</p>
+            </div>
+          </div>
+          <div>
+            <h3 class="bill-label">Cheaper model</h3>
+            <div class="bill-hero">
+              <span class="bill-old"><span class="sr-only">From </span>$3.30</span>
+              <span class="bill-new"><span class="sr-only">to </span>$0.51</span>
+              <p class="bill-note">Fable without Boiler against Sonnet with Boiler. 84.5% cheaper, 33 of 36 checks. Most of this gap is the lower price of the model, not Boiler.</p>
+            </div>
+          </div>
         </div>
 
         <div class="estimator-grid">
@@ -179,18 +192,26 @@
 
           <div class="est-result">
             <div class="est-row">
-              <span>Estimated monthly spend without Boiler</span>
+              <span>Monthly spend, vanilla Fable</span>
               <strong id="est-without">$3,630</strong>
             </div>
             <div class="est-row">
-              <span>Estimated monthly spend with Boiler</span>
-              <strong id="est-with">$561</strong>
+              <span>Monthly spend, Fable with Boiler</span>
+              <strong id="est-fable">$3,036</strong>
+            </div>
+            <div class="est-row">
+              <span>Monthly spend, Sonnet with Boiler</span>
+              <strong id="est-sonnet">$561</strong>
             </div>
             <div class="est-row is-orange">
-              <span>Estimated monthly savings</span>
-              <strong id="est-saved">$3,069</strong>
+              <span>Saved with Fable and Boiler</span>
+              <strong id="est-saved-fable">$594</strong>
             </div>
-            <p class="est-foot">Based on 22 workdays per month using measured $3.30 vanilla vs $0.51 Boiler session cost.</p>
+            <div class="est-row is-orange">
+              <span>Saved with Sonnet and Boiler</span>
+              <strong id="est-saved-sonnet">$3,069</strong>
+            </div>
+            <p class="est-foot">Based on 22 workdays per month and one measured session per arm: $3.30 for vanilla Fable, $2.76 for Fable with Boiler, and $0.51 for Sonnet with Boiler, which passed 33 of 36 checks. Single sessions, so your bill will vary.</p>
           </div>
         </div>
       </div>
@@ -528,7 +549,7 @@ println!("median={}B p95={}B", stats["p50"], stats["p95"]);</code></pre>
                         <td data-label="vs vanilla Fable" class="num-fast">16.4% cheaper</td>
                       </tr>
                       <tr>
-                        <th scope="row">Sonnet with Boiler <span class="row-sub">Round 6 unprompted, zero pip installs</span></th>
+                        <th scope="row">Sonnet with Boiler <span class="row-sub">Round 6 unprompted, 33/36, zero pip installs</span></th>
                         <td data-label="Wall time" class="num-win">120.9 s</td>
                         <td data-label="Output tokens" class="num-win">16,578</td>
                         <td data-label="Session cost" class="num-win">$0.51</td>
@@ -1011,8 +1032,8 @@ println!("median={}B p95={}B", stats["p50"], stats["p95"]);</code></pre>
             <div class="faq-body">All file parsing, SQLite queries, and output compaction run locally on your machine. Only the compact answer you choose to share reaches your AI assistant, and <code>--no-net</code> blocks network access whenever required.</div>
           </details>
           <details name="faq">
-            <summary>How does it lower my AI bill by up to 84.5%? <span class="faq-plus" aria-hidden="true">+</span></summary>
-            <div class="faq-body">Two ways: Boiler strips up to 96.7% of repetitive log chatter before it enters chat history, and built in tools let fast, inexpensive models finish work that normally fails without flagship pricing.</div>
+            <summary>How much does it lower my AI bill? <span class="faq-plus" aria-hidden="true">+</span></summary>
+            <div class="faq-body">On the same model, by about 4% to 16.4% in our Fable runs, with 36 of 36 checks passed with and without Boiler. That comes from a small number of runs. Sonnet with Boiler cost 84.5% less than vanilla Fable and passed 33 of 36 checks. Most of that gap is the lower price of the model. Separately, <code>boiler exec</code> strips up to 96.7% of repetitive log chatter before it enters chat history.</div>
           </details>
           <details name="faq">
             <summary>Can I still use Python or rtk alongside Boiler? <span class="faq-plus" aria-hidden="true">+</span></summary>

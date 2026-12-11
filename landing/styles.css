@@ -563,6 +563,18 @@ code, pre {
 }
 
 /* Band 3: Dark Bill Impact & Estimator */
+.bill-compare {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0 3rem;
+}
+
+.bill-label {
+  font-size: 1.32rem;
+  font-weight: 700;
+  margin-bottom: 0.75rem;
+}
+
 .bill-hero {
   display: flex;
   flex-wrap: wrap;
@@ -1430,6 +1442,7 @@ pre.heal-log {
 /* Responsive */
 @media (max-width: 900px) {
   .path-compare,
+  .bill-compare,
   .estimator-grid,
   .pillars-2x2,
   .eco-grid,

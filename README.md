@@ -24,7 +24,7 @@ Boiler (`boiler`, `boil`, `bl`) gives CLI workflows and AI coding assistants pre
 
 - **Zero setup:** Open spreadsheets, PowerPoint, PDFs, Word docs, server logs, CSV/JSON/YAML, HTTP endpoints, and SQLite directly (`74` bundled crates, `170` helpers).
 - **Preheated speed:** `0.20 ms` warm MCP execution (`2.84 ms` CLI daemon, `~137 ms` cold), up to `14.6×` faster than Python on large files.
-- **Lower AI bills:** Direct file SQL and automatic output compaction (coexists cleanly with [`rtk`](https://github.com/rtk-ai/rtk)) cut a 5-task agent workflow from `$3.30` to `$0.51` (`-84.5%`) on Sonnet, tracked across `run`, `mem`, `plate`, and `exec` via `boiler gain`.
+- **Lower AI bills:** Direct file SQL and automatic output compaction (coexists cleanly with [`rtk`](https://github.com/rtk-ai/rtk)) made a 5-task agent workflow `4%` to `16.4%` cheaper on the same model (Fable, `36 / 36` checks with and without Boiler). Separately, Sonnet with Boiler ran it for `$0.51` against `$3.30` for vanilla Fable (`-84.5%`, `33 / 36` checks). Most of that gap is the lower model price. Savings are tracked across `run`, `mem`, `plate`, and `exec` via `boiler gain`.
 - **Safe & compounding:** Run untrusted scripts with `--read-only`, `--dry-run` (diff preview), or `--no-net`, and save reusable **plates** in `.boiler/plates/` (`boiler plate install starter`, or `boiler tool` alias).
 
 ## Quick Start
@@ -97,9 +97,11 @@ bl plate install starter && bl plate repo-health
 
 | Setup | Wall time | Output tokens | Session bill | Accuracy |
 | :--- | :---: | :---: | :---: | :---: |
-| Vanilla Python & shell (Fable) | `285.7 s` | `31,297` | `$3.30` | `36 / 36` |
-| Boiler (Fable, mean of 2 runs) | `216.5 s` | `22,753` | `$2.52` | `36 / 36` |
-| **Boiler (Sonnet fast tier)** | **`120.9 s`** (`2.36×` faster) | **`16,578`** | **`$0.51`** (`-84.5%`) | `33 / 36` *(exact numbers)* |
+| Vanilla Python & shell (Fable, Round 4) | `285.7 s` | `31,297` | `$3.30` | `36 / 36` |
+| Boiler (Fable, Round 5) | `225.8 s` | `23,859` | `$2.76` (`-16.4%`) | `36 / 36` |
+| Boiler (Sonnet, Round 6) | `120.9 s` | `16,578` | `$0.51` (`-84.5%` vs vanilla Fable) | `33 / 36` |
+
+A second same-model pair on Fable, mean of 2 runs per arm: vanilla `244.2 s` and `$2.62`, Boiler `216.5 s` and `$2.52` (about `4%` cheaper), `36 / 36` checks in both. These are small samples (one or two runs per arm), so read them as a range, not a promise. There is no vanilla Sonnet run, and most of the Sonnet gap is the lower model price.
 
 ### Runtime & Output Compaction
 

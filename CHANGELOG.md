@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-11
+
 ### Fixed
 - **`boiler gain` counts MCP calls:** MCP `boiler_run` calls in the warm worker's object JIT (the default on Apple Silicon) did not reach `.boiler_cache/gain.jsonl`. MCP `boiler_mem` calls were not recorded at all. So `boiler gain` showed `calls: 0` after a full MCP session. Boiler now records both: a `run` event, and a `mem` event for `sql`, `load`, `tables` and `inspect` with the same labels and byte counts as `boiler mem`. `BOILER_NO_GAIN=1` still turns recording off.
 - **`BOILER_NO_GAIN=1` turns off every gain record:** With the variable set, CLI `boiler mem`, `boiler exec` and output compaction in MCP `boiler_run` and `boiler_plate` still wrote to `.boiler_cache/gain.jsonl`. The check is now in the one function that writes the file.

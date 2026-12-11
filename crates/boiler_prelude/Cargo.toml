@@ -1,6 +1,6 @@
 [package]
 name = "boiler_prelude"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 license = "MIT"
 description = "Batteries-included precompiled dynamic prelude library for Boiler (boiler.sh)"

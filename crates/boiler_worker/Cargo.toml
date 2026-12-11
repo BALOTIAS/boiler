@@ -1,6 +1,6 @@
 [package]
 name = "boiler_worker"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 license = "MIT"
 description = "Warm in-memory execution and Mach-O MAP_JIT worker for Boiler (boiler.sh)"

@@ -846,6 +846,85 @@ fn test_mcp_end_to_end_session() {
 }
 
 #[test]
+fn test_mcp_run_and_mem_record_gain() {
+    let dir = TempDir::new("mcp_gain");
+    fs::write(dir.path().join("pts.csv"), "k,v\na,1\nb,2\n").unwrap();
+    let requests = [
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"boiler_run","arguments":{"code":"println!(\"hi\");"}}}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"boiler_mem","arguments":{"action":"sql","path":"pts.csv","sql":"SELECT sum(v) AS s FROM pts"}}}"#,
+    ]
+    .join("\n")
+        + "\n";
+    let mut child = boiler_cmd(&dir)
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(requests.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("hi") && stdout.contains("\\\"s\\\""),
+        "{stdout}"
+    );
+
+    let gain = boiler_cmd(&dir).args(["gain", "--json"]).output().unwrap();
+    let gv: Value = serde_json::from_slice(&gain.stdout).unwrap();
+    let kinds = gv["by_kind"].as_array().unwrap();
+    for kind in ["run", "mem"] {
+        assert!(kinds.iter().any(|k| k["kind"] == kind), "no {kind}: {gv}");
+    }
+}
+
+#[test]
+fn test_no_gain_env_skips_cli_mem_and_exec() {
+    let dir = TempDir::new("no_gain");
+    fs::write(dir.path().join("pts.csv"), "k,v\na,1\nb,2\n").unwrap();
+    let mem = boiler_cmd(&dir)
+        .env("BOILER_NO_GAIN", "1")
+        .args([
+            "mem",
+            "sql",
+            "--load",
+            "pts.csv",
+            "SELECT sum(v) AS s FROM pts",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        mem.status.success(),
+        "{}",
+        String::from_utf8_lossy(&mem.stderr)
+    );
+    let exec = boiler_cmd(&dir)
+        .env("BOILER_NO_GAIN", "1")
+        .args([
+            "exec",
+            "--",
+            "sh",
+            "-c",
+            "for i in 1 2 3 4 5; do echo same; done",
+        ])
+        .output()
+        .unwrap();
+    assert!(exec.status.success());
+    let gain = dir.path().join(".boiler_cache/gain.jsonl");
+    assert!(
+        !gain.exists(),
+        "BOILER_NO_GAIN=1 still recorded: {}",
+        fs::read_to_string(&gain).unwrap_or_default()
+    );
+}
+
+#[test]
 fn test_setup_status_and_bad_sha256_rejection() {
     let dir = TempDir::new("setup");
     let status_out = boiler_cmd(&dir)

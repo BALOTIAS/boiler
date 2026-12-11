@@ -1282,6 +1282,7 @@ fn handle_boiler_mem(args: &Value, ctx: Option<&mut SessionContext>) -> Value {
 
     if let Some(c) = ctx {
         if c.worker.is_available() {
+            let mem_start = std::time::Instant::now();
             return match c.worker.call_mem_req_ext(
                 action,
                 key,
@@ -1293,6 +1294,25 @@ fn handle_boiler_mem(args: &Value, ctx: Option<&mut SessionContext>) -> Value {
             ) {
                 Ok(v) => {
                     let raw = serde_json::to_string(&v).unwrap();
+                    if matches!(action, "sql" | "load" | "tables" | "inspect") {
+                        // Same bytes as `boiler mem`: source files in, rendered JSON out.
+                        let src_b: usize = load_specs
+                            .iter()
+                            .filter_map(|s| s.get("path"))
+                            .chain(extra.get("path"))
+                            .filter_map(|p| std::fs::metadata(p.as_str()?).ok())
+                            .map(|m| m.len() as usize)
+                            .sum();
+                        crate::compact::record_gain_event(
+                            Path::new(".boiler_cache"),
+                            "mem",
+                            &format!("mem:{action}"),
+                            src_b.max(raw.len()),
+                            raw.len(),
+                            mem_start.elapsed().as_secs_f64() * 1000.0,
+                            true,
+                        );
+                    }
                     if raw.len() > DEFAULT_MCP_MAX_OUTPUT {
                         let trunc = crate::runner::truncate_head_tail(
                             raw.as_bytes(),

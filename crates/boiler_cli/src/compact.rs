@@ -598,6 +598,7 @@ pub fn record_gain(cache_root: &Path, label: &str, raw_bytes: usize, compact_byt
 }
 
 /// Append a rich JSONL telemetry event (`kind`: `exec` | `run` | `mem` | `tool`) to `<cache_root>/gain.jsonl`.
+/// No-op when `BOILER_NO_GAIN=1`.
 pub fn record_gain_event(
     cache_root: &Path,
     kind: &str,
@@ -607,6 +608,9 @@ pub fn record_gain_event(
     duration_ms: f64,
     cache_hit: bool,
 ) {
+    if std::env::var("BOILER_NO_GAIN").as_deref() == Ok("1") {
+        return;
+    }
     let _ = fs::create_dir_all(cache_root);
     let gain_path = cache_root.join("gain.jsonl");
     let ts = SystemTime::now()

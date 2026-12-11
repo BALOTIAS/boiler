@@ -1214,6 +1214,28 @@ pub(crate) fn read_and_remove_telemetry(path: &Path) -> (usize, usize) {
     (input_bytes, files_read)
 }
 
+fn record_run_gain(
+    tel_path: &Option<PathBuf>,
+    cache_root: &Path,
+    label: &str,
+    out_b: usize,
+    total_ms: f64,
+    cache_hit: bool,
+) {
+    if let Some(tp) = tel_path {
+        let (input_bytes, _) = read_and_remove_telemetry(tp);
+        crate::compact::record_gain_event(
+            cache_root,
+            "run",
+            label,
+            input_bytes.max(out_b),
+            out_b,
+            total_ms,
+            cache_hit,
+        );
+    }
+}
+
 pub fn run_snippet(opts: RunOptions) -> Result<RunResult> {
     check_safety_policy(&opts.code, opts.read_only, opts.no_net, opts.dry_run)?;
     let total_start = Instant::now();
@@ -1352,19 +1374,14 @@ pub fn run_snippet(opts: RunOptions) -> Result<RunResult> {
     let exec_ms = exec_start.elapsed().as_secs_f64() * 1000.0;
     let total_ms = total_start.elapsed().as_secs_f64() * 1000.0;
 
-    if let Some(ref tp) = tel_path {
-        let (input_bytes, _) = read_and_remove_telemetry(tp);
-        let out_b = stdout.len();
-        crate::compact::record_gain_event(
-            &cache_root,
-            "run",
-            &opts.display_name,
-            input_bytes.max(out_b),
-            out_b,
-            total_ms,
-            cache_hit,
-        );
-    }
+    record_run_gain(
+        &tel_path,
+        &cache_root,
+        &opts.display_name,
+        stdout.len(),
+        total_ms,
+        cache_hit,
+    );
 
     Ok(RunResult {
         exit_code,
@@ -1453,6 +1470,19 @@ pub fn run_snippet_warm(
         .as_deref()
         .map(|b| String::from_utf8_lossy(b).into_owned());
 
+    let track_gain = opts.display_name != "<doctor>"
+        && opts.display_name != "<mem-sql>"
+        && env::var("BOILER_NO_GAIN").as_deref() != Ok("1");
+    let tel_path = track_gain.then(allocate_telemetry_file);
+    if let Some(ref tp) = tel_path {
+        if !run_env.iter().any(|(k, _)| k == "BOILER_TELEMETRY_FILE") {
+            run_env.push((
+                "BOILER_TELEMETRY_FILE".to_string(),
+                tp.to_string_lossy().into_owned(),
+            ));
+        }
+    }
+
     let try_obj_jit = cfg!(all(target_os = "macos", target_arch = "aarch64"))
         && env::var("BOILER_NO_JIT").as_deref() != Ok("1")
         && resolved_packs.is_empty();
@@ -1503,6 +1533,15 @@ pub fn run_snippet_warm(
                 let _ = std::io::stdout().write_all(resp.stdout.as_bytes());
                 let _ = std::io::stderr().write_all(resp.stderr.as_bytes());
             }
+            let total_ms = total_start.elapsed().as_secs_f64() * 1000.0;
+            record_run_gain(
+                &tel_path,
+                &cache_root,
+                &opts.display_name,
+                resp.stdout.len(),
+                total_ms,
+                obj_cache_hit,
+            );
             return Ok(RunResult {
                 exit_code: resp.exit_code,
                 stdout: if opts.capture_output {
@@ -1521,7 +1560,7 @@ pub fn run_snippet_warm(
                 compile_ms: obj_compile_ms,
                 heal_ms: obj_heal_ms,
                 exec_ms: resp.exec_ms,
-                total_ms: total_start.elapsed().as_secs_f64() * 1000.0,
+                total_ms,
             });
         }
     }
@@ -1560,19 +1599,6 @@ pub fn run_snippet_warm(
         heal_ms = h_ms;
     }
 
-    let track_gain = opts.display_name != "<doctor>"
-        && opts.display_name != "<mem-sql>"
-        && env::var("BOILER_NO_GAIN").as_deref() != Ok("1");
-    let tel_path = track_gain.then(allocate_telemetry_file);
-    if let Some(ref tp) = tel_path {
-        if !run_env.iter().any(|(k, _)| k == "BOILER_TELEMETRY_FILE") {
-            run_env.push((
-                "BOILER_TELEMETRY_FILE".to_string(),
-                tp.to_string_lossy().into_owned(),
-            ));
-        }
-    }
-
     let abs_dylib = fs::canonicalize(&dylib_path).unwrap_or(dylib_path);
     let mut resp = worker.run_dylib(
         &abs_dylib,
@@ -1590,19 +1616,14 @@ pub fn run_snippet_warm(
         let _ = std::io::stderr().write_all(resp.stderr.as_bytes());
     }
     let total_ms = total_start.elapsed().as_secs_f64() * 1000.0;
-    if let Some(ref tp) = tel_path {
-        let (input_bytes, _) = read_and_remove_telemetry(tp);
-        let out_b = resp.stdout.len();
-        crate::compact::record_gain_event(
-            &cache_root,
-            "run",
-            &opts.display_name,
-            input_bytes.max(out_b),
-            out_b,
-            total_ms,
-            cache_hit,
-        );
-    }
+    record_run_gain(
+        &tel_path,
+        &cache_root,
+        &opts.display_name,
+        resp.stdout.len(),
+        total_ms,
+        cache_hit,
+    );
 
     Ok(RunResult {
         exit_code: resp.exit_code,

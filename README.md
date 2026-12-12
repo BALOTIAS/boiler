@@ -122,7 +122,7 @@ A second same-model pair on Fable, mean of 2 runs per arm: vanilla `244.2 s` and
 | Command | Purpose |
 | :--- | :--- |
 | `boiler run [<file> \| - \| -e <code>]` | Compile (`MAP_JIT`), cache, auto-heal, and run Rust (`--read-only`, `--dry-run`, `--no-net`) or Python (`--py`) |
-| `boiler mem [--session <name>] <sql \| inspect \| load \| sessions>` | Zero-compile SQLite analytics over `jsonl`, `csv`, `tsv`, `xlsx@*`, `pptx:`, `logs:`, `fs:`, `text:`, `pdf:`, `docx:`, `env:` |
+| `boiler mem [--session <name>] <sql \| inspect \| load \| sessions>` | Zero-compile SQLite analytics over `jsonl`, `csv`, `tsv`, `xlsx@*`, `pptx:`, `logs:`, `fs:`, `text:`, `pdf:`, `docx:`, `env:`; FTS5 `MATCH` |
 | `boiler plate <catalog \| install \| list \| search \| save \| run>` | Install starter packs (`starter`, `repo`, `ops`, `data`, `security`, `web`) or manage reusable plates in `.boiler/plates/` (`tool` works as alias) |
 | `boiler pack <list \| add \| build \| export \| install>` | Extend Boiler with opt-in companion crate packs & binary wheels |
 | `boiler exec [--raw] [--] <cmd>` & `boiler gain [--since 24h]` | Strip noisy CLI output and track byte/token savings across `run`, `mem`, `plate`, and `exec` |
@@ -143,7 +143,7 @@ Running `./scripts/install-plugin.sh` installs the universal skills (`~/.agents/
 
 **MCP tools exposed by `boiler mcp`:**
 - `boiler_run` — Warm worker execution (`~0.20 ms` repeat), `run_id` incremental patching, auto-heal v2, compact output (`compact: true`), and `save_as` plate creation.
-- `boiler_mem` — Zero-compile SQLite inspector (`inspect`, `sql`, `queries` + `out="report.json"` or `.svg` charts) and live KV store.
+- `boiler_mem` — Zero-compile SQLite inspector (`inspect`, `sql`, `queries` + `out="report.json"` or `.svg` charts), FTS5 `MATCH`, `ATTACH` of SQLite files, and live KV store.
 - `boiler_plate` (alias: `boiler_tool`), `boiler_pack`, `boiler_upstream`, `boiler_state`, `boiler_info`, plus dynamic `boiler_user_*` tools from `.boiler/plates/`.
 
 See the full [Plugin README](plugin/README.md) for per-client configuration paths and details.

@@ -1237,6 +1237,20 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
     },
     DocEntry {
         category: "boiler_mem SQL",
+        name: "fts5",
+        signature: "CREATE VIRTUAL TABLE ft USING fts5(name, content); INSERT INTO ft SELECT ...; ... WHERE ft MATCH 'q' ORDER BY rank",
+        summary: "FTS5 full-text search (bundled SQLite). Send the CREATE and INSERT as one multi-statement call (it returns `affected=<n>`, no rows), then query in a separate call. `snippet(ft, col, '[', ']', '...', 8)` and `bm25(ft)` work.",
+        example: r#"boiler mem --session s sql --load 'text:docs/*.md' "CREATE VIRTUAL TABLE ft USING fts5(name, content); INSERT INTO ft SELECT name, content FROM docs" && boiler mem --session s sql "SELECT name, snippet(ft, 1, '[', ']', '...', 8) FROM ft WHERE ft MATCH 'sqlite' ORDER BY rank""#,
+    },
+    DocEntry {
+        category: "boiler_mem SQL",
+        name: "attach",
+        signature: "ATTACH DATABASE '<file.db>' AS ext  (then ext.<table>); 'file:<f>?mode=ro' for read-only",
+        summary: "Join a real SQLite file against loaded tables. Relative paths resolve from the working dir. MCP `boiler_mem` keeps the attachment across calls in the same MCP process. CLI `boiler mem sql` opens a new connection per call, so the attachment is gone on the next call and `sql` runs one statement or a whole batch that returns no rows; use MCP for ATTACH joins.",
+        example: r#"boiler_mem(action="sql", path="stock.csv", sql="ATTACH DATABASE 'ext.db' AS ext") then boiler_mem(action="sql", sql="SELECT s.sku, s.qty*p.usd FROM stock s JOIN ext.price p USING(sku)")"#,
+    },
+    DocEntry {
+        category: "boiler_mem SQL",
         name: "pdf:",
         signature: "path=\"pdf:<file|glob>\" -> (path, name, pages, bytes, content)",
         summary: "Load PDF text, one row per file.",

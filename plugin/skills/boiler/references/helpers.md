@@ -20,7 +20,7 @@ Every bundled crate is also nameable directly by path (`regex::Regex::new(..)`, 
 - `args()` → `Vec<String>` | `env_var("KEY")` → `Option<String>` | `dotenv_file(".env")?` → `HashMap<String, String>` | `counter(iter)` → `HashMap<T, usize>` | `top_n(counts_map, 10)` → `Vec<(K, usize)>` (`0` = all)
 - `mean_std(&xs, ddof)` → `(mean, std)` (`ddof` 0 = population / `np.std`, 1 = sample / pandas) | `percentile(&xs, 99.0)` → `f64` (linear) | `percentile_nearest(&xs, 95.0)` → `f64`
 - `mem_set(key, &val)?` / `mem_get(key)?` / `mem_bytes_set` / `mem_mmap` / `mem_keys` / `mem_rm` / `mem_clear` (all return `Result`: add `?`)
-- `mem_sql_load_csv(table, path)?` / `mem_sql_load_jsonl` / `mem_sql_load_xlsx` / `mem_sql_load_file` (`pptx:`, `logs:`, `pdf:`, `docx:`, `fs:`, `text:`, `env:`) / `mem_sql_query(sql)?` / `mem_sql_exec` (all return `Result`: add `?`)
+- `mem_sql_load_csv(table, path)?` / `mem_sql_load_jsonl` / `mem_sql_load_xlsx` / `mem_sql_load_file` (`pptx:`, `logs:`, `pdf:`, `docx:`, `fs:`, `text:`, `env:`) / `mem_sql_query(sql)?` / `mem_sql_exec` (all return `Result`: add `?`) | `mem_sql` also runs FTS5 (`CREATE VIRTUAL TABLE ft USING fts5(...)`, `ft MATCH 'q' ORDER BY rank`, `snippet()`, `bm25()`) and `ATTACH DATABASE 'x.db' AS ext` (MCP `boiler_mem` keeps it across calls; each CLI `boiler mem sql` call opens a new connection; `file:x.db?mode=ro` is read-only); multi-statement SQL runs as a batch and returns `affected=<n>`, not rows
 - `svg_bar_chart(title, &[(&str, f64)])` → `String` | `svg_line_chart(title, &[(&str, &[(f64, f64)])])` → `String` | `py_run(code, pkgs)?` → `String` | `py_json(code, pkgs, &val)?` → `Value`
 
 ## JSON, JSON5, TOML, YAML, Templates, CSV, HTML, XML & SQLite

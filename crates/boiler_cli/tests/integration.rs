@@ -3321,6 +3321,151 @@ fn test_mem_sql_errors_name_sqlite_reason_and_tables() {
 }
 
 #[test]
+fn test_mem_sql_fts5_match_rank_and_snippet_over_text_files() {
+    let dir = TempDir::new("mem_fts5");
+    fs::create_dir_all(dir.path().join("docs")).unwrap();
+    fs::write(
+        dir.path().join("docs/a.txt"),
+        "the quick brown fox jumps over the lazy dog",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("docs/b.txt"),
+        "sqlite full text search with ranking",
+    )
+    .unwrap();
+    fs::write(dir.path().join("docs/c.txt"), "nothing relevant here").unwrap();
+
+    // Multi-statement SQL goes through execute_batch: no rows, only `affected=<n>`.
+    let build = boiler_cmd(&dir)
+        .args([
+            "mem",
+            "--session",
+            "fts",
+            "sql",
+            "--load",
+            "text:docs/*.txt",
+            "CREATE VIRTUAL TABLE ft USING fts5(name, content); INSERT INTO ft SELECT name, content FROM docs",
+        ])
+        .output()
+        .unwrap();
+    let build_out = String::from_utf8_lossy(&build.stdout);
+    assert!(
+        build.status.success(),
+        "{build_out}{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert!(build_out.contains("affected="), "{build_out}");
+
+    // A later call in the same session finds the index.
+    let q = boiler_cmd(&dir)
+        .args([
+            "mem",
+            "--session",
+            "fts",
+            "sql",
+            "SELECT name, snippet(ft, 1, '[', ']', '...', 5) AS s, bm25(ft) AS r FROM ft WHERE ft MATCH 'search OR fox' ORDER BY rank",
+        ])
+        .output()
+        .unwrap();
+    assert!(q.status.success(), "{}", String::from_utf8_lossy(&q.stderr));
+    let rows: Vec<Value> = serde_json::from_slice(&q.stdout).unwrap();
+    let mut names: Vec<&str> = rows.iter().map(|r| r["name"].as_str().unwrap()).collect();
+    names.sort();
+    assert_eq!(names, ["a.txt", "b.txt"], "{rows:?}");
+    for r in &rows {
+        assert!(
+            r["r"].as_f64().unwrap() < 0.0,
+            "bm25 is negative for a match: {r}"
+        );
+        let want = if r["name"] == "a.txt" {
+            "[fox]"
+        } else {
+            "[search]"
+        };
+        assert!(r["s"].as_str().unwrap().contains(want), "{r}");
+    }
+    // Rank order: ascending bm25.
+    assert!(rows[0]["r"].as_f64().unwrap() <= rows[1]["r"].as_f64().unwrap());
+}
+
+#[test]
+fn test_mem_sql_attach_sqlite_file_and_join_csv_over_mcp() {
+    let dir = TempDir::new("mem_attach");
+    fs::write(dir.path().join("stock.csv"), "sku,qty\na,2\nb,4\n").unwrap();
+    let mk = boiler_cmd(&dir)
+        .args([
+            "run",
+            "-e",
+            r#"let c = rusqlite::Connection::open("ext.db")?; c.execute_batch("CREATE TABLE price(sku TEXT, usd REAL); INSERT INTO price VALUES ('a',1.5),('b',2.5);")?;"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        mk.status.success(),
+        "{}",
+        String::from_utf8_lossy(&mk.stderr)
+    );
+    assert!(dir.path().join("ext.db").is_file());
+
+    let mcp_call = |id: u32, args: &str| {
+        format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"boiler_mem","arguments":{args}}}}}"#
+        )
+    };
+    let reqs = [
+        mcp_call(1, r#"{"action":"sql","path":"stock.csv","sql":"ATTACH DATABASE 'ext.db' AS ext"}"#),
+        // Separate call, same MCP process: the attachment is still there.
+        mcp_call(2, r#"{"action":"sql","sql":"SELECT s.sku, s.qty * p.usd AS total FROM stock s JOIN ext.price p USING(sku) ORDER BY s.sku"}"#),
+        // Read-only attach by URI rejects writes.
+        mcp_call(3, r#"{"action":"sql","sql":"ATTACH DATABASE 'file:ext.db?mode=ro' AS ro"}"#),
+        mcp_call(4, r#"{"action":"sql","sql":"INSERT INTO ro.price VALUES ('z', 9)"}"#),
+    ]
+    .join("\n")
+        + "\n";
+    let mut mcp = boiler_cmd(&dir)
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    mcp.stdin
+        .take()
+        .unwrap()
+        .write_all(reqs.as_bytes())
+        .unwrap();
+    let out = mcp.wait_with_output().unwrap();
+    let resps: Vec<Value> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let text = |id: u64| -> (bool, String) {
+        let r = resps.iter().find(|r| r["id"] == id).unwrap();
+        (
+            r["result"]["isError"] == true,
+            r["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_string(),
+        )
+    };
+    let (e1, t1) = text(1);
+    assert!(!e1, "{t1}");
+    let (e2, t2) = text(2);
+    assert!(!e2, "{t2}");
+    let rows: Value = serde_json::from_str(&t2).unwrap();
+    assert_eq!(
+        rows["rows"],
+        serde_json::json!([{"sku": "a", "total": 3.0}, {"sku": "b", "total": 10.0}])
+    );
+    let (e3, t3) = text(3);
+    assert!(!e3, "{t3}");
+    let (e4, t4) = text(4);
+    assert!(e4 && t4.contains("readonly"), "{t4}");
+}
+
+#[test]
 fn test_compact_exec_gain_and_rtk_aware_hook() {
     let dir = TempDir::new("compact_exec_hook");
     fs::create_dir_all(dir.path().join(".boiler")).unwrap();

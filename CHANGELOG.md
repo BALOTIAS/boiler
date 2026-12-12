@@ -15,6 +15,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 - **`scripts/linux-test.sh`:** builds and runs `cargo test -p boiler_cli` inside a Linux Docker container without touching the host's `target/`, so Linux can be tested from a Mac.
+- **FTS5 and `ATTACH` in `boiler mem` are documented and tested:** both already worked and were not mentioned anywhere. `boiler docs fts5` and `boiler docs attach`, the skill and the README now describe them, and two integration tests cover them: FTS5 `MATCH` with `bm25()` and `snippet()` over `text:` files, and attaching a SQLite file and joining it with a CSV table. `ATTACH` persists across MCP `boiler_mem` calls but not across separate CLI `boiler mem sql` calls; multi-statement SQL returns `affected=<n>`, not rows.
 
 ## [0.1.2] - 2026-12-11
 

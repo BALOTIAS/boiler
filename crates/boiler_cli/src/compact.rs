@@ -237,7 +237,7 @@ fn finalize_outcome(
     max_bytes: usize,
     cache_root: Option<&Path>,
     label: &str,
-    force_record: bool,
+    record: bool,
 ) -> CompactOutcome {
     let raw_bytes = raw.len();
     let truncated = max_bytes > 0 && compact.len() > max_bytes;
@@ -269,7 +269,7 @@ fn finalize_outcome(
                 saved_log = Some(path);
             }
         }
-        if force_record || truncated || saved_bytes > 0 {
+        if record {
             record_gain(root, label, raw_bytes, compact.len());
         }
     }
@@ -286,6 +286,7 @@ fn finalize_outcome(
 }
 
 /// Compact generic command/script output while leaving clean short text byte-identical.
+/// Records no gain event: the caller records one `run`/`plate` event with the sizes before and after.
 pub fn compact_generic_output(
     raw: &str,
     max_bytes: usize,
@@ -584,12 +585,13 @@ pub fn compact_command_output(
     finalize_outcome(raw, collapsed, max_bytes, cache_root, &label, true)
 }
 
-/// Append a best-effort JSONL telemetry record to `<cache_root>/gain.jsonl`.
+/// Append a best-effort JSONL telemetry record for one `boiler exec` compaction.
 pub fn record_gain(cache_root: &Path, label: &str, raw_bytes: usize, compact_bytes: usize) {
     record_gain_event(
         cache_root,
         "exec",
         label,
+        0,
         raw_bytes,
         compact_bytes,
         0.0,
@@ -597,12 +599,16 @@ pub fn record_gain(cache_root: &Path, label: &str, raw_bytes: usize, compact_byt
     );
 }
 
-/// Append a rich JSONL telemetry event (`kind`: `exec` | `run` | `mem` | `tool`) to `<cache_root>/gain.jsonl`.
-/// No-op when `BOILER_NO_GAIN=1`.
+/// Append a telemetry event (`kind`: `exec` | `run` | `mem` | `plate`) to `<cache_root>/gain.jsonl`.
+/// `raw_bytes` is the output before compaction and `compact_bytes` the output returned, so their
+/// difference is a real saving. `input_bytes` is what the call read from files: reported as local
+/// processing, never as saved. No-op when `BOILER_NO_GAIN=1`.
+#[allow(clippy::too_many_arguments)]
 pub fn record_gain_event(
     cache_root: &Path,
     kind: &str,
     label: &str,
+    input_bytes: usize,
     raw_bytes: usize,
     compact_bytes: usize,
     duration_ms: f64,
@@ -621,6 +627,7 @@ pub fn record_gain_event(
         "ts": ts,
         "kind": kind,
         "cmd": label,
+        "input_bytes": input_bytes,
         "raw_bytes": raw_bytes,
         "compact_bytes": compact_bytes,
         "duration_ms": (duration_ms * 100.0).round() / 100.0,
@@ -662,6 +669,12 @@ pub fn read_gain_summary(cache_root: &Path) -> Result<Value> {
 }
 
 /// Summarize recorded telemetry from `<cache_root>/gain.jsonl`, optionally filtered to events within `since_secs`.
+///
+/// Two separate measures: output compaction (`raw_bytes` before compaction vs `compact_bytes`
+/// returned; only their difference counts as saved) and local processing (`input_bytes` read from
+/// files by run/mem/plate calls, never counted as saved). Records written before `input_bytes`
+/// existed stored that disk input in `raw_bytes` for `run`/`mem`/`tool`: read it back as input.
+/// Kind `tool` and labels `tool:<name>` are reported as `plate`.
 pub fn read_gain_summary_since(cache_root: &Path, since_secs: Option<u64>) -> Result<Value> {
     let gain_path = cache_root.join("gain.jsonl");
     let now_secs = SystemTime::now()
@@ -670,133 +683,104 @@ pub fn read_gain_summary_since(cache_root: &Path, since_secs: Option<u64>) -> Re
         .as_secs();
     let cutoff = since_secs.map(|s| now_secs.saturating_sub(s));
 
-    let mut calls = 0u64;
-    let mut raw_total = 0u64;
-    let mut compact_total = 0u64;
+    // (calls, input, raw, compact)
+    let mut total = (0u64, 0u64, 0u64, 0u64);
+    let mut local_calls = 0u64;
+    let mut local_returned = 0u64;
     let mut cache_hits = 0u64;
     let mut total_duration_ms = 0.0f64;
-    let mut by_cmd: BTreeMap<String, (u64, u64, u64)> = BTreeMap::new();
-    let mut by_kind: BTreeMap<String, (u64, u64, u64)> = BTreeMap::new();
+    let mut by_cmd: BTreeMap<String, (u64, u64, u64, u64)> = BTreeMap::new();
+    let mut by_kind: BTreeMap<String, (u64, u64, u64, u64)> = BTreeMap::new();
 
     if gain_path.is_file() {
         let content = fs::read_to_string(&gain_path)
             .with_context(|| format!("failed to read {}", gain_path.display()))?;
         for line in content.lines() {
-            let t = line.trim();
-            if t.is_empty() {
+            let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
                 continue;
-            }
-            if let Ok(v) = serde_json::from_str::<Value>(t) {
-                if let Some(min_ts) = cutoff {
-                    let ts = v.get("ts").and_then(|n| n.as_u64()).unwrap_or(0);
-                    if ts < min_ts {
-                        continue;
-                    }
+            };
+            if let Some(min_ts) = cutoff {
+                if v.get("ts").and_then(|n| n.as_u64()).unwrap_or(0) < min_ts {
+                    continue;
                 }
-                let kind = v
-                    .get("kind")
-                    .and_then(|c| c.as_str())
-                    .unwrap_or("exec")
-                    .to_string();
-                let cmd = v
-                    .get("cmd")
-                    .and_then(|c| c.as_str())
-                    .unwrap_or("unknown")
-                    .to_string();
-                let raw_b = v.get("raw_bytes").and_then(|n| n.as_u64()).unwrap_or(0);
-                let cmp_b = v.get("compact_bytes").and_then(|n| n.as_u64()).unwrap_or(0);
-                let dur_ms = v.get("duration_ms").and_then(|n| n.as_f64()).unwrap_or(0.0);
-                let is_hit = v
-                    .get("cache_hit")
-                    .and_then(|b| b.as_bool())
-                    .unwrap_or(false);
+            }
+            let kind = match v.get("kind").and_then(|c| c.as_str()).unwrap_or("exec") {
+                "tool" => "plate",
+                k => k,
+            }
+            .to_string();
+            let cmd = v.get("cmd").and_then(|c| c.as_str()).unwrap_or("unknown");
+            let cmd = match cmd.strip_prefix("tool:") {
+                Some(name) => format!("plate:{name}"),
+                None => cmd.to_string(),
+            };
+            let num = |k: &str| v.get(k).and_then(|n| n.as_u64()).unwrap_or(0);
+            let (input_b, raw_b, cmp_b) = match v.get("input_bytes") {
+                Some(n) => (
+                    n.as_u64().unwrap_or(0),
+                    num("raw_bytes"),
+                    num("compact_bytes"),
+                ),
+                None if kind != "exec" => {
+                    (num("raw_bytes"), num("compact_bytes"), num("compact_bytes"))
+                }
+                None => (0, num("raw_bytes"), num("compact_bytes")),
+            };
 
-                calls += 1;
-                raw_total += raw_b;
-                compact_total += cmp_b;
-                if is_hit {
+            total_duration_ms += v.get("duration_ms").and_then(|n| n.as_f64()).unwrap_or(0.0);
+            if kind != "exec" {
+                local_calls += 1;
+                local_returned += cmp_b;
+                if v.get("cache_hit").and_then(|b| b.as_bool()) == Some(true) {
                     cache_hits += 1;
                 }
-                total_duration_ms += dur_ms;
-
-                let entry = by_cmd.entry(cmd).or_insert((0, 0, 0));
-                entry.0 += 1;
-                entry.1 += raw_b;
-                entry.2 += cmp_b;
-
-                let k_entry = by_kind.entry(kind).or_insert((0, 0, 0));
-                k_entry.0 += 1;
-                k_entry.1 += raw_b;
-                k_entry.2 += cmp_b;
+            }
+            for acc in [
+                &mut total,
+                by_cmd.entry(cmd).or_default(),
+                by_kind.entry(kind).or_default(),
+            ] {
+                acc.0 += 1;
+                acc.1 += input_b;
+                acc.2 += raw_b;
+                acc.3 += cmp_b;
             }
         }
     }
 
-    let saved_bytes = raw_total.saturating_sub(compact_total);
-    let saved_pct = if raw_total > 0 {
-        (saved_bytes as f64 / raw_total as f64) * 100.0
-    } else {
-        0.0
+    let pct = |part: u64, whole: u64| {
+        if whole > 0 {
+            (part as f64 / whole as f64 * 1000.0).round() / 10.0
+        } else {
+            0.0
+        }
     };
-    let cache_hit_pct = if calls > 0 {
-        (cache_hits as f64 / calls as f64) * 100.0
-    } else {
-        0.0
+    let row = |key: &str, name: String, (c, ib, rb, cb): (u64, u64, u64, u64)| {
+        let sb = rb.saturating_sub(cb);
+        json!({
+            key: name,
+            "calls": c,
+            "input_bytes": ib,
+            "raw_bytes": rb,
+            "compact_bytes": cb,
+            "saved_bytes": sb,
+            "est_tokens_saved": sb / 4,
+            "saved_pct": pct(sb, rb),
+        })
     };
     let mut top: Vec<Value> = by_cmd
         .into_iter()
-        .map(|(cmd, (c, rb, cb))| {
-            let sb = rb.saturating_sub(cb);
-            let pct = if rb > 0 {
-                (sb as f64 / rb as f64) * 100.0
-            } else {
-                0.0
-            };
-            json!({
-                "cmd": cmd,
-                "calls": c,
-                "raw_bytes": rb,
-                "compact_bytes": cb,
-                "saved_bytes": sb,
-                "est_tokens_saved": sb / 4,
-                "saved_pct": (pct * 10.0).round() / 10.0,
-            })
-        })
+        .map(|(cmd, t)| row("cmd", cmd, t))
         .collect();
-    top.sort_by(|a, b| {
-        b["saved_bytes"]
-            .as_u64()
-            .unwrap_or(0)
-            .cmp(&a["saved_bytes"].as_u64().unwrap_or(0))
-    });
-
+    top.sort_by_key(|r| std::cmp::Reverse(r["saved_bytes"].as_u64().unwrap_or(0)));
     let mut kinds: Vec<Value> = by_kind
         .into_iter()
-        .map(|(kind, (c, rb, cb))| {
-            let sb = rb.saturating_sub(cb);
-            let pct = if rb > 0 {
-                (sb as f64 / rb as f64) * 100.0
-            } else {
-                0.0
-            };
-            json!({
-                "kind": kind,
-                "calls": c,
-                "raw_bytes": rb,
-                "compact_bytes": cb,
-                "saved_bytes": sb,
-                "est_tokens_saved": sb / 4,
-                "saved_pct": (pct * 10.0).round() / 10.0,
-            })
-        })
+        .map(|(kind, t)| row("kind", kind, t))
         .collect();
-    kinds.sort_by(|a, b| {
-        b["calls"]
-            .as_u64()
-            .unwrap_or(0)
-            .cmp(&a["calls"].as_u64().unwrap_or(0))
-    });
+    kinds.sort_by_key(|r| std::cmp::Reverse(r["calls"].as_u64().unwrap_or(0)));
 
+    let (calls, input_total, raw_total, compact_total) = total;
+    let saved_bytes = raw_total.saturating_sub(compact_total);
     Ok(json!({
         "calls": calls,
         "raw_bytes": raw_total,
@@ -805,9 +789,12 @@ pub fn read_gain_summary_since(cache_root: &Path, since_secs: Option<u64>) -> Re
         "est_raw_tokens": raw_total / 4,
         "est_compact_tokens": compact_total / 4,
         "est_tokens_saved": saved_bytes / 4,
-        "saved_pct": (saved_pct * 10.0).round() / 10.0,
+        "saved_pct": pct(saved_bytes, raw_total),
+        "local_calls": local_calls,
+        "input_bytes": input_total,
+        "local_returned_bytes": local_returned,
         "cache_hits": cache_hits,
-        "cache_hit_pct": (cache_hit_pct * 10.0).round() / 10.0,
+        "cache_hit_pct": pct(cache_hits, local_calls),
         "total_duration_ms": (total_duration_ms * 100.0).round() / 100.0,
         "by_kind": kinds,
         "by_command": top,
@@ -855,9 +842,9 @@ mod tests {
         assert!(out.changed);
         assert!(out.text.contains("[... repeated 39 more times]"));
         assert!(out.saved_log.as_ref().is_some_and(|p| p.is_file()));
-        let summary = read_gain_summary(&dir).unwrap();
-        assert_eq!(summary["calls"], 1);
-        assert!(summary["saved_bytes"].as_u64().unwrap() > 512);
+        assert!(out.raw_bytes - out.compact_bytes > 512);
+        // The caller records one run/plate event with these sizes, so nothing is recorded here.
+        assert!(!dir.join("gain.jsonl").exists());
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -945,18 +932,65 @@ Date:   Sun Dec 6 12:00:00 2026 +0100
             format!("{{\"ts\":{old_ts},\"kind\":\"exec\",\"cmd\":\"old\",\"raw_bytes\":1000,\"compact_bytes\":100}}\n"),
         )
         .unwrap();
-        record_gain_event(&dir, "run", "<eval>", 5000, 200, 12.5, true);
-        record_gain_event(&dir, "mem", "sql", 8000, 400, 3.0, false);
+        // A run that read 5000 B and printed 200 B, a mem query that read 8000 B and returned 400 B
+        // after truncating 900 B of output: only the 500 B cut from the mem output is a saving.
+        record_gain_event(&dir, "run", "<eval>", 5000, 200, 200, 12.5, true);
+        record_gain_event(&dir, "mem", "sql", 8000, 900, 400, 3.0, false);
 
         assert_eq!(parse_since_duration_secs("7d").unwrap(), 7 * 86400);
         let all = read_gain_summary(&dir).unwrap();
         assert_eq!(all["calls"], 3);
+        assert_eq!(all["local_calls"], 2);
         assert_eq!(all["cache_hits"], 1);
+        assert_eq!(all["cache_hit_pct"], 50.0);
+        assert_eq!(all["saved_bytes"], 900 + 500);
         let recent = read_gain_summary_since(&dir, Some(24 * 3600)).unwrap();
         assert_eq!(recent["calls"], 2);
-        assert_eq!(recent["raw_bytes"], 13000);
+        assert_eq!(recent["input_bytes"], 13000);
+        assert_eq!(recent["raw_bytes"], 1100);
+        assert_eq!(recent["compact_bytes"], 600);
+        assert_eq!(recent["saved_bytes"], 500);
+        assert_eq!(recent["local_returned_bytes"], 600);
         let kinds = recent["by_kind"].as_array().unwrap();
         assert_eq!(kinds.len(), 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_records_count_disk_input_as_read_not_saved_and_tool_reads_as_plate() {
+        let dir = PathBuf::from(format!(
+            "/tmp/boiler_gain_legacy_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        // Old format: no `input_bytes`; for run/mem/tool `raw_bytes` was the bytes read from disk.
+        fs::write(
+            dir.join("gain.jsonl"),
+            concat!(
+                "{\"ts\":1,\"kind\":\"run\",\"cmd\":\"<eval>\",\"raw_bytes\":300000000,\"compact_bytes\":12,\"duration_ms\":5.0,\"cache_hit\":true}\n",
+                "{\"ts\":1,\"kind\":\"tool\",\"cmd\":\"tool:bundle-landing\",\"raw_bytes\":124886,\"compact_bytes\":0,\"cache_hit\":true}\n",
+                "{\"ts\":1,\"kind\":\"exec\",\"cmd\":\"git log\",\"raw_bytes\":1000,\"compact_bytes\":100}\n",
+                "not json\n",
+            ),
+        )
+        .unwrap();
+        let s = read_gain_summary(&dir).unwrap();
+        assert_eq!(s["calls"], 3);
+        assert_eq!(s["input_bytes"], 300_000_000 + 124_886);
+        assert_eq!(
+            s["saved_bytes"], 900,
+            "only the exec compaction is saved: {s}"
+        );
+        assert_eq!(s["raw_bytes"], 12 + 1000);
+        let kinds = s["by_kind"].as_array().unwrap();
+        let plate = kinds.iter().find(|k| k["kind"] == "plate").unwrap();
+        assert_eq!(plate["input_bytes"], 124_886);
+        assert_eq!(plate["saved_bytes"], 0);
+        assert!(!kinds.iter().any(|k| k["kind"] == "tool"));
+        let cmds = s["by_command"].as_array().unwrap();
+        assert_eq!(cmds[0]["cmd"], "git log");
+        assert!(cmds.iter().any(|c| c["cmd"] == "plate:bundle-landing"));
         let _ = fs::remove_dir_all(&dir);
     }
 }

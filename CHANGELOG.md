@@ -11,6 +11,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Rails are refused for Python:** `boiler run --py` and MCP `boiler_run` with `lang: "python"` ignored the rails without saying so. They now stop with `not supported for Python runs`.
 
 ### Fixed
+- **`boiler gain` no longer counts bytes read from files as saved:** for `run`, `mem` and plate calls, `raw_bytes` was the bytes the script read from disk, so a script that scanned a 300 MB log and printed one line counted as about 75 million tokens saved, and the summary showed savings near 100%. Savings now come only from output Boiler compacted: `boiler exec`, and the output that MCP `boiler_run`, `boiler_plate` and `boiler_mem` cut before returning it, recorded once per call. Bytes read from files are a separate `input_bytes` field, reported on their own line as "read N B from files, returned M B" and never as saved. Plate calls are reported as `plate`, not `tool`. Old records in `.boiler_cache/gain.jsonl` are still read: their `raw_bytes` for `run`, `mem` and `tool` counts as bytes read, not saved, and old `exec` records keep their savings. `--json` adds `input_bytes`, `local_calls` and `local_returned_bytes`, and `cache_hit_pct` is now over `run` / `mem` / plate calls only.
 - **`scripts/build.sh` on Linux:** the `sqlite3_reset` export check could fail spuriously, because `grep -q` under `pipefail` made `nm` die with SIGPIPE. The check no longer fails when the symbol is present.
 
 ### Added

@@ -849,10 +849,13 @@ fn test_mcp_end_to_end_session() {
 fn test_mcp_run_and_mem_record_gain() {
     let dir = TempDir::new("mcp_gain");
     fs::write(dir.path().join("pts.csv"), "k,v\na,1\nb,2\n").unwrap();
+    fs::write(dir.path().join("big.log"), "x".repeat(3_000_000)).unwrap();
     let requests = [
         r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
         r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"boiler_run","arguments":{"code":"println!(\"hi\");"}}}"#,
         r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"boiler_mem","arguments":{"action":"sql","path":"pts.csv","sql":"SELECT sum(v) AS s FROM pts"}}}"#,
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"boiler_run","arguments":{"code":"println!(\"len={}\", read(\"big.log\")?.len());"}}}"#,
+        r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"boiler_run","arguments":{"code":"for _ in 0..40 { println!(\"WARN retrying connection to upstream replica 01\"); }"}}}"#,
     ]
     .join("\n")
         + "\n";
@@ -876,12 +879,30 @@ fn test_mcp_run_and_mem_record_gain() {
         "{stdout}"
     );
 
+    assert!(stdout.contains("len=3000000"), "{stdout}");
+    assert!(stdout.contains("[... repeated 39 more times]"), "{stdout}");
+
     let gain = boiler_cmd(&dir).args(["gain", "--json"]).output().unwrap();
     let gv: Value = serde_json::from_slice(&gain.stdout).unwrap();
     let kinds = gv["by_kind"].as_array().unwrap();
     for kind in ["run", "mem"] {
         assert!(kinds.iter().any(|k| k["kind"] == kind), "no {kind}: {gv}");
     }
+    // One event per call: the compacted run is not also recorded as an `exec` compaction.
+    assert_eq!(gv["calls"], 4, "{gv}");
+    assert!(!kinds.iter().any(|k| k["kind"] == "exec"), "{gv}");
+    let run = kinds.iter().find(|k| k["kind"] == "run").unwrap();
+    assert_eq!(run["calls"], 3, "{gv}");
+    // The 3 MB read is local processing, not a saving.
+    assert!(run["input_bytes"].as_u64().unwrap() >= 3_000_000, "{gv}");
+    // Only the repeated WARN lines cut by compaction count as saved.
+    let warn_raw = 40 * "WARN retrying connection to upstream replica 01\n".len() as u64;
+    let saved = gv["saved_bytes"].as_u64().unwrap();
+    assert!(saved > 0 && saved < warn_raw, "{gv}");
+    assert_eq!(run["saved_bytes"], saved, "{gv}");
+    let mem = kinds.iter().find(|k| k["kind"] == "mem").unwrap();
+    assert_eq!(mem["saved_bytes"], 0, "{gv}");
+    assert!(mem["input_bytes"].as_u64().unwrap() > 0, "{gv}");
 }
 
 #[test]
@@ -3492,7 +3513,39 @@ fn test_compact_exec_gain_and_rtk_aware_hook() {
     assert!(gain.status.success());
     let gv: Value = serde_json::from_slice(&gain.stdout).unwrap();
     assert_eq!(gv["calls"], 1);
-    assert!(gv["saved_bytes"].as_u64().unwrap() > 500, "{gv}");
+    let exec_saved = gv["saved_bytes"].as_u64().unwrap();
+    assert!(exec_saved > 500, "{gv}");
+    assert_eq!(gv["est_tokens_saved"], exec_saved / 4);
+    assert_eq!(gv["input_bytes"], 0);
+    assert_eq!(gv["local_calls"], 0);
+
+    // 2b. A record from before `input_bytes` existed stored disk input in `raw_bytes`: it is
+    // reported as read from files, not saved.
+    let log = dir.path().join(".boiler_cache/gain.jsonl");
+    let mut legacy = fs::read_to_string(&log).unwrap();
+    legacy.push_str(&format!(
+        "{{\"ts\":{},\"kind\":\"run\",\"cmd\":\"<eval>\",\"raw_bytes\":300000000,\"compact_bytes\":10,\"duration_ms\":4.0,\"cache_hit\":true}}\n",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    ));
+    fs::write(&log, legacy).unwrap();
+    let gain = boiler_cmd(&dir).args(["gain", "--json"]).output().unwrap();
+    let gv: Value = serde_json::from_slice(&gain.stdout).unwrap();
+    assert_eq!(gv["calls"], 2);
+    assert_eq!(gv["saved_bytes"], exec_saved, "{gv}");
+    assert_eq!(gv["input_bytes"], 300_000_000u64, "{gv}");
+    assert_eq!(gv["local_returned_bytes"], 10);
+    let text = boiler_cmd(&dir).arg("gain").output().unwrap();
+    let text = String::from_utf8_lossy(&text.stdout);
+    assert!(
+        text.contains(&format!("saved={exec_saved} B"))
+            && text.contains("read 300000000 B from files, returned 10 B"),
+        "{text}"
+    );
+    let top = text.split("Top commands by bytes saved:").nth(1).unwrap();
+    assert!(!top.contains("<eval>"), "{text}");
 
     // 3. boiler hook install defers cleanly when rtk hook is already present, unless --force
     let settings = dir.path().join("settings.json");
@@ -3745,6 +3798,15 @@ fn test_safety_rails_starter_tools_named_mem_sessions_and_universal_gain() {
     assert!(gain_v["calls"].as_u64().unwrap() >= 1, "{gain_v}");
     let kinds = gain_v["by_kind"].as_array().unwrap();
     assert!(kinds.iter().any(|k| k["kind"] == "run"), "{gain_v}");
+    // `tool run env-check` is a plate call, reported as `plate`, with nothing compacted.
+    let plate = kinds.iter().find(|k| k["kind"] == "plate").expect("plate");
+    assert_eq!(plate["saved_bytes"], 0, "{gain_v}");
+    assert!(!kinds.iter().any(|k| k["kind"] == "tool"), "{gain_v}");
+    assert!(gain_v["by_command"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["cmd"] == "plate:env-check"));
 }
 
 /// The static scan in `check_safety_policy` matches source text, so an aliased `Command` or a
@@ -3944,7 +4006,7 @@ fn test_rails_linux_seccomp_rules_and_allowed_writes() {
     run(Some("--read-only"), r#"let _ = read("big.txt")?;"#);
     let gain = fs::read_to_string(dir.path().join(".boiler_cache/gain.jsonl")).unwrap();
     let last: Value = serde_json::from_str(gain.lines().last().unwrap()).unwrap();
-    assert!(last["raw_bytes"].as_u64().unwrap() >= 50_000, "{last}");
+    assert!(last["input_bytes"].as_u64().unwrap() >= 50_000, "{last}");
 
     // Inode flags (chattr) are refused under --read-only. Skipped where the filesystem or the
     // chattr binary does not support them, which the control run shows.

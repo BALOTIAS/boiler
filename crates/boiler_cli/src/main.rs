@@ -1221,7 +1221,9 @@ fn specs_total_bytes(specs: &[Value]) -> usize {
     specs
         .iter()
         .filter_map(|s| s.get("path").and_then(|p| p.as_str()))
-        .filter_map(|p| fs::metadata(p).ok().map(|m| m.len() as usize))
+        .filter_map(|p| fs::metadata(p).ok())
+        .filter(|m| m.is_file())
+        .map(|m| m.len() as usize)
         .sum()
 }
 
@@ -1377,6 +1379,7 @@ fn cmd_mem(args: &[String]) -> Result<()> {
                         &cache_root,
                         "mem",
                         "mem:tables",
+                        0,
                         rendered.len(),
                         rendered.len(),
                         mem_start.elapsed().as_secs_f64() * 1000.0,
@@ -1392,12 +1395,16 @@ fn cmd_mem(args: &[String]) -> Result<()> {
                         dw.call_mem_req_ext("inspect", None, None, None, None, None, Some(&extra))?;
                     let rendered = serde_json::to_string_pretty(&res)?;
                     println!("{rendered}");
-                    let src_b = fs::metadata(path).map(|m| m.len() as usize).unwrap_or(0);
+                    let src_b = fs::metadata(path)
+                        .ok()
+                        .filter(|m| m.is_file())
+                        .map_or(0, |m| m.len() as usize);
                     compact::record_gain_event(
                         &cache_root,
                         "mem",
                         "mem:inspect",
-                        src_b.max(rendered.len()),
+                        src_b,
+                        rendered.len(),
                         rendered.len(),
                         mem_start.elapsed().as_secs_f64() * 1000.0,
                         true,
@@ -1420,7 +1427,8 @@ fn cmd_mem(args: &[String]) -> Result<()> {
                         &cache_root,
                         "mem",
                         "mem:load",
-                        src_b.max(rendered.len()),
+                        src_b,
+                        rendered.len(),
                         rendered.len(),
                         mem_start.elapsed().as_secs_f64() * 1000.0,
                         true,
@@ -1450,7 +1458,8 @@ fn cmd_mem(args: &[String]) -> Result<()> {
                         &cache_root,
                         "mem",
                         "mem:sql",
-                        src_b.max(out_b),
+                        src_b,
+                        out_b,
                         out_b,
                         mem_start.elapsed().as_secs_f64() * 1000.0,
                         true,
@@ -1653,16 +1662,13 @@ if lower.starts_with("select") || lower.starts_with("pragma") || lower.starts_wi
             print!("{}", res.stdout);
             eprint!("{}", res.stderr);
             if res.exit_code == 0 {
-                let db_bytes = fs::metadata(session_dir.join("mem.db"))
-                    .map(|m| m.len() as usize)
-                    .unwrap_or(0);
                 let out_b = res.stdout.len();
-                let raw_b = src_b.max(db_bytes).max(out_b);
                 compact::record_gain_event(
                     &cache_root,
                     "mem",
                     &format!("mem:{sub}"),
-                    raw_b,
+                    src_b,
+                    out_b,
                     out_b,
                     res.total_ms,
                     res.cache_hit,
@@ -2970,8 +2976,9 @@ fn cmd_doctor(args: &[String]) -> Result<()> {
                     r.compile_ms, r.exec_ms
                 );
                 if cfg!(target_os = "macos") && r.exec_ms > 80.0 {
-                    detail
-                        .push_str(" (macOS cold binary launch; warm boiler_worker runs in <1 ms)");
+                    detail.push_str(
+                        " (macOS cold binary launch; a warm boiler_worker executes in under 1 ms)",
+                    );
                 }
                 checks.push(DoctorCheck {
                     name: "smoke_run",
@@ -3151,46 +3158,58 @@ fn cmd_gain(args: &[String]) -> Result<()> {
         println!("{}", serde_json::to_string_pretty(&summary)?);
         return Ok(());
     }
+    let f = |k: &str| summary[k].as_f64().unwrap_or(0.0);
     println!(
-        "Boiler savings: calls={} (cache_hit={:.1}%, {:.0} ms total) | raw={} B (~{} tok) | returned={} B (~{} tok) | saved={} B (~{} tok, {:.1}%)",
+        "Output compaction: calls={} | raw={} B (~{} tok) | returned={} B (~{} tok) | saved={} B (~{} tok, {:.1}%)",
         summary["calls"],
-        summary["cache_hit_pct"].as_f64().unwrap_or(0.0),
-        summary["total_duration_ms"].as_f64().unwrap_or(0.0),
         summary["raw_bytes"],
         summary["est_raw_tokens"],
         summary["compact_bytes"],
         summary["est_compact_tokens"],
         summary["saved_bytes"],
         summary["est_tokens_saved"],
-        summary["saved_pct"].as_f64().unwrap_or(0.0)
+        f("saved_pct")
     );
-    if let Some(kinds) = summary["by_kind"].as_array() {
-        if !kinds.is_empty() {
-            println!("By workflow:");
-            for k in kinds {
-                println!(
-                    "  {:<10} calls={:<3} raw={} B -> {} B (saved {:.1}%)",
-                    k["kind"].as_str().unwrap_or("?"),
-                    k["calls"],
-                    k["raw_bytes"],
-                    k["compact_bytes"],
-                    k["saved_pct"].as_f64().unwrap_or(0.0)
-                );
-            }
+    println!(
+        "Local processing (run/mem/plate, not counted as saved): calls={} | read {} B from files, returned {} B | cache_hit={:.1}% | {:.0} ms total",
+        summary["local_calls"],
+        summary["input_bytes"],
+        summary["local_returned_bytes"],
+        f("cache_hit_pct"),
+        f("total_duration_ms")
+    );
+    if let Some(kinds) = summary["by_kind"].as_array().filter(|a| !a.is_empty()) {
+        println!("By workflow:");
+        for k in kinds {
+            println!(
+                "  {:<10} calls={:<4} read={} B | output {} B -> {} B (saved {:.1}%)",
+                k["kind"].as_str().unwrap_or("?"),
+                k["calls"].as_u64().unwrap_or(0),
+                k["input_bytes"],
+                k["raw_bytes"],
+                k["compact_bytes"],
+                k["saved_pct"].as_f64().unwrap_or(0.0)
+            );
         }
     }
-    if let Some(arr) = summary["by_command"].as_array() {
-        if !arr.is_empty() {
-            println!("Top commands:");
-            for item in arr.iter().take(12) {
-                println!(
-                    "  {:<24} calls={:<3} saved={} B ({:.1}%)",
-                    item["cmd"].as_str().unwrap_or("?"),
-                    item["calls"],
-                    item["saved_bytes"],
-                    item["saved_pct"].as_f64().unwrap_or(0.0)
-                );
-            }
+    let top: Vec<&Value> = summary["by_command"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|c| c["saved_bytes"].as_u64().unwrap_or(0) > 0)
+        .take(12)
+        .collect();
+    if !top.is_empty() {
+        println!("Top commands by bytes saved:");
+        for item in top {
+            println!(
+                "  {:<24} calls={:<4} saved={} B (~{} tok, {:.1}%)",
+                item["cmd"].as_str().unwrap_or("?"),
+                item["calls"].as_u64().unwrap_or(0),
+                item["saved_bytes"],
+                item["est_tokens_saved"],
+                item["saved_pct"].as_f64().unwrap_or(0.0)
+            );
         }
     }
     Ok(())
@@ -3530,8 +3549,8 @@ fn print_help() {
            boiler state <list | get <k> | set <k> <json> | rm <k> | clear>\n\
            boiler mem [--session <name>] <list | get | set | rm | clear | tables | inspect | load | sql | sessions>\n\
            boiler exec [--raw] [--max-output N] [--] <cmd> [args...]   (run shell command with output compaction)\n\
-           boiler gain [--since 24h|7d] [--json | --reset]              (show tokens/bytes saved across run/mem/plate/exec)\n\
-           boiler hook <status | install [--force] | uninstall | rewrite>  (opt-in Claude Code hook, defers to rtk)\n\
+           boiler gain [--since 24h|7d] [--json | --reset]              (show output bytes saved by compaction, and bytes read from files vs returned by run/mem/plate)\n\
+           boiler hook <status | install [--force] | uninstall | rewrite>  (Claude Code Bash hook; init --agents installs it unless rtk is present)\n\
            boiler daemon <status | start | stop>\n\
            boiler cache <status | clear [--all]>\n\
            boiler docs [query]\n\

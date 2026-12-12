@@ -320,6 +320,7 @@ fn extract_str_array(val: Option<&Value>) -> Vec<String> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn format_tool_exec_result(
     name: &str,
     code: i32,
@@ -327,8 +328,11 @@ fn format_tool_exec_result(
     err: String,
     compact: bool,
     max_output: usize,
+    input_bytes: usize,
+    ms: f64,
 ) -> Value {
     let label = format!("boiler_plate:{name}");
+    let raw_b = out.len() + err.len();
     let (out, err) = if compact {
         let co = crate::compact::compact_generic_output(
             &out,
@@ -346,6 +350,7 @@ fn format_tool_exec_result(
     } else {
         (out, err)
     };
+    crate::tools::record_plate_gain(name, input_bytes, raw_b, out.len() + err.len(), ms);
     let mut text = out;
     if !err.is_empty() {
         if !text.is_empty() && !text.ends_with('\n') {
@@ -555,6 +560,7 @@ fn handle_boiler_run(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Val
             true,
         ) {
             Ok(res) => {
+                let raw_b = res.stdout.len() + res.stderr.len();
                 let (stdout, stderr) = if compact {
                     (
                         crate::compact::compact_generic_output(
@@ -575,6 +581,16 @@ fn handle_boiler_run(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Val
                 } else {
                     (res.stdout, res.stderr)
                 };
+                crate::compact::record_gain_event(
+                    Path::new(".boiler_cache"),
+                    "run",
+                    "boiler_run:python",
+                    0,
+                    raw_b,
+                    stdout.len() + stderr.len(),
+                    res.total_ms,
+                    res.cache_hit,
+                );
                 let mut text = stdout;
                 if !stderr.is_empty() {
                     if !text.is_empty() && !text.ends_with('\n') {
@@ -654,6 +670,7 @@ fn handle_boiler_run(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Val
     };
     match res {
         Ok(res) => {
+            let raw_b = res.stdout.len() + res.stderr.len();
             let (stdout, stderr) = if compact {
                 (
                     crate::compact::compact_generic_output(
@@ -674,6 +691,17 @@ fn handle_boiler_run(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Val
             } else {
                 (res.stdout, res.stderr)
             };
+            // One event per MCP run: the runner skips `<mcp>` so the compaction is not counted twice.
+            crate::compact::record_gain_event(
+                Path::new(".boiler_cache"),
+                "run",
+                "<mcp>",
+                res.input_bytes,
+                raw_b,
+                stdout.len() + stderr.len(),
+                res.total_ms,
+                res.cache_hit,
+            );
             let mut text = String::new();
             if !stdout.is_empty() {
                 text.push_str(&stdout);
@@ -907,6 +935,7 @@ fn handle_boiler_plate(args: &Value, bridge: Option<&mut SessionBridge>) -> (Val
             let _guard = bridge.and_then(SessionBridge::mint_run_guard);
             let extra_env = _guard.as_ref().map(|g| g.env_vars()).unwrap_or_default();
 
+            let start = std::time::Instant::now();
             match run_tool_with_env(
                 name,
                 scope,
@@ -917,8 +946,17 @@ fn handle_boiler_plate(args: &Value, bridge: Option<&mut SessionBridge>) -> (Val
                 true,
                 &extra_env,
             ) {
-                Ok((code, _timed_out, out, err)) => (
-                    format_tool_exec_result(name, code, out, err, compact, max_output),
+                Ok((code, _timed_out, out, err, input_bytes)) => (
+                    format_tool_exec_result(
+                        name,
+                        code,
+                        out,
+                        err,
+                        compact,
+                        max_output,
+                        input_bytes,
+                        start.elapsed().as_secs_f64() * 1000.0,
+                    ),
                     false,
                 ),
                 Err(e) => (tool_text_result(format!("{e}"), true), false),
@@ -1302,26 +1340,8 @@ fn handle_boiler_mem(args: &Value, ctx: Option<&mut SessionContext>) -> Value {
             ) {
                 Ok(v) => {
                     let raw = serde_json::to_string(&v).unwrap();
-                    if matches!(action, "sql" | "load" | "tables" | "inspect") {
-                        // Same bytes as `boiler mem`: source files in, rendered JSON out.
-                        let src_b: usize = load_specs
-                            .iter()
-                            .filter_map(|s| s.get("path"))
-                            .chain(extra.get("path"))
-                            .filter_map(|p| std::fs::metadata(p.as_str()?).ok())
-                            .map(|m| m.len() as usize)
-                            .sum();
-                        crate::compact::record_gain_event(
-                            Path::new(".boiler_cache"),
-                            "mem",
-                            &format!("mem:{action}"),
-                            src_b.max(raw.len()),
-                            raw.len(),
-                            mem_start.elapsed().as_secs_f64() * 1000.0,
-                            true,
-                        );
-                    }
-                    if raw.len() > DEFAULT_MCP_MAX_OUTPUT {
+                    let raw_b = raw.len();
+                    let text = if raw_b > DEFAULT_MCP_MAX_OUTPUT {
                         let trunc = crate::runner::truncate_head_tail(
                             raw.as_bytes(),
                             DEFAULT_MCP_MAX_OUTPUT,
@@ -1330,10 +1350,32 @@ fn handle_boiler_mem(args: &Value, ctx: Option<&mut SessionContext>) -> Value {
                         text.push_str(
                             "\n[truncated; use LIMIT or pass out=\"file.jsonl\" to export all rows]",
                         );
-                        tool_text_result(text, false)
+                        text
                     } else {
-                        tool_text_result(raw, false)
+                        raw
+                    };
+                    if matches!(action, "sql" | "load" | "tables" | "inspect") {
+                        // Same as `boiler mem`: source file bytes read, JSON output before and after truncation.
+                        let src_b: usize = load_specs
+                            .iter()
+                            .filter_map(|s| s.get("path"))
+                            .chain(extra.get("path"))
+                            .filter_map(|p| std::fs::metadata(p.as_str()?).ok())
+                            .filter(|m| m.is_file())
+                            .map(|m| m.len() as usize)
+                            .sum();
+                        crate::compact::record_gain_event(
+                            Path::new(".boiler_cache"),
+                            "mem",
+                            &format!("mem:{action}"),
+                            src_b,
+                            raw_b,
+                            text.len(),
+                            mem_start.elapsed().as_secs_f64() * 1000.0,
+                            true,
+                        );
                     }
+                    tool_text_result(text, false)
                 }
                 Err(e) => tool_text_result(format!("{e:#}"), true),
             };
@@ -1471,6 +1513,7 @@ fn handle_dynamic_tool(
     let _guard = bridge.and_then(SessionBridge::mint_run_guard);
     let extra_env = _guard.as_ref().map(|g| g.env_vars()).unwrap_or_default();
 
+    let start = std::time::Instant::now();
     match run_tool_with_env(
         &meta.name,
         Some(meta.scope),
@@ -1481,8 +1524,15 @@ fn handle_dynamic_tool(
         true,
         &extra_env,
     ) {
-        Ok((code, _timed_out, out, err)) => Some(format_tool_exec_result(
-            &meta.name, code, out, err, compact, max_output,
+        Ok((code, _timed_out, out, err, input_bytes)) => Some(format_tool_exec_result(
+            &meta.name,
+            code,
+            out,
+            err,
+            compact,
+            max_output,
+            input_bytes,
+            start.elapsed().as_secs_f64() * 1000.0,
         )),
         Err(e) => Some(tool_text_result(format!("{e}"), true)),
     }

@@ -725,7 +725,7 @@ pub fn run_tool_with_env(
     stdin_data: Option<Vec<u8>>,
     capture_output: bool,
     extra_env: &[(String, String)],
-) -> Result<(i32, bool, String, String)> {
+) -> Result<(i32, bool, String, String, usize)> {
     let meta = find_tool(name, scope)?;
     let cache_root = PathBuf::from(".boiler_cache");
 
@@ -813,8 +813,7 @@ pub fn run_tool_with_env(
         }
     }
 
-    let exec_start = std::time::Instant::now();
-    let res = execute_binary_with_env(
+    let (code, timed_out, out, err) = execute_binary_with_env(
         &exec_path,
         args,
         timeout_secs,
@@ -823,22 +822,26 @@ pub fn run_tool_with_env(
         capture_output,
         &run_env,
     )?;
-    let exec_ms = exec_start.elapsed().as_secs_f64() * 1000.0;
-    if let Some(ref tp) = tel_path {
-        let (input_bytes, _) = crate::runner::read_and_remove_telemetry(tp);
-        let out_b = res.2.len();
-        crate::compact::record_gain_event(
-            &cache_root,
-            "tool",
-            &format!("tool:{name}"),
-            input_bytes.max(out_b),
-            out_b,
-            exec_ms,
-            true,
-        );
-    }
+    let input_bytes = tel_path
+        .map(|tp| crate::runner::read_and_remove_telemetry(&tp).0)
+        .unwrap_or(0);
     record_tool_run(&meta);
-    Ok(res)
+    Ok((code, timed_out, out, err, input_bytes))
+}
+
+/// Record a plate call: `input_bytes` read from files, `raw_b` output before compaction and
+/// `returned_b` output returned.
+pub fn record_plate_gain(name: &str, input_bytes: usize, raw_b: usize, returned_b: usize, ms: f64) {
+    crate::compact::record_gain_event(
+        Path::new(".boiler_cache"),
+        "plate",
+        &format!("plate:{name}"),
+        input_bytes,
+        raw_b,
+        returned_b,
+        ms,
+        true,
+    );
 }
 
 pub fn run_tool(
@@ -850,7 +853,8 @@ pub fn run_tool(
     stdin_data: Option<Vec<u8>>,
     capture_output: bool,
 ) -> Result<(i32, bool, String, String)> {
-    run_tool_with_env(
+    let start = std::time::Instant::now();
+    let (code, timed_out, out, err, input_bytes) = run_tool_with_env(
         name,
         scope,
         args,
@@ -859,7 +863,16 @@ pub fn run_tool(
         stdin_data,
         capture_output,
         &[],
-    )
+    )?;
+    let out_b = out.len();
+    record_plate_gain(
+        name,
+        input_bytes,
+        out_b,
+        out_b,
+        start.elapsed().as_secs_f64() * 1000.0,
+    );
+    Ok((code, timed_out, out, err))
 }
 
 pub fn mcp_dynamic_tool_name(name: &str) -> String {

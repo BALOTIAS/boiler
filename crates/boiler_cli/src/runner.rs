@@ -141,6 +141,8 @@ pub struct RunResult {
     pub heal_ms: f64,
     pub exec_ms: f64,
     pub total_ms: f64,
+    /// Bytes the run read from files (prelude telemetry), 0 when not tracked.
+    pub input_bytes: usize,
 }
 
 pub fn fnv1a_64(data: &[u8]) -> String {
@@ -1314,6 +1316,9 @@ pub(crate) fn read_and_remove_telemetry(path: &Path) -> (usize, usize) {
     (input_bytes, files_read)
 }
 
+/// Read the bytes the run took from files and record its `run` event. Nothing is compacted here,
+/// so output before and after are the same size. `<mcp>` runs are recorded by the MCP handler
+/// once it has compacted the output. Returns the bytes read.
 fn record_run_gain(
     tel_path: &Option<PathBuf>,
     cache_root: &Path,
@@ -1321,19 +1326,24 @@ fn record_run_gain(
     out_b: usize,
     total_ms: f64,
     cache_hit: bool,
-) {
-    if let Some(tp) = tel_path {
-        let (input_bytes, _) = read_and_remove_telemetry(tp);
+) -> usize {
+    let Some(tp) = tel_path else {
+        return 0;
+    };
+    let (input_bytes, _) = read_and_remove_telemetry(tp);
+    if label != "<mcp>" {
         crate::compact::record_gain_event(
             cache_root,
             "run",
             label,
-            input_bytes.max(out_b),
+            input_bytes,
+            out_b,
             out_b,
             total_ms,
             cache_hit,
         );
     }
+    input_bytes
 }
 
 pub fn run_snippet(opts: RunOptions) -> Result<RunResult> {
@@ -1486,7 +1496,7 @@ pub fn run_snippet(opts: RunOptions) -> Result<RunResult> {
     let exec_ms = exec_start.elapsed().as_secs_f64() * 1000.0;
     let total_ms = total_start.elapsed().as_secs_f64() * 1000.0;
 
-    record_run_gain(
+    let input_bytes = record_run_gain(
         &tel_path,
         &cache_root,
         &opts.display_name,
@@ -1506,6 +1516,7 @@ pub fn run_snippet(opts: RunOptions) -> Result<RunResult> {
         heal_ms,
         exec_ms,
         total_ms,
+        input_bytes,
     })
 }
 
@@ -1646,7 +1657,7 @@ pub fn run_snippet_warm(
                 let _ = std::io::stderr().write_all(resp.stderr.as_bytes());
             }
             let total_ms = total_start.elapsed().as_secs_f64() * 1000.0;
-            record_run_gain(
+            let input_bytes = record_run_gain(
                 &tel_path,
                 &cache_root,
                 &opts.display_name,
@@ -1673,6 +1684,7 @@ pub fn run_snippet_warm(
                 heal_ms: obj_heal_ms,
                 exec_ms: resp.exec_ms,
                 total_ms,
+                input_bytes,
             });
         }
     }
@@ -1728,7 +1740,7 @@ pub fn run_snippet_warm(
         let _ = std::io::stderr().write_all(resp.stderr.as_bytes());
     }
     let total_ms = total_start.elapsed().as_secs_f64() * 1000.0;
-    record_run_gain(
+    let input_bytes = record_run_gain(
         &tel_path,
         &cache_root,
         &opts.display_name,
@@ -1756,6 +1768,7 @@ pub fn run_snippet_warm(
         heal_ms,
         exec_ms: resp.exec_ms,
         total_ms,
+        input_bytes,
     })
 }
 
@@ -1863,6 +1876,7 @@ pub fn run_python_snippet(
             heal_ms: 0.0,
             exec_ms,
             total_ms,
+            input_bytes: 0,
         });
     }
 
@@ -1882,6 +1896,7 @@ pub fn run_python_snippet(
         heal_ms: 0.0,
         exec_ms,
         total_ms,
+        input_bytes: 0,
     })
 }
 

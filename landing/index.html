@@ -234,7 +234,7 @@
           </article>
           <article class="pillar-open">
             <h3>Team tools that stick around</h3>
-            <p>Save any verified workflow as a reusable project plate in <code>.boiler/plates/</code> so teammates and assistants run proven checks in <span class="nowrap">0.20 ms</span>.</p>
+            <p>Save any verified workflow as a reusable project plate in <code>.boiler/plates/</code> so teammates and assistants run proven checks in <span class="nowrap">0.20 ms</span> over a warm MCP call.</p>
           </article>
           <article class="pillar-open">
             <h3>Safe by default on your machine</h3>
@@ -421,7 +421,7 @@ println!("processed {} rows", out.len());</code></pre>
 
             <div role="tabpanel" id="panel-worker" aria-labelledby="tab-worker" hidden="until-found">
               <div class="panel-inner">
-                <p class="panel-summary">Cached snippets execute directly inside resident worker memory, breaking Python startup floors on small audits.</p>
+                <p class="panel-summary">Cached snippets execute directly inside resident worker memory, breaking Python startup floors on small audits. The CLI bar is wall clock for a cached snippet; the daemon bar is time inside the daemon, excluding CLI start; the MCP bar is a warm call with no process start.</p>
                 <div class="code-wrap">
                   <div class="code-topbar">
                     <span>audit_bundle.boiler.rs</span>
@@ -437,19 +437,24 @@ write_json(".boiler_cache/bundle_audit.json", &amp;json!({
     "bytes": total_bytes,
 }))?;</code></pre>
                 </div>
-                <div class="timing-bars" aria-label="Warm worker vs CLI and Python">
+                <div class="timing-bars" aria-label="Warm worker, CLI wall clock, and Python">
                   <div class="t-row">
                     <span class="t-label">python3 CLI</span>
                     <span class="t-bar"><span style="width: 100%; background: var(--bar-base)"></span></span>
                     <span class="t-val">20.6 ms</span>
                   </div>
                   <div class="t-row is-fast">
-                    <span class="t-label">boiler CLI daemon</span>
+                    <span class="t-label">boiler CLI</span>
+                    <span class="t-bar"><span style="width: 45.1%; background: var(--accent)"></span></span>
+                    <span class="t-val">9.3 ms</span>
+                  </div>
+                  <div class="t-row is-fast">
+                    <span class="t-label">boiler inside daemon</span>
                     <span class="t-bar"><span style="width: 13.8%; background: var(--accent)"></span></span>
                     <span class="t-val">2.84 ms</span>
                   </div>
                   <div class="t-row is-win">
-                    <span class="t-label">boiler mcp warm RTT</span>
+                    <span class="t-label">boiler warm MCP</span>
                     <span class="t-bar"><span style="width: 2.9%; background: var(--accent)"></span></span>
                     <span class="t-val">0.6 ms</span>
                   </div>
@@ -508,7 +513,7 @@ println!("median={}B p95={}B", stats["p50"], stats["p95"]);</code></pre>
     <section id="benchmarks" class="band band-white">
       <div class="container">
         <h2 class="band-title">Measured on Apple Silicon.</h2>
-        <p class="band-lead">Tested on Apple Silicon hardware running <code>rustc 1.96.0</code>, <a class="prose-link" href="https://www.python.org/" target="_blank" rel="noopener noreferrer">Python 3.11</a>, <a class="prose-link" href="https://nodejs.org/" target="_blank" rel="noopener noreferrer">Node.js v22</a>, and headless Claude Code evaluations across <code>agent_evals/</code>.</p>
+        <p class="band-lead">Tested on Apple Silicon hardware running <code>rustc 1.96.0</code>, <a class="prose-link" href="https://www.python.org/" target="_blank" rel="noopener noreferrer">Python 3.11</a>, <a class="prose-link" href="https://nodejs.org/" target="_blank" rel="noopener noreferrer">Node.js v22</a>, and headless Claude Code evaluations across <code>agent_evals/</code>. The Other Runtimes tab compares Boiler 0.1.2 with <a class="prose-link" href="https://bun.sh/" target="_blank" rel="noopener noreferrer">Bun 1.4.5</a>, <a class="prose-link" href="https://deno.com/" target="_blank" rel="noopener noreferrer">Deno 2.9.7</a>, Node.js v22.14, Python 3.11.6, <code>uv run</code> 0.11.23, and <code>cargo +nightly -Zscript</code> 1.102 on a 10 core Apple Silicon Mac.</p>
 
         <div class="tabs-frame">
           <div class="tablist" id="bench-tablist" role="tablist" focusgroup="tablist nomemory" aria-label="Benchmark categories">
@@ -516,6 +521,7 @@ println!("median={}B p95={}B", stats["p50"], stats["p95"]);</code></pre>
             <button type="button" role="tab" id="tab-bench-web" aria-selected="false">Web and Repo</button>
             <button type="button" role="tab" id="tab-bench-batch" aria-selected="false">Heavy Batch</button>
             <button type="button" role="tab" id="tab-bench-compact" aria-selected="false">Output Compaction</button>
+            <button type="button" role="tab" id="tab-bench-runtimes" aria-selected="false">Other Runtimes</button>
           </div>
 
           <div class="panels-stack">
@@ -667,7 +673,7 @@ println!("median={}B p95={}B", stats["p50"], stats["p95"]);</code></pre>
                       <td data-label="Python 3.11">17.7 ms</td>
                       <td data-label="Node.js v22">32.2 ms</td>
                       <td data-label="boiler cold JIT">137.1 ms</td>
-                      <td data-label="boiler CLI daemon" class="num-win">2.84 ms <span class="row-sub">0.20 ms MCP</span></td>
+                      <td data-label="boiler CLI daemon" class="num-win">2.84 ms <span class="row-sub">inside the daemon, excluding CLI start</span><span class="row-sub">9.3 ms wall clock for a cached snippet</span><span class="row-sub">0.20 ms warm MCP, no process start</span></td>
                     </tr>
                     <tr>
                       <th scope="row">Core Web Vitals 5 turns <span class="row-sub">100k CSV cross turn SQL</span></th>
@@ -722,7 +728,7 @@ println!("median={}B p95={}B", stats["p50"], stats["p95"]);</code></pre>
                       <th scope="row">59 KB asset check <span class="row-sub">0.20 ms worker exec</span></th>
                       <td data-label="Python 3.11">20.6 ms</td>
                       <td data-label="boiler cold">137.1 ms <span class="row-sub">cold JIT</span></td>
-                      <td data-label="boiler cached or warm" class="num-win">0.6 ms <span class="row-sub">2.84 ms daemon</span></td>
+                      <td data-label="boiler cached or warm" class="num-win">0.6 ms <span class="row-sub">warm MCP call, no process start</span><span class="row-sub">2.84 ms inside the daemon, excluding CLI start</span><span class="row-sub">9.3 ms CLI wall clock</span></td>
                     </tr>
                     <tr>
                       <th scope="row">Prebuilt pack wheel <span class="row-sub">Tarball vs source compile</span></th>
@@ -788,13 +794,145 @@ println!("median={}B p95={}B", stats["p50"], stats["p95"]);</code></pre>
                 </table>
               </div>
             </div>
+
+            <div role="tabpanel" id="panel-bench-runtimes" aria-labelledby="tab-bench-runtimes" hidden="until-found">
+              <div class="bench-stack">
+                <p class="panel-summary">Bun starts a small script faster than Boiler, and so do Deno, Node.js, and Python: 8.1 ms against 72 ms for a hello snippet that neither runtime has seen before. Boiler is ahead in three places: fresh Rust with crates, about 4 times sooner than cargo script mode; a first run that needs a library, 3 to 7 times sooner than Bun, Deno, and uv; and large files across every core, about 4 times faster than Bun. Those wins assume the background daemon is running and the build is cached. On one thread Boiler is roughly level with Bun, and with compile time included Bun is ahead.</p>
+
+                <div tabindex="0" role="region" aria-labelledby="bench-rt-new-cap" class="table-wrapper">
+                  <table class="bench-table">
+                    <caption id="bench-rt-new-cap">A snippet the runtime has never seen <span class="row-sub">Median wall clock, dependencies already cached. This is the case an agent hits on every turn.</span></caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Runtime</th>
+                        <th scope="col">Hello</th>
+                        <th scope="col">Data task</th>
+                        <th scope="col">With a library</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr>
+                        <th scope="row">Boiler <span class="row-sub">Daemon running. Without it 302, 370, and 387 ms.</span></th>
+                        <td data-label="Hello">72 ms</td>
+                        <td data-label="Data task">115 ms</td>
+                        <td data-label="With a library">121 ms</td>
+                      </tr>
+                      <tr>
+                        <th scope="row">Bun</th>
+                        <td data-label="Hello" class="num-win">8.1 ms</td>
+                        <td data-label="Data task" class="num-win">8.6 ms</td>
+                        <td data-label="With a library">93 ms</td>
+                      </tr>
+                      <tr>
+                        <th scope="row">Deno</th>
+                        <td data-label="Hello">14 ms</td>
+                        <td data-label="Data task">24 ms</td>
+                        <td data-label="With a library">135 ms</td>
+                      </tr>
+                      <tr>
+                        <th scope="row">Python 3.11</th>
+                        <td data-label="Hello">18 ms</td>
+                        <td data-label="Data task">19 ms</td>
+                        <td data-label="With a library">n/a</td>
+                      </tr>
+                      <tr>
+                        <th scope="row"><code>uv run</code></th>
+                        <td data-label="Hello">47 ms</td>
+                        <td data-label="Data task">38 ms</td>
+                        <td data-label="With a library" class="num-win">79 ms</td>
+                      </tr>
+                      <tr>
+                        <th scope="row"><code>cargo +nightly -Zscript</code></th>
+                        <td data-label="Hello">323 ms</td>
+                        <td data-label="Data task">452 ms</td>
+                        <td data-label="With a library">538 ms</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+
+                <div tabindex="0" role="region" aria-labelledby="bench-rt-first-cap" class="table-wrapper">
+                  <table class="bench-table">
+                    <caption id="bench-rt-first-cap">First run that needs a library <span class="row-sub">Nothing cached at all. Boiler ships the library, the others fetch and install it.</span></caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Runtime</th>
+                        <th scope="col">First run</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr>
+                        <th scope="row">Boiler</th>
+                        <td data-label="First run">135 ms</td>
+                      </tr>
+                      <tr>
+                        <th scope="row">Bun <span class="row-sub">npm package</span></th>
+                        <td data-label="First run">416 ms</td>
+                      </tr>
+                      <tr>
+                        <th scope="row">Deno</th>
+                        <td data-label="First run">583 ms</td>
+                      </tr>
+                      <tr>
+                        <th scope="row"><code>uv run</code></th>
+                        <td data-label="First run">957 ms</td>
+                      </tr>
+                      <tr>
+                        <th scope="row">Bun <span class="row-sub"><code>Bun.YAML</code> built in, no library needed</span></th>
+                        <td data-label="First run" class="num-win">11 ms</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+
+                <div tabindex="0" role="region" aria-labelledby="bench-rt-files-cap" class="table-wrapper">
+                  <table class="bench-table">
+                    <caption id="bench-rt-files-cap">Large files <span class="row-sub">Boiler rows are cached <code>--release</code> builds unless noted.</span></caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Runtime</th>
+                        <th scope="col">300 MB logs</th>
+                        <th scope="col">500k row JSONL</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr>
+                        <th scope="row">Boiler <span class="row-sub">Every core</span></th>
+                        <td data-label="300 MB logs" class="num-win">47 ms</td>
+                        <td data-label="500k row JSONL" class="num-win">137 ms</td>
+                      </tr>
+                      <tr>
+                        <th scope="row">Boiler <span class="row-sub">One thread, no daemon</span></th>
+                        <td data-label="300 MB logs">141 ms</td>
+                        <td data-label="500k row JSONL">537 ms</td>
+                      </tr>
+                      <tr>
+                        <th scope="row">Boiler <span class="row-sub">Compile included, <code>--no-cache --release</code></span></th>
+                        <td data-label="300 MB logs">454 ms</td>
+                        <td data-label="500k row JSONL">716 ms</td>
+                      </tr>
+                      <tr>
+                        <th scope="row">Bun</th>
+                        <td data-label="300 MB logs">191 ms</td>
+                        <td data-label="500k row JSONL">514 ms</td>
+                      </tr>
+                      <tr>
+                        <th scope="row">Python 3.11</th>
+                        <td data-label="300 MB logs">374 ms</td>
+                        <td data-label="500k row JSONL">2,591 ms</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
 
         <div class="fit-grid" aria-label="Choosing between Boiler and polyglot uv">
           <div class="fit-pane">
             <h3>Default to Boiler</h3>
-            <p>Use <code>boiler</code> (or <code>boil</code> and <code>bl</code>) and <code>boiler_run</code> for quick repo verification scripts, interactive agent turns (<span class="nowrap">0.20 ms</span> MCP and <span class="nowrap">2.84 ms</span> CLI daemon), multicore JSONL or log processing, Excel, PDF, HTML, SVG, SQLite, and compile time safety checks via <code>boiler check</code>.</p>
+            <p>Use <code>boiler</code> (or <code>boil</code> and <code>bl</code>) and <code>boiler_run</code> for quick repo verification scripts, interactive agent turns (<span class="nowrap">0.20 ms</span> for a warm MCP call, <span class="nowrap">9.3 ms</span> wall clock for a cached CLI run, of which <span class="nowrap">2.84 ms</span> is inside the daemon), multicore JSONL or log processing, Excel, PDF, HTML, SVG, SQLite, and compile time safety checks via <code>boiler check</code>.</p>
           </div>
 
           <div class="fit-pane">
@@ -1034,6 +1172,10 @@ println!("median={}B p95={}B", stats["p50"], stats["p95"]);</code></pre>
           <details name="faq">
             <summary>How much does it lower my AI bill? <span class="faq-plus" aria-hidden="true">+</span></summary>
             <div class="faq-body">On the same model, by about 4% to 16.4% in our Fable runs, with 36 of 36 checks passed with and without Boiler. That comes from a small number of runs. Sonnet with Boiler cost 84.5% less than vanilla Fable and passed 33 of 36 checks. Most of that gap is the lower price of the model. Separately, <code>boiler exec</code> strips up to 96.7% of repetitive log chatter before it enters chat history.</div>
+          </details>
+          <details name="faq">
+            <summary>Is Boiler faster than Bun or Deno? <span class="faq-plus" aria-hidden="true">+</span></summary>
+            <div class="faq-body">Not for starting a small script. Bun runs a hello snippet it has never seen in 8.1 ms where Boiler takes 72 ms, and Deno, Node.js, and Python also start sooner. Boiler is ahead against <code>cargo +nightly -Zscript</code> for fresh Rust with crates, on a first run that needs a library it would otherwise install, and on large files spread across every core, with the caveats in the Other Runtimes benchmark tab. The main saving is tokens and model cost, not milliseconds.</div>
           </details>
           <details name="faq">
             <summary>Can I still use Python or rtk alongside Boiler? <span class="faq-plus" aria-hidden="true">+</span></summary>

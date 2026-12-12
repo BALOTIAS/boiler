@@ -23,7 +23,7 @@
 Boiler (`boiler`, `boil`, `bl`) gives CLI workflows and AI coding assistants preheated native tools out of the box, without virtual environments, throwaway Cargo manifests, or noisy logs burning your budget:
 
 - **Zero setup:** Open spreadsheets, PowerPoint, PDFs, Word docs, server logs, CSV/JSON/YAML, HTTP endpoints, and SQLite directly (`74` bundled crates, `170` helpers).
-- **Preheated speed:** `0.20 ms` warm MCP execution (`2.84 ms` CLI daemon, `~137 ms` cold), up to `14.6×` faster than Python on large files.
+- **Where it is faster, and where not:** fresh Rust with crates in about `4×` less time than `cargo -Zscript` (with the daemon running), no per-snippet installs (`3×` to `7×` ahead of bun, deno and `uv run` on a first run that needs a library), and every core on large files (up to `14.6×` faster than Python, cached build). Bun, deno, node and Python still start a small script sooner. A cached run is `9.3 ms` wall clock (`2.84 ms` inside the daemon, excluding CLI start), `0.20 ms` as a warm MCP call with no process start.
 - **Lower AI bills:** Direct file SQL and automatic output compaction (coexists cleanly with [`rtk`](https://github.com/rtk-ai/rtk)) made a 5-task agent workflow `4%` to `16.4%` cheaper on the same model (Fable, `36 / 36` checks with and without Boiler). Separately, Sonnet with Boiler ran it for `$0.51` against `$3.30` for vanilla Fable (`-84.5%`, `33 / 36` checks). Most of that gap is the lower model price. Savings are tracked across `run`, `mem`, `plate`, and `exec` via `boiler gain`.
 - **Safe & compounding:** Contain scripts with `--read-only`, `--dry-run` (diff preview), or `--no-net` (enforced by the OS sandbox on macOS and Linux, by source and helper checks on Windows), and save reusable **plates** in `.boiler/plates/` (`boiler plate install starter`, or `boiler tool` alias).
 
@@ -107,10 +107,25 @@ A second same-model pair on Fable, mean of 2 runs per arm: vanilla `244.2 s` and
 
 | Workload | Baseline | Boiler | Gain |
 | :--- | :---: | :---: | :---: |
-| Cached repeat check (59 KB) | `20.6 ms` (Python) | `0.20 ms` (warm MCP) | **`103×` faster** |
+| Cached repeat check (59 KB) | `20.6 ms` (Python) | `0.20 ms` (warm MCP call, no process start) | **`103×` faster** |
 | 50k CSV group-by across turns | `49.6 ms` (reparse) | `9.55 ms` (`boiler_mem`) | **`5.2×` faster** |
 | JSONL PII anonymizer (500k rows) | `2,625.4 ms` (Python) | `179.6 ms` (`boiler` parallel) | **`14.6×` faster** |
 | `pytest` chatter compaction | `7,803 B` raw | `256 B` (`boiler exec`) | **`-96.7%` bytes** |
+
+### Against Other Runtimes
+
+*Median wall clock on a 10-core Apple Silicon Mac: boiler 0.1.2, bun 1.4.5, deno 2.9.7, node v22.14.0, Python 3.11.6, uv 0.11.23, cargo 1.102.0-nightly. A snippet the runtime has never seen, with its dependencies already cached (the case an agent hits every turn).*
+
+| Runtime | Hello | Data task | With a third-party dependency |
+| :--- | :---: | :---: | :---: |
+| Boiler (daemon running) | `72 ms` | `115 ms` | `121 ms` |
+| bun | **`8.1 ms`** | **`8.6 ms`** | `93 ms` |
+| deno | `14 ms` | `24 ms` | `135 ms` |
+| python3 | `18 ms` | `19 ms` | n/a |
+| `uv run` | `47 ms` | `38 ms` | **`79 ms`** |
+| `cargo +nightly -Zscript` | `323 ms` | `452 ms` | `538 ms` |
+
+**Behind:** bun, deno, node and python3 all start a small new snippet sooner; bun takes `8.1 ms` for hello and `8.6 ms` for the data task against Boiler's `72 ms` and `115 ms` (about `9×` and `13×`), and with a dependency `uv run` (`79 ms`) and bun (`93 ms`) also beat Boiler (`121 ms`). **Ahead:** fresh Rust with crates runs about `4×` sooner than `cargo -Zscript` (`323` / `452` / `538 ms` above); a first run that needs a library, with nothing cached, takes `135 ms` against `416 ms` for bun with an npm package, `583 ms` for deno and `957 ms` for `uv run` (`3×` to `7×`); and a cached `--release` build across all cores handles 300 MB of logs in `47 ms` and a 500k-row JSONL anonymizer in `137 ms`, against `191 ms` / `514 ms` for bun (about `4×`) and `374 ms` / `2,591 ms` for python3 (`8×` to `19×`). **Caveats:** the never-seen figures need Boiler's background daemon (with `BOILER_NO_DAEMON=1` they are `302` / `370` / `387 ms`, only `1.1×` to `1.4×` ahead of cargo); bun's built-in `Bun.YAML` does the dependency task in `11 ms` with no package at all; and on one thread Boiler is roughly level with bun (`141 ms` / `537 ms`), while with compile time included bun is ahead (`454 ms` / `716 ms` for Boiler).
 
 ---
 

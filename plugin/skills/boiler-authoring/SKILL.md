@@ -24,7 +24,7 @@ If unsure: start with a **Plate** (`--scope project`); extract a **Pack** only w
 1. **Initialize the repo cleanly:** Run `boiler init` once so `.boiler/plates/`, `.boiler/packs/`, and `.boiler_cache/` in `.gitignore` exist.
 2. **Never hardcode inputs:** Read arguments via `args()` (with sensible defaults; `std::env::args()` also works, index 0 being the program name) and optional piped input via `read_stdin()?`. Args and flags after the script pass straight through (`boiler run plate.rs data.csv --dry-run`, `boiler plate <name> data.csv --dry-run`); use `--` only before args that clash with boiler's own flags. Use `rel_path(p, base)` rather than brittle string slicing.
 3. **Keep `stdout` clean and machine-readable:** Print structured JSON (`serde_json::to_string_pretty`), TSV/CSV, or `print_table(...)` to `stdout`. Send progress or warnings to `eprintln!(...)`, and fail loudly via `bail!(...)` or `?` so non-zero exit codes surface cleanly.
-4. **Reuse the 57 bundled crates first:** Before adding any external dependency, check `boiler docs <query>` (`calamine`, `rust_xlsxwriter`, `lopdf`, `image`, `minijinja`, `toml_edit`, `rust_decimal`, `roxmltree`, `chrono-tz`, `encoding_rs`, `aho-corasick`, `memchr`, `ipnet`, `json5`, `rusqlite`, `scraper`, `reqwest`, `rayon`, etc.) — and for multi-MCP workflows configured in `boiler upstream`, call `mcp_call` / `mcp_call_text` directly inside saved plates.
+4. **Reuse the 74 bundled crates first:** Before adding any external dependency, check `boiler docs <query>` (`calamine`, `rust_xlsxwriter`, `lopdf`, `image`, `minijinja`, `toml_edit`, `rust_decimal`, `roxmltree`, `chrono-tz`, `encoding_rs`, `aho-corasick`, `memchr`, `ipnet`, `json5`, `rusqlite`, `scraper`, `reqwest`, `rayon`, etc.) — and for multi-MCP workflows configured in `boiler upstream`, call `mcp_call` / `mcp_call_text` directly inside saved plates.
 5. **Write discoverable metadata (`--desc`, `--tags`, `--usage`):**
    - Pick stack tags matching `boiler_info`'s detector (`php`, `laravel`, `js`, `node`, `ts`, `nextjs`, `vite`, `rust`, `python`, `go`, `docker`) plus domain words (`routes`, `logs`, `i18n`, `invoice`, `migration`).
    - That boosts relevance ranking in `boiler_info` and keyword hits in `boiler plate search`.
@@ -32,7 +32,7 @@ If unsure: start with a **Plate** (`--scope project`); extract a **Pack** only w
    - **Repo-specific** (Laravel routes, repo lints, schema checks) → `--scope project` (source + JSON committed in `.boiler/plates/`).
    - **Personal cross-repo utility** (log dedup, JWT inspector, UUID/CSV plate) → `--scope global` (or `boiler plate promote <name> --to global`).
    - **Draft / temporary** → `--scope local` (stays in `.boiler_cache/tools/`).
-   - Default saved plates to **`--release`** (`-O3`); they compile once per machine and rerun in ~3–15 ms on CLI (or ~0.2–5 ms in warm MCP).
+   - Default saved plates to **`--release`** (`-O3`); they compile once per machine, and a small cached script then reruns in about 8 ms through the CLI (about 3 ms as a warm MCP call).
 
 ### Template: Parameterized Project Plate
 
@@ -103,7 +103,7 @@ description: Audit API routes and translations cleanly in seconds. Use when chec
 Requires Boiler (`boiler`). Check `boiler_info` (MCP) or `command -v boiler` first; if unavailable, fall back to built-in search (`rg`) with slower coverage.
 
 1. Run `boiler scripts/audit_routes.rs .` (or invoke `boiler_user_audit_routes` if already saved in `.boiler/plates/`).
-2. Fix any reported mismatches and re-run `boiler plate audit-routes` (~3–15 ms cached).
+2. Fix any reported mismatches and re-run `boiler plate audit-routes` (cached, so no recompile).
 ```
 
 ---

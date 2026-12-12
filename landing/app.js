@@ -63,41 +63,7 @@
     });
   });
 
-  // 2. Interactive Monthly Team Savings Estimator
-  const teamInput = document.getElementById('team-size');
-  const runsInput = document.getElementById('daily-runs');
-  const teamVal = document.getElementById('team-size-val');
-  const runsVal = document.getElementById('daily-runs-val');
-  const outWithout = document.getElementById('est-without');
-  // Measured single session costs: vanilla Fable, Fable with Boiler, Sonnet with Boiler.
-  const outFable = document.getElementById('est-fable');
-  const outSonnet = document.getElementById('est-sonnet');
-  const outSavedFable = document.getElementById('est-saved-fable');
-  const outSavedSonnet = document.getElementById('est-saved-sonnet');
-  const usd = (n) => `$${n.toLocaleString('en-US')}`;
-
-  function updateEstimator() {
-    const team = Number(teamInput?.value || 10);
-    const runs = Number(runsInput?.value || 5);
-    const sessions = team * runs * 22;
-    const withoutCost = Math.round(sessions * 3.30);
-    const fableCost = Math.round(sessions * 2.76);
-    const sonnetCost = Math.round(sessions * 0.51);
-
-    if (teamVal) teamVal.textContent = `${team} ${team === 1 ? 'person' : 'people'}`;
-    if (runsVal) runsVal.textContent = `${runs} ${runs === 1 ? 'workflow' : 'workflows'}`;
-    if (outWithout) outWithout.textContent = usd(withoutCost);
-    if (outFable) outFable.textContent = usd(fableCost);
-    if (outSonnet) outSonnet.textContent = usd(sonnetCost);
-    if (outSavedFable) outSavedFable.textContent = usd(withoutCost - fableCost);
-    if (outSavedSonnet) outSavedSonnet.textContent = usd(withoutCost - sonnetCost);
-  }
-
-  teamInput?.addEventListener('input', updateEstimator);
-  runsInput?.addEventListener('input', updateEstimator);
-  updateEstimator();
-
-  // 3. OS Install Switcher (commands live in HTML data-* attributes)
+  // 2. OS Install Switcher (commands live in HTML data-* attributes)
   const osBtns = Array.from(document.querySelectorAll('.os-btn[data-os]'));
   const installPrompt = document.getElementById('install-prompt');
   const cmdDisplay = document.getElementById('quickstart-cmd-display');
@@ -136,7 +102,7 @@
     if (initialBtn) selectInstallOs(initialBtn);
   }
 
-  // 4. Multi-Group Accessible Tabs (Modern Web Guidance pattern)
+  // 3. Multi-Group Accessible Tabs (Modern Web Guidance pattern)
   document.querySelectorAll('[role="tablist"]').forEach((tablist) => {
     const frame = tablist.closest('.tabs-frame') || document;
     const tabs = Array.from(tablist.querySelectorAll('[role="tab"]'));
@@ -213,7 +179,7 @@
     }
   });
 
-  // 5. Copy buttons across Hero, Examples, and Install Card
+  // 4. Copy buttons across Hero, Examples, and Install Card
   async function writeClipboard(text) {
     try {
       await navigator.clipboard.writeText(text);
@@ -274,7 +240,7 @@
     });
   });
 
-  // 6. Single-pass Rust syntax highlighter (zero dependencies, XSS-safe)
+  // 5. Single-pass Rust syntax highlighter (zero dependencies, XSS-safe)
   function escapeHtml(s) {
     return s
       .replace(/&/g, '&amp;')
@@ -313,7 +279,7 @@
     el.innerHTML = highlightRust(el.textContent || '');
   });
 
-  // 7. Open any <details> that is (or wraps) the target of an in-page link
+  // 6. Open any <details> that is (or wraps) the target of an in-page link
   function openHashTarget(hash) {
     let target = null;
     try {

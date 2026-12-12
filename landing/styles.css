@@ -562,7 +562,7 @@ code, pre {
   color: var(--ink-muted);
 }
 
-/* Band 3: Dark Bill Impact & Estimator */
+/* Band 3: Dark Measured Results */
 .bill-compare {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -577,105 +577,34 @@ code, pre {
 
 .bill-hero {
   display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 1.5rem 3rem;
-  padding-bottom: 2.75rem;
-  margin-bottom: 2.75rem;
+  flex-direction: column;
+  gap: 1rem;
+  padding-bottom: 2.25rem;
+  margin-bottom: 2.25rem;
 }
 
-.bill-old {
+.result-num {
   font-family: var(--font-mono);
-  font-size: clamp(2.5rem, 5vw, 4rem);
-  font-weight: 700;
-  color: #5e5b54;
-  text-decoration: line-through;
-}
-
-.bill-new {
-  font-family: var(--font-mono);
-  font-size: clamp(3.4rem, 7vw, 5.75rem);
+  font-size: clamp(2.2rem, 4.5vw, 3.4rem);
   font-weight: 800;
   color: var(--accent-bright);
-  line-height: 1;
+  line-height: 1.05;
+}
+
+.result-num.is-muted {
+  color: var(--ink-on-dark);
 }
 
 .bill-note {
   font-size: 1rem;
   color: var(--ink-muted-dark);
-  max-width: 24rem;
+  max-width: 32rem;
 }
 
-.estimator-grid {
+.result-split {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 2.5rem;
-  align-items: center;
-}
-
-.slider-stack {
-  display: flex;
-  flex-direction: column;
-  gap: 1.75rem;
-}
-
-.slider-label {
-  display: flex;
-  justify-content: space-between;
-  font-size: 0.96rem;
-  font-weight: 600;
-  margin-bottom: 0.6rem;
-}
-
-.slider-label span:last-child {
-  font-family: var(--font-mono);
-  color: var(--accent-bright);
-}
-
-input[type="range"] {
-  width: 100%;
-  accent-color: var(--accent-bright);
-  cursor: pointer;
-}
-
-.est-result {
-  background: var(--obsidian-card);
-  border-radius: var(--radius-lg);
-  padding: 2rem;
-}
-
-.est-row {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: 1rem;
-  padding-block: 0.75rem;
-  border-bottom: 1px solid var(--hairline-dark);
-}
-
-.est-row:last-of-type {
-  border-bottom: 0;
-}
-
-.est-row span {
-  color: var(--ink-muted-dark);
-  font-size: 0.94rem;
-}
-
-.est-row strong {
-  font-family: var(--font-mono);
-  font-size: 1.35rem;
-}
-
-.est-row.is-orange strong {
-  color: var(--accent-bright);
-  font-size: 1.9rem;
-}
-
-.est-foot {
-  margin-top: 1rem;
-  font-size: 0.82rem;
-  color: var(--ink-subtle-dark);
+  gap: 1.5rem 3rem;
 }
 
 /* Band 4: Four Open Pillars + Borderless Ecosystem Grid */
@@ -934,6 +863,7 @@ pre.heal-log {
   text-align: right;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .t-row.is-win .t-val,
@@ -952,7 +882,7 @@ pre.heal-log {
   container-type: inline-size;
   overflow: auto;
   max-inline-size: 100%;
-  max-block-size: min(560px, 80vh);
+  max-block-size: min(760px, 90vh);
 }
 
 .bench-table {
@@ -1451,7 +1381,7 @@ pre.heal-log {
 @media (max-width: 900px) {
   .path-compare,
   .bill-compare,
-  .estimator-grid,
+  .result-split,
   .pillars-2x2,
   .eco-grid,
   .fit-grid,

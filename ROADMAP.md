@@ -12,7 +12,7 @@
 2. **Bypass `cargo`; Invoke `rustc` Directly + Pre-Compiled `libboiler_prelude`:**
    - Skipping `cargo`'s manifest/fingerprint overhead and linking dynamically (`rustc --edition 2024 -L ... -l dylib=boiler_prelude`) cuts cold compilation time dramatically while reusing cached hashes.
 3. **Resident Warm Execution (`boiler_worker`) & Persistent State (`boiler mem`):**
-   - Pre-warmed workspace-isolated worker loads `libboiler_prelude` once into memory for sub-millisecond script execution and zero-compile SQLite/KV analytics across turns.
+   - Pre-warmed workspace-isolated worker loads `libboiler_prelude` once into memory so a warm MCP call returns in about 3 ms with no process start, and runs zero-compile SQLite/KV analytics across turns.
 4. **Python-Terse Ergonomics (`boiler_prelude`):**
    - Provide `read`, `write_text`, `files`, `jsonl_file`, `yaml_to_json`, `toml_set`, `regex_cached`, `par_read_files`, `http_get`, `xlsx_rows`, `pdf_text`, `docx_text`, `pptx_slides`, `scan_secrets`, `code_symbols`, `git_hot_files`, and implicit `fn main() -> Result<()>` wrapping with `?` and `.await` support.
 
@@ -57,7 +57,7 @@ boiler/
 - [x] Self-contained private toolchain installer (`boiler setup --auto`) and multi-OS release installers (`install.sh` / `install.ps1` with `SHA256SUMS.txt`).
 - [x] Safety rails (`--read-only`, `--dry-run`, `--no-net`): a source scan plus helper checks on every platform, and an OS sandbox around the script and every process it starts on macOS (Seatbelt) and Linux (Landlock + seccomp).
 - [x] Zero-compile resident SQLite (`boiler mem` / `boiler_mem --session <name>`) with `fs:`, `text:`, `pptx:`, `logs:`, `pdf:`, `docx:`, `env:`, `xlsx@*`, multi-query JSON reports, and `.svg` charts.
-- [x] RTK-compatible output compaction (`boiler exec`, `boiler gain`, opt-in `boiler hook`) and Local Code Mode (`boiler upstream` + `mcp_call`).
+- [x] RTK-compatible output compaction (`boiler exec`, `boiler gain`, and the `boiler hook` Bash hook, which `boiler init --agents` installs unless rtk is present) and Local Code Mode (`boiler upstream` + `mcp_call`).
 
 ## Next / Future Exploration
 - [ ] **OS-enforced safety rails on Windows:** to match the macOS and Linux sandboxes.

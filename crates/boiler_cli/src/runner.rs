@@ -477,6 +477,106 @@ pub fn check_safety_policy(code: &str, read_only: bool, no_net: bool, dry_run: b
     Ok(())
 }
 
+/// Seatbelt profile that makes `--read-only` / `--dry-run` / `--no-net` hold for the script and
+/// every process it spawns, whatever the source text looks like. `writable` is the one file the
+/// run itself must still write (telemetry).
+// ponytail: allow-default profile with targeted denies. It stops writes and sockets, and the
+// routes to unsandboxed helpers (Mach services, Apple events, launchd jobs), but it is not a
+// hardened jail. Move to a deny-default profile if rails must hold against a macOS-savvy attacker.
+#[cfg(target_os = "macos")]
+fn seatbelt_profile(deny_write: bool, no_net: bool, writable: Option<&Path>) -> String {
+    let quote = |p: &Path| {
+        p.to_string_lossy()
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+    };
+    // #x80017472 is TIOCSTI: pushing input into the terminal would make the user's shell run
+    // commands outside the sandbox.
+    let mut sb = String::from(
+        "(version 1)\n(allow default)\n(deny appleevent-send)\n(deny job-creation)\n\
+         (deny mach-priv-task-port)\n(deny mach-lookup)\n\
+         (allow mach-lookup (global-name \"com.apple.system.opendirectoryd.libinfo\"))\n\
+         (deny file-ioctl (ioctl-command #x80017472))\n",
+    );
+    if no_net {
+        sb.push_str("(deny network*)\n");
+    } else {
+        // TLS certificate checks go through trustd.
+        sb.push_str(
+            "(allow mach-lookup (global-name \"com.apple.trustd.agent\") \
+             (global-name \"com.apple.trustd\"))\n",
+        );
+    }
+    if deny_write {
+        sb.push_str("(deny file-write*)\n(allow file-write* (subpath \"/dev\"))\n");
+        if let Some(w) = writable {
+            // Seatbelt matches resolved paths, and the file does not exist yet.
+            let resolved = w
+                .parent()
+                .and_then(|d| d.canonicalize().ok())
+                .zip(w.file_name())
+                .map(|(d, f)| d.join(f))
+                .unwrap_or_else(|| w.to_path_buf());
+            sb.push_str(&format!(
+                "(allow file-write* (literal \"{}\"))\n",
+                quote(&resolved)
+            ));
+        }
+    }
+    sb
+}
+
+/// Program and arguments that run `bin` under the OS sandbox for the requested rails, or `None`
+/// when no rail is set. macOS uses Seatbelt, Linux re-execs `boiler __rails-exec` (Landlock and
+/// seccomp, see `rails_linux.rs`). On Windows, or with `BOILER_RAILS=static`, the rails are only
+/// the static scan in `check_safety_policy` plus the prelude's runtime checks.
+fn sandboxed_argv(
+    bin: &Path,
+    args: &[String],
+    deny_write: bool,
+    no_net: bool,
+    writable: Option<&Path>,
+) -> Option<(PathBuf, Vec<String>)> {
+    if (!deny_write && !no_net) || env::var("BOILER_RAILS").as_deref() == Ok("static") {
+        return None;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut argv = vec![
+            "-p".to_string(),
+            seatbelt_profile(deny_write, no_net, writable),
+            bin.to_string_lossy().into_owned(),
+        ];
+        argv.extend_from_slice(args);
+        Some((PathBuf::from("/usr/bin/sandbox-exec"), argv))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let mut argv = vec!["__rails-exec".to_string()];
+        if deny_write {
+            argv.push("--deny-write".to_string());
+            if let Some(w) = writable {
+                argv.push("--writable".to_string());
+                argv.push(w.to_string_lossy().into_owned());
+            }
+        }
+        if no_net {
+            argv.push("--no-net".to_string());
+        }
+        argv.push("--".to_string());
+        argv.push(bin.to_string_lossy().into_owned());
+        argv.extend_from_slice(args);
+        // /proc/self/exe rather than current_exe(): no error path, and it still works when the
+        // binary was replaced on disk under a long-running `boiler mcp`.
+        Some((PathBuf::from("/proc/self/exe"), argv))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (bin, args, writable);
+        None
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FixSpan {
     pub byte_start: usize,
@@ -1361,10 +1461,22 @@ pub fn run_snippet(opts: RunOptions) -> Result<RunResult> {
         }
     }
 
-    let exec_start = Instant::now();
-    let (exit_code, timed_out, stdout, stderr) = execute_binary_with_env(
+    let sandboxed = sandboxed_argv(
         &bin_path,
         &opts.args,
+        opts.read_only || opts.dry_run,
+        opts.no_net,
+        tel_path.as_deref(),
+    );
+    let (exec_path, exec_args): (&Path, &[String]) = match &sandboxed {
+        Some((prog, argv)) => (prog, argv),
+        None => (&bin_path, &opts.args),
+    };
+
+    let exec_start = Instant::now();
+    let (exit_code, timed_out, stdout, stderr) = execute_binary_with_env(
+        exec_path,
+        exec_args,
         opts.timeout_secs,
         opts.max_output,
         opts.stdin_data,

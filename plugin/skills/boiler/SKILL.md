@@ -80,7 +80,7 @@ boiler exec -- cargo test      # compact noisy CLI output when rtk is not instal
 
 ## More
 
-- Safety modes: pass `read_only: true`, `dry_run: true`, or `no_net: true` on `boiler_run` (or `--read-only` / `--dry-run` / `--no-net` on `boiler run`).
+- Safety modes: pass `read_only: true`, `dry_run: true`, or `no_net: true` on `boiler_run` (or `--read-only` / `--dry-run` / `--no-net` on `boiler run`). Rust only (refused with Python). OS-sandboxed on macOS and Linux, including child processes; source and helper checks on Windows. A run is refused if the sandbox cannot be applied; `BOILER_RAILS=static` falls back to checks only.
 - Saved plates & starter bundles (`plate` primary, `tool` alias): `boiler_plate(action="search", query=...)`; `boiler_run(save_as="name")` saves one; `boiler plate install <bundle>` installs `starter`, `repo`, `ops`, `data`, `security`, or `web`.
 - Named memory sessions: `boiler mem --session <name> ...` isolates SQLite/KV state across workflows (`boiler mem sessions` lists them).
 - Python only for PyPI/ML: `boiler_run(lang="python", py_packages=["numpy"])` or `boiler --py --with numpy`.

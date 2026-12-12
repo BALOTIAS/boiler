@@ -536,6 +536,14 @@ fn handle_boiler_run(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Val
     let py_packages = extract_str_array(args.get("py_packages"));
 
     if lang == "python" || lang == "py" {
+        if ["read_only", "no_net", "dry_run"]
+            .iter()
+            .any(|k| args.get(*k).and_then(|v| v.as_bool()) == Some(true))
+        {
+            return err_result(
+                "read_only, no_net and dry_run are not supported for Python runs".to_string(),
+            );
+        }
         match run_python_snippet(
             &code,
             true,

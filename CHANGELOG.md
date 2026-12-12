@@ -6,6 +6,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Security
+- **Safety rails are enforced by the OS sandbox on macOS and Linux:** `--read-only`, `--dry-run` and `--no-net` (and `read_only` / `dry_run` / `no_net` on MCP `boiler_run`) were a scan of the script's source plus checks in Boiler's helpers, so an aliased import (`use std::process::Command as C`) or a bundled crate that opens files (`rusqlite::Connection::open`) wrote to disk under `--read-only`. On macOS the compiled script now runs under `sandbox-exec` with a profile that denies file writes (`--read-only`, `--dry-run`) and sockets (`--no-net`) for the script and every process it starts, closes the routes to unsandboxed helpers (Mach services, Apple events, launchd jobs) and blocks injecting input into the terminal. On Linux Boiler re-executes itself as a wrapper that applies Landlock (no creating, writing, deleting, renaming or truncating files, except a few device files) and a seccomp filter (no metadata changes, Unix-domain sockets under `--read-only` / `--dry-run`, any socket under `--no-net`, io_uring, terminal input injection) to itself and then execs the script. Linux needs Landlock (5.13 or newer); if the restrictions cannot be applied the script does not run, and Boiler prints `cannot enforce --read-only/--dry-run/--no-net here: <cause>` and exits 126. `BOILER_RAILS=static` turns OS enforcement off and falls back to the scan and helper checks. The source scan stays as the first check. Windows has no OS sandbox and keeps the scan and helper checks only; `SECURITY.md` says so and lists the limits that remain on macOS and Linux.
+- **Rails are refused for Python:** `boiler run --py` and MCP `boiler_run` with `lang: "python"` ignored the rails without saying so. They now stop with `not supported for Python runs`.
+
+### Fixed
+- **`scripts/build.sh` on Linux:** the `sqlite3_reset` export check could fail spuriously, because `grep -q` under `pipefail` made `nm` die with SIGPIPE. The check no longer fails when the symbol is present.
+
+### Added
+- **`scripts/linux-test.sh`:** builds and runs `cargo test -p boiler_cli` inside a Linux Docker container without touching the host's `target/`, so Linux can be tested from a Mac.
+
 ## [0.1.2] - 2026-12-11
 
 ### Fixed

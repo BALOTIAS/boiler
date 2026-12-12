@@ -14,10 +14,27 @@ Report vulnerabilities privately via [GitHub Security Advisories](https://github
 
 ## Script Execution Safety Rails
 
-When running unreviewed or model-generated scripts, Boiler provides defense-in-depth flags:
+When running unreviewed or model-generated scripts, Boiler provides three flags (`read_only`, `dry_run`, `no_net` on MCP `boiler_run`):
 
-- `--read-only` — blocks mutating filesystem helpers (`write`, `write_text`, `store`, etc.) and command execution helpers (`sh`, `cmd`, etc.).
-- `--dry-run` — intercepts file writes and prints unified diffs instead of modifying disk.
-- `--no-net` — disables HTTP, DNS, port checks, and upstream network helpers.
+- `--read-only` — the script cannot write to disk or run shell helpers.
+- `--dry-run` — file writes through Boiler helpers print unified diffs instead of modifying disk; any other write is blocked.
+- `--no-net` — the script cannot open network connections, including loopback and DNS.
+
+How they are enforced depends on the platform:
+
+- **macOS:** the compiled script runs under the OS sandbox (Seatbelt, via `sandbox-exec`). The limits apply to the script and to every process it starts, whatever the source looks like. The profile denies file writes (except under `/dev`) for `--read-only` and `--dry-run` and every socket for `--no-net`, closes the routes to unsandboxed helpers (Mach services, Apple events, launchd jobs), and blocks injecting input into the terminal (TIOCSTI).
+- **Linux:** Boiler re-executes itself as an internal wrapper that restricts its own process and then execs the compiled script, so the limits apply to the script and every process it starts. Landlock denies creating, writing, deleting, renaming and truncating files everywhere, except a few device files (`/dev/null`, `/dev/zero`, `/dev/full`, `/dev/tty`, ptys). A seccomp filter denies what Landlock does not cover: metadata changes (chmod, chown, timestamps, extended attributes, inode flags), Unix-domain sockets under `--read-only` and `--dry-run` (so the script cannot ask a local daemon such as Docker or the systemd user bus to write for it), every socket under `--no-net` (loopback and DNS included), io_uring, and injecting input into the terminal. This needs Landlock, that is Linux 5.13 or newer with Landlock enabled. If the restrictions cannot be applied (old kernel, or an outer container that blocks them) the script does not run: Boiler prints `cannot enforce --read-only/--dry-run/--no-net here: <cause>` and exits 126.
+- **Windows:** there is no OS sandbox. The rails are a scan of the script's source for write, process, and network calls, plus checks inside Boiler's own helpers. Code that reaches the same APIs another way (an aliased import, a bundled crate that opens files) is not stopped. Do not rely on the rails for untrusted code on Windows.
+
+Setting `BOILER_RAILS=static` in Boiler's environment turns OS enforcement off on every platform and falls back to the source scan plus helper checks.
+
+Limits that hold on macOS and Linux:
+
+- `--read-only` and `--dry-run` do not restrict the network, loopback included, so a local or remote service could still change things on the script's behalf. Add `--no-net` when that matters.
+- `--no-net` alone does not restrict file writes.
+- Other effects are not restricted, for example sending signals to your other processes, other local IPC, or printing text to your other terminals. The rails are a filesystem-write and network boundary, not a hardened jail.
+- Files the caller already opened for the script (for example stdout redirected to a file) stay writable.
+
+The rails cover Rust scripts only. Combining them with `--py` (or `lang: "python"`) is refused, because Python runs outside them. `boiler plate` runs take no rails.
 
 Always review third-party plates and scripts (`boiler plate show <name>`) before running them without safety flags.

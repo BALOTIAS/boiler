@@ -25,7 +25,7 @@ Boiler (`boiler`, `boil`, `bl`) gives CLI workflows and AI coding assistants pre
 - **Zero setup:** Open spreadsheets, PowerPoint, PDFs, Word docs, server logs, CSV/JSON/YAML, HTTP endpoints, and SQLite directly (`74` bundled crates, `170` helpers).
 - **Preheated speed:** `0.20 ms` warm MCP execution (`2.84 ms` CLI daemon, `~137 ms` cold), up to `14.6×` faster than Python on large files.
 - **Lower AI bills:** Direct file SQL and automatic output compaction (coexists cleanly with [`rtk`](https://github.com/rtk-ai/rtk)) made a 5-task agent workflow `4%` to `16.4%` cheaper on the same model (Fable, `36 / 36` checks with and without Boiler). Separately, Sonnet with Boiler ran it for `$0.51` against `$3.30` for vanilla Fable (`-84.5%`, `33 / 36` checks). Most of that gap is the lower model price. Savings are tracked across `run`, `mem`, `plate`, and `exec` via `boiler gain`.
-- **Safe & compounding:** Run untrusted scripts with `--read-only`, `--dry-run` (diff preview), or `--no-net`, and save reusable **plates** in `.boiler/plates/` (`boiler plate install starter`, or `boiler tool` alias).
+- **Safe & compounding:** Contain scripts with `--read-only`, `--dry-run` (diff preview), or `--no-net` (enforced by the OS sandbox on macOS and Linux, by source and helper checks on Windows), and save reusable **plates** in `.boiler/plates/` (`boiler plate install starter`, or `boiler tool` alias).
 
 ## Quick Start
 
@@ -48,7 +48,7 @@ irm https://boiler.sh/install.ps1 | iex
 
 The installers verify the download against the release's `SHA256SUMS.txt`. `boiler run` compiles and links scripts natively, so it needs a C toolchain:
 - **macOS:** Xcode Command Line Tools (`xcode-select --install`).
-- **Linux:** glibc 2.34 or newer and a C toolchain (`build-essential` on Debian/Ubuntu, `gcc` + `glibc-devel` on Fedora/RHEL). Alpine and other musl-only systems are not supported yet.
+- **Linux:** glibc 2.34 or newer and a C toolchain (`build-essential` on Debian/Ubuntu, `gcc` + `glibc-devel` on Fedora/RHEL). Alpine and other musl-only systems are not supported yet. The safety rails need Linux 5.13 or newer (Landlock).
 - **Windows:** MSVC Build Tools ("Desktop development with C++") and [rustup](https://rustup.rs) with the Rust version named in `manifest.json` next to `boiler.exe` (the installer prints the `rustup toolchain install` command).
 
 **Upgrading:** run `boiler update`; it re-runs the release installer into the folder boiler is installed in. From 0.1.0, re-run the install command above once instead (0.1.0 has no `boiler update`). On Windows, re-run the PowerShell install command (a running `.exe` cannot replace itself). On an interactive terminal boiler checks for a new release at most once a day in the background and asks `Update now? [Y/n]`; a "no" is remembered for 24 hours. It never checks or prompts outside a terminal, in `boiler mcp`, `boiler hook` or `boiler exec`, in CI, or with `BOILER_NO_UPDATE_CHECK=1`. `boiler setup --auto` installs the toolchain bundle matching the CLI's own version, and `boiler doctor` shows a line when an update is available.

@@ -24,6 +24,9 @@ CARGO_TARGET_DIR="$PWD/target/prelude" \
   RUSTFLAGS="-C prefer-dynamic -C link-arg=-Wl,-rpath,$SYSROOT_LIB" \
   cargo test -p boiler_prelude
 
+# To test Linux from a Mac (Docker, leaves the host's target/ alone)
+bash scripts/linux-test.sh
+
 # 4. Formatting & linting (must pass with 0 warnings)
 cargo fmt --all -- --check
 cargo clippy -p boiler_cli -p boiler_worker --all-targets -- -D warnings

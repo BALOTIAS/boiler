@@ -55,10 +55,11 @@ boiler/
 
 ### Phase 3 — Zero-Prerequisite Installer, Safety Rails, Compaction & Telemetry
 - [x] Self-contained private toolchain installer (`boiler setup --auto`) and multi-OS release installers (`install.sh` / `install.ps1` with `SHA256SUMS.txt`).
-- [x] Defense-in-depth safety rails (`--read-only`, `--dry-run`, `--no-net`) enforced statically and at runtime.
+- [x] Safety rails (`--read-only`, `--dry-run`, `--no-net`): a source scan plus helper checks on every platform, and an OS sandbox around the script and every process it starts on macOS (Seatbelt) and Linux (Landlock + seccomp).
 - [x] Zero-compile resident SQLite (`boiler mem` / `boiler_mem --session <name>`) with `fs:`, `text:`, `pptx:`, `logs:`, `pdf:`, `docx:`, `env:`, `xlsx@*`, multi-query JSON reports, and `.svg` charts.
 - [x] RTK-compatible output compaction (`boiler exec`, `boiler gain`, opt-in `boiler hook`) and Local Code Mode (`boiler upstream` + `mcp_call`).
 
 ## Next / Future Exploration
-- [ ] **Remote HTTP/SSE MCP transport & workspace sandboxing:** Optional containerized or Seatbelt/Landlock profiles for multi-tenant plate execution.
+- [ ] **OS-enforced safety rails on Windows:** to match the macOS and Linux sandboxes.
+- [ ] **Remote HTTP/SSE MCP transport & workspace sandboxing:** Optional containerized profiles for multi-tenant plate execution.
 - [ ] **Optional in-process `rustc_driver` + Cranelift JIT:** Replace per-edit `rustc` + `cc` process spawns with resident JIT once nightly `rustc_codegen_cranelift` toolchain bundling stabilizes.

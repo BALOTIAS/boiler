@@ -4,6 +4,8 @@ mod heal;
 mod hook;
 mod mcp;
 mod packs;
+#[cfg(target_os = "linux")]
+mod rails_linux;
 mod runner;
 mod setup;
 mod tools;
@@ -200,6 +202,9 @@ fn cmd_run(args: &[String]) -> Result<()> {
         || !py_packages.is_empty()
         || snippet_path.as_deref().is_some_and(|p| p.ends_with(".py"));
     if is_py {
+        if read_only || no_net || dry_run {
+            bail!("--read-only, --no-net and --dry-run are not supported for Python runs");
+        }
         let (code_or_file, is_inline, stdin_data) = if let Some(code) = inline_code {
             (code, true, None)
         } else if let Some(ref p) = snippet_path {
@@ -3545,6 +3550,11 @@ fn main() -> Result<()> {
     if args.is_empty() {
         print_help();
         return Ok(());
+    }
+    // Internal: the runner's wrapper for rail-flagged runs. Before anything that might write.
+    #[cfg(target_os = "linux")]
+    if args[0] == "__rails-exec" {
+        rails_linux::rails_exec(&args[1..]);
     }
     update::maybe_prompt(&args);
     match args[0].as_str() {

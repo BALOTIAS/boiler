@@ -3602,6 +3602,275 @@ fn test_safety_rails_starter_tools_named_mem_sessions_and_universal_gain() {
     assert!(kinds.iter().any(|k| k["kind"] == "run"), "{gain_v}");
 }
 
+/// The static scan in `check_safety_policy` matches source text, so an aliased `Command` or a
+/// bundled crate that opens files gets past it. On macOS and Linux the run is confined by the OS
+/// sandbox (Seatbelt, or Landlock + seccomp).
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn test_rails_are_enforced_by_the_os_sandbox() {
+    let dir = TempDir::new("rails_os_sandbox");
+
+    // --read-only: a child process spawned through an alias cannot write.
+    let touched = dir.path().join("touched.txt");
+    let out = boiler_cmd(&dir)
+        .args([
+            "run",
+            "--read-only",
+            "-e",
+            r#"use std::process::Command as C; let st = C::new("touch").arg("touched.txt").status()?; println!("touch_ok={}", st.success());"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("touch_ok=false"),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!touched.exists(), "--read-only let a child process write");
+
+    // --read-only and --dry-run: a bundled crate that creates files cannot write either.
+    for rail in ["--read-only", "--dry-run"] {
+        let out = boiler_cmd(&dir)
+            .args([
+                "run",
+                rail,
+                "-e",
+                r#"let c = rusqlite::Connection::open("made.db")?; c.execute_batch("CREATE TABLE t(x)")?;"#,
+            ])
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{rail} let rusqlite create a file");
+        assert!(!dir.path().join("made.db").exists(), "{rail} left made.db");
+    }
+
+    // --read-only still reads, runs git-style child processes, and exits cleanly.
+    let out = boiler_cmd(&dir)
+        .args([
+            "run",
+            "--read-only",
+            "-e",
+            r#"use std::process::Command as C; let o = C::new("/bin/ls").arg("/").output()?; println!("ls_ok={}", o.status.success());"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("ls_ok=true"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // --no-net: a child process cannot connect, not even to loopback. Without the rail it can.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let code = format!(
+        r#"use std::process::Command as C; let st = C::new("bash").args(["-c", ": </dev/tcp/127.0.0.1/{port}"]).status()?; println!("connected={{}}", st.success());"#
+    );
+    let open = boiler_cmd(&dir)
+        .args(["run", "-e", &code])
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&open.stdout).contains("connected=true"),
+        "control run could not reach the test listener: {}",
+        String::from_utf8_lossy(&open.stderr)
+    );
+    let shut = boiler_cmd(&dir)
+        .args(["run", "--no-net", "-e", &code])
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&shut.stdout).contains("connected=false"),
+        "--no-net let a child process connect: stdout={} stderr={}",
+        String::from_utf8_lossy(&shut.stdout),
+        String::from_utf8_lossy(&shut.stderr)
+    );
+    drop(listener);
+
+    // BOILER_RAILS=static is the documented escape hatch: back to the source scan only, which the
+    // aliased child process gets past.
+    let out = boiler_cmd(&dir)
+        .env("BOILER_RAILS", "static")
+        .args([
+            "run",
+            "--read-only",
+            "-e",
+            r#"use std::process::Command as C; let st = C::new("touch").arg("touched.txt").status()?; println!("touch_ok={}", st.success());"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("touch_ok=true") && touched.exists(),
+        "BOILER_RAILS=static still sandboxed: stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// TIOCSTI pushes keystrokes into the controlling terminal, which the user's unsandboxed shell
+/// would then run. `script` gives the run a pty as controlling terminal. macOS only: Linux 6.2+
+/// with `dev.tty.legacy_tiocsti=0` already refuses it without CAP_SYS_ADMIN, so a control run
+/// cannot succeed there (the Linux rule is checked by hand with `--cap-add SYS_ADMIN`).
+#[cfg(target_os = "macos")]
+#[test]
+fn test_rails_block_terminal_input_injection() {
+    let dir = TempDir::new("rails_tiocsti");
+    let code = r#"extern "C" { fn ioctl(fd: i32, req: u64, ...) -> i32; } use std::os::fd::AsRawFd; let t = std::fs::File::open("/dev/tty")?; let c = b'x'; let r = unsafe { ioctl(t.as_raw_fd(), 0x8001_7472, &c as *const u8) }; println!("sti={r}");"#;
+    let base = boiler_cmd(&dir);
+    let run = |rail: Option<&str>| {
+        let out = Command::new("script")
+            .current_dir(dir.path())
+            .envs(base.get_envs().filter_map(|(k, v)| Some((k, v?))))
+            // The warm worker has no controlling terminal; run the script as a real child.
+            .env("BOILER_NO_WORKER", "1")
+            .args(["-q", "/dev/null", boiler_bin(), "run"])
+            .args(rail)
+            .args(["-e", code])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let open = run(None);
+    assert!(
+        open.contains("sti=0"),
+        "control run could not inject: {open}"
+    );
+    for rail in ["--read-only", "--dry-run", "--no-net"] {
+        let shut = run(Some(rail));
+        assert!(shut.contains("sti=-1"), "{rail} allowed TIOCSTI: {shut}");
+    }
+}
+
+/// Linux-only rules: seccomp covers what Landlock does not (metadata, AF_UNIX, every socket under
+/// `--no-net`), and the allowed writes (device files, the telemetry file) keep working.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_rails_linux_seccomp_rules_and_allowed_writes() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new("rails_linux");
+    let stdout = |o: &std::process::Output| String::from_utf8_lossy(&o.stdout).into_owned();
+    let run = |rail: Option<&str>, code: &str| {
+        let mut cmd = boiler_cmd(&dir);
+        cmd.arg("run");
+        cmd.args(rail);
+        let out = cmd.args(["-e", code]).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{rail:?} {code}: stdout={} stderr={}",
+            stdout(&out),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        stdout(&out)
+    };
+
+    // chmod of an existing file is refused under --read-only.
+    let f = dir.path().join("mode.txt");
+    fs::write(&f, "x").unwrap();
+    fs::set_permissions(&f, fs::Permissions::from_mode(0o644)).unwrap();
+    let chmod = r#"use std::os::unix::fs::PermissionsExt; let r = std::fs::set_permissions("mode.txt", std::fs::Permissions::from_mode(0o600)); println!("chmod_ok={}", r.is_ok());"#;
+    assert!(run(Some("--read-only"), chmod).contains("chmod_ok=false"));
+    assert_eq!(
+        fs::metadata(&f).unwrap().permissions().mode() & 0o777,
+        0o644
+    );
+
+    // AF_UNIX connect is refused under --read-only (socketpair still works); allowed without it.
+    let _listener = std::os::unix::net::UnixListener::bind(dir.path().join("s.sock")).unwrap();
+    let unix = r#"use std::os::unix::net::UnixStream as U; println!("unix_ok={} pair_ok={}", U::connect("s.sock").is_ok(), U::pair().is_ok());"#;
+    assert!(run(None, unix).contains("unix_ok=true pair_ok=true"));
+    assert!(run(Some("--read-only"), unix).contains("unix_ok=false pair_ok=true"));
+
+    // --no-net refuses TCP and UDP sockets, loopback included. Without it both work.
+    let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = tcp.local_addr().unwrap().port();
+    let net = format!(
+        r#"use std::process::Command as C; let ok = |p: &str| C::new("bash").args(["-c", &format!(": </dev/{{p}}/127.0.0.1/{port}")]).status().map(|s| s.success()).unwrap_or(false); println!("tcp={{}} udp={{}}", ok("tcp"), ok("udp"));"#
+    );
+    assert!(run(None, &net).contains("tcp=true udp=true"));
+    assert!(run(Some("--no-net"), &net).contains("tcp=false udp=false"));
+
+    // Writing /dev/null is allowed under --read-only.
+    let devnull = r#"use std::io::Write; use std::fs::File as F; let r = F::options().write(true).open("/dev/null").and_then(|mut f| f.write_all(b"x")); println!("devnull_ok={}", r.is_ok());"#;
+    assert!(run(Some("--read-only"), devnull).contains("devnull_ok=true"));
+
+    // A --read-only run still reports the bytes it read: the telemetry file stayed writable.
+    fs::write(dir.path().join("big.txt"), "y".repeat(50_000)).unwrap();
+    run(Some("--read-only"), r#"let _ = read("big.txt")?;"#);
+    let gain = fs::read_to_string(dir.path().join(".boiler_cache/gain.jsonl")).unwrap();
+    let last: Value = serde_json::from_str(gain.lines().last().unwrap()).unwrap();
+    assert!(last["raw_bytes"].as_u64().unwrap() >= 50_000, "{last}");
+
+    // Inode flags (chattr) are refused under --read-only. Skipped where the filesystem or the
+    // chattr binary does not support them, which the control run shows.
+    let chattr = |flag: &str| {
+        format!(
+            r#"use std::process::Command as C; println!("chattr_ok={{}}", C::new("chattr").args(["{flag}", "mode.txt"]).status().map(|s| s.success()).unwrap_or(false));"#
+        )
+    };
+    if run(None, &chattr("+d")).contains("chattr_ok=true") {
+        assert!(run(None, &chattr("-d")).contains("chattr_ok=true"));
+        assert!(run(Some("--read-only"), &chattr("+d")).contains("chattr_ok=false"));
+        let lsattr = Command::new("lsattr").arg(&f).output().unwrap();
+        let flags = String::from_utf8_lossy(&lsattr.stdout);
+        assert!(!flags.split(' ').next().unwrap().contains('d'), "{flags}");
+    } else {
+        eprintln!("skipping chattr case: inode flags unsupported here");
+    }
+
+    // Every rail enters a Landlock domain, so even --no-net cannot write another same-user
+    // process's memory (which could then do the network I/O). The target opts in to Yama's
+    // ptrace_scope=1 so that only Landlock can make the difference against the control run.
+    let scope = fs::read_to_string("/proc/sys/kernel/yama/ptrace_scope").unwrap_or_default();
+    if scope.trim().parse::<u32>().unwrap_or(0) < 2 {
+        use std::os::unix::process::CommandExt;
+        let mut cmd = Command::new("sleep");
+        cmd.arg("30");
+        // SAFETY: prctl with integer arguments only; errors (no Yama) are ignored.
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::prctl(libc::PR_SET_PTRACER, libc::PR_SET_PTRACER_ANY, 0, 0, 0);
+                Ok(())
+            });
+        }
+        let mut target = cmd.spawn().unwrap();
+        let mem = format!(
+            r#"use std::fs::File as F; println!("mem_ok={{}}", F::options().read(true).write(true).open("/proc/{}/mem").is_ok());"#,
+            target.id()
+        );
+        let open = run(None, &mem);
+        let shut = run(Some("--no-net"), &mem);
+        let _ = target.kill();
+        let _ = target.wait();
+        assert!(open.contains("mem_ok=true"), "control run: {open}");
+        assert!(shut.contains("mem_ok=false"), "--no-net: {shut}");
+    } else {
+        eprintln!(
+            "skipping /proc/<pid>/mem case: ptrace_scope={}",
+            scope.trim()
+        );
+    }
+}
+
+/// Python runs through `python3` / `uv`, which the rails do not cover: refuse instead of ignoring.
+#[test]
+fn test_rails_are_refused_for_python() {
+    let dir = TempDir::new("rails_python");
+    for rail in ["--read-only", "--no-net", "--dry-run"] {
+        let out = boiler_cmd(&dir)
+            .args(["run", "--py", rail, "-e", "open('x.txt', 'w').write('x')"])
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{rail} was accepted with --py");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("not supported for Python"),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!dir.path().join("x.txt").exists());
+    }
+}
+
 #[test]
 fn test_extra_batteries_and_watch_once() {
     let dir = TempDir::new("batteries_watch");

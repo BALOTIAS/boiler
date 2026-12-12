@@ -459,7 +459,7 @@ write_json(".boiler_cache/bundle_audit.json", &amp;json!({
 
             <div role="tabpanel" id="panel-heal" aria-labelledby="tab-heal" hidden="until-found">
               <div class="panel-inner">
-                <p class="panel-summary">Common typos like omitted imports or missing mutability heal automatically, while <code>--read-only</code>, <code>--dry-run</code>, and <code>--no-net</code> keep untrusted scripts contained.</p>
+                <p class="panel-summary">Common typos like omitted imports or missing mutability heal automatically, while <code>--read-only</code>, <code>--dry-run</code>, and <code>--no-net</code> confine a script and every process it starts with the OS sandbox on macOS and Linux, and with source and helper checks on Windows.</p>
                 <div class="code-wrap">
                   <div class="code-topbar">
                     <span>messy_first_draft.boiler.rs</span>
@@ -1029,7 +1029,7 @@ println!("median={}B p95={}B", stats["p50"], stats["p95"]);</code></pre>
           </details>
           <details name="faq">
             <summary>Does my company data leave my computer? <span class="faq-plus" aria-hidden="true">+</span></summary>
-            <div class="faq-body">All file parsing, SQLite queries, and output compaction run locally on your machine. Only the compact answer you choose to share reaches your AI assistant, and <code>--no-net</code> blocks network access whenever required.</div>
+            <div class="faq-body">All file parsing, SQLite queries, and output compaction run locally on your machine. Only the compact answer you choose to share reaches your AI assistant, and <code>--no-net</code> cuts network access at the OS sandbox on macOS and Linux, with source and helper checks on Windows.</div>
           </details>
           <details name="faq">
             <summary>How much does it lower my AI bill? <span class="faq-plus" aria-hidden="true">+</span></summary>

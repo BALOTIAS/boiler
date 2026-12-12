@@ -2471,7 +2471,88 @@ where
         conn.execute_batch(
             "PRAGMA journal_mode=WAL; PRAGMA synchronous=OFF; PRAGMA mmap_size=268435456;",
         )?;
-        f(&mut conn)
+        // Each CLI call opens a new connection, so the session remembers its ATTACHed databases.
+        let attached = dir.join("attached.json");
+        let notes = reattach_session_dbs(&conn, &attached);
+        let res = f(&mut conn);
+        remember_session_dbs(&conn, &attached);
+        if notes.is_empty() {
+            return res;
+        }
+        let notes = notes.join("\n");
+        match res {
+            Ok(v) => {
+                eprintln!("{notes}");
+                Ok(v)
+            }
+            Err(e) => Err(e.context(notes)),
+        }
+    }
+}
+
+/// Re-attach the databases a disk-backed session remembered (`[alias, absolute path, read-only]`).
+/// A file that is gone is not attached (SQLite would create an empty one); the returned notes name
+/// it, and the session forgets it once this call ends.
+fn reattach_session_dbs(conn: &rusqlite::Connection, list: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read(list)
+        .map_err(anyhow::Error::from)
+        .and_then(|b| Ok(serde_json::from_slice::<Vec<(String, String, bool)>>(&b)?))
+    else {
+        return Vec::new();
+    };
+    let mut notes = Vec::new();
+    for (alias, path, read_only) in entries {
+        if !Path::new(&path).is_file() {
+            notes.push(format!(
+                "attached database `{alias}` ({path}) no longer exists: it is not attached and the session forgets it; ATTACH it again once the file is back"
+            ));
+            continue;
+        }
+        let target = if read_only {
+            let p = path.replace('\\', "/");
+            let p = if p.starts_with('/') {
+                p
+            } else {
+                format!("/{p}")
+            };
+            let p = p
+                .replace('%', "%25")
+                .replace('?', "%3f")
+                .replace('#', "%23");
+            format!("file:{p}?mode=ro")
+        } else {
+            path.clone()
+        };
+        if let Err(e) = conn.execute("ATTACH DATABASE ?1 AS ?2", [&target, &alias]) {
+            notes.push(format!(
+                "could not re-attach database `{alias}` ({path}): {e}; the session forgets it"
+            ));
+        }
+    }
+    notes
+}
+
+/// Save the connection's attached databases (`PRAGMA database_list`, which gives absolute paths)
+/// so the next call re-attaches them. In-memory and temporary attachments are not kept.
+fn remember_session_dbs(conn: &rusqlite::Connection, list: &Path) {
+    let dbs: Vec<(String, String, bool)> = conn
+        .prepare("PRAGMA database_list")
+        .and_then(|mut s| {
+            s.query_map([], |r| Ok((r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(name, file)| name != "main" && name != "temp" && !file.is_empty())
+        .map(|(name, file)| {
+            let ro = conn.is_readonly(name.as_str()).unwrap_or(false);
+            (name, file, ro)
+        })
+        .collect();
+    if dbs.is_empty() {
+        let _ = fs::remove_file(list);
+    } else if let Ok(json) = serde_json::to_vec(&dbs) {
+        let _ = fs::write(list, json);
     }
 }
 
@@ -2601,6 +2682,50 @@ pub fn mem_sql_exec(sql: &str) -> Result<usize> {
         let after = conn.total_changes();
         Ok(after.saturating_sub(before) as usize)
     })
+}
+
+/// `boiler mem sql` / MCP `boiler_mem`: run `sql` statement by statement, split by SQLite itself
+/// (a `;` inside a string literal, comment or trigger body stays in its statement). Returns
+/// `{"rows": [...]}` from the last statement that produces a result set, or `{"affected": n}`
+/// (rows changed by the whole batch) when no statement does.
+#[doc(hidden)]
+pub fn mem_sql_run(sql: &str) -> Result<Value> {
+    use rusqlite::fallible_iterator::FallibleIterator;
+    let mut wrote = false;
+    let res = with_mem_conn(|conn| {
+        let conn: &rusqlite::Connection = conn;
+        let err = |e| sql_error(conn, "mem sql", e);
+        let before = conn.total_changes();
+        let mut last_rows = None;
+        let mut batch = rusqlite::Batch::new(conn, sql);
+        while let Some(mut stmt) = batch.next().map_err(err)? {
+            wrote |= !stmt.readonly();
+            if stmt.column_count() == 0 {
+                stmt.execute([]).map_err(err)?;
+                continue;
+            }
+            let cols: Vec<String> = stmt.column_names().map(str::to_string).collect();
+            let mut out = Vec::new();
+            let mut rows = stmt.query([]).map_err(err)?;
+            while let Some(row) = rows.next().map_err(err)? {
+                let mut obj = serde_json::Map::with_capacity(cols.len());
+                for (idx, name) in cols.iter().enumerate() {
+                    obj.insert(name.clone(), sqlite_val_to_json(row.get_ref(idx)?));
+                }
+                out.push(Value::Object(obj));
+            }
+            last_rows = Some(out);
+        }
+        Ok(match last_rows {
+            Some(rows) => serde_json::json!({ "rows": rows }),
+            None => serde_json::json!({ "affected": conn.total_changes().saturating_sub(before) }),
+        })
+    });
+    // A write may replace a table loaded from a file, so the next load re-reads it.
+    if wrote {
+        clear_loaded_file_cache();
+    }
+    res
 }
 
 fn sqlite_val_to_json(v: rusqlite::types::ValueRef<'_>) -> Value {
@@ -3332,12 +3457,14 @@ fn mem_sql_load_pptx(table: &str, spec: &str) -> Result<usize> {
     let rows: Result<Vec<Vec<rusqlite::types::Value>>> = files
         .par_iter()
         .map(|p| {
-            let slides_vec = pptx_slides(p)?;
+            let slides_vec = pptx_read(p, true)?;
             let slide_count = slides_vec.len() as i64;
-            let content = slides_vec
+            let content = pptx_format(&slides_vec, false);
+            let notes = slides_vec
                 .iter()
                 .enumerate()
-                .map(|(i, s)| format!("--- Slide {} ---\n{}", i + 1, s))
+                .filter(|(_, (_, n))| !n.is_empty())
+                .map(|(i, (_, n))| format!("--- Slide {} notes ---\n{}", i + 1, n))
                 .collect::<Vec<_>>()
                 .join("\n\n");
             let bytes = fs::metadata(p)
@@ -3354,13 +3481,14 @@ fn mem_sql_load_pptx(table: &str, spec: &str) -> Result<usize> {
                 rusqlite::types::Value::Integer(slide_count),
                 rusqlite::types::Value::Integer(bytes),
                 rusqlite::types::Value::Text(content),
+                rusqlite::types::Value::Text(notes),
             ])
         })
         .collect();
     let rows = rows?;
     bulk_insert_sqlite_rows(
         table,
-        &["path", "name", "slides", "bytes", "content"],
+        &["path", "name", "slides", "bytes", "content", "notes"],
         &rows,
     )
 }
@@ -5179,56 +5307,196 @@ fn extract_xml_runs_text(xml: &str, err_ctx: &str) -> Result<String> {
     Ok(out)
 }
 
-/// Extract slide-by-slide plain text from a PowerPoint `.pptx` file via bundled `zip` + `quick_xml`.
-pub fn pptx_slides(path: impl AsRef<Path>) -> Result<Vec<String>> {
-    let p = path.as_ref();
+/// Resolve an OPC relationship target against the folder of its source part (`ppt/slides` +
+/// `../notesSlides/notesSlide2.xml` -> `ppt/notesSlides/notesSlide2.xml`); `/`-rooted targets are absolute.
+fn opc_resolve(base_dir: &str, target: &str) -> String {
+    let mut parts: Vec<&str> = match target.strip_prefix('/') {
+        Some(_) => Vec::new(),
+        None => base_dir.split('/').filter(|s| !s.is_empty()).collect(),
+    };
+    for seg in target.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            s => parts.push(s),
+        }
+    }
+    parts.join("/")
+}
+
+fn zip_entry_string<R: Read + io::Seek>(
+    archive: &mut zip::ZipArchive<R>,
+    name: &str,
+) -> Option<String> {
+    let mut entry = archive.by_name(name).ok()?;
+    let mut s = String::new();
+    entry.read_to_string(&mut s).ok()?;
+    Some(s)
+}
+
+/// `(Id, Type, resolved target)` of each internal relationship in an OPC `.rels` part.
+fn opc_rels(rels_xml: &str, base_dir: &str) -> Vec<(String, String, String)> {
+    let Ok(doc) = roxmltree::Document::parse(rels_xml) else {
+        return Vec::new();
+    };
+    doc.descendants()
+        .filter(|n| n.tag_name().name() == "Relationship")
+        .filter(|n| n.attribute("TargetMode") != Some("External"))
+        .filter_map(|n| {
+            Some((
+                n.attribute("Id")?.to_string(),
+                n.attribute("Type").unwrap_or("").to_string(),
+                opc_resolve(base_dir, n.attribute("Target")?),
+            ))
+        })
+        .collect()
+}
+
+/// Slide part names in presentation order (`ppt/presentation.xml` `sldIdLst`), or `None` when the deck has no usable
+/// presentation part (hand-built archives), in which case callers fall back to `slideN.xml` number order.
+fn pptx_slide_order<R: Read + io::Seek>(archive: &mut zip::ZipArchive<R>) -> Option<Vec<String>> {
+    let pres = zip_entry_string(archive, "ppt/presentation.xml")?;
+    let rels = opc_rels(
+        &zip_entry_string(archive, "ppt/_rels/presentation.xml.rels")?,
+        "ppt",
+    );
+    let doc = roxmltree::Document::parse(&pres).ok()?;
+    let r_ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let order: Vec<String> = doc
+        .descendants()
+        .filter(|n| n.tag_name().name() == "sldId")
+        .filter_map(|n| {
+            let rid = n.attribute((r_ns, "id"))?;
+            rels.iter()
+                .find(|(id, _, _)| id == rid)
+                .map(|(_, _, t)| t.clone())
+        })
+        // A dangling `sldId` (no such part) is skipped, as the old file-name scan never saw it.
+        .filter(|t| archive.index_for_name(t).is_some())
+        .collect();
+    (!order.is_empty()).then_some(order)
+}
+
+/// Text of the body placeholder(s) of a notes slide: skips the slide image and the slide number / date / footer fields.
+fn pptx_notes_body_text(xml: &str) -> Result<String> {
+    let doc = roxmltree::Document::parse(xml).context("failed to parse notes slide XML")?;
+    let mut out = Vec::new();
+    for sp in doc.descendants().filter(|n| n.tag_name().name() == "sp") {
+        let is_body = sp
+            .descendants()
+            .any(|n| n.tag_name().name() == "ph" && n.attribute("type") == Some("body"));
+        let body = sp.children().find(|n| n.tag_name().name() == "txBody");
+        if let (true, Some(body)) = (is_body, body) {
+            let text = extract_xml_runs_text(&xml[body.range()], "failed to parse notes text")?;
+            let text = text.trim();
+            if !text.is_empty() {
+                out.push(text.to_string());
+            }
+        }
+    }
+    Ok(out.join("\n"))
+}
+
+/// `(slide text, speaker notes)` per slide in presentation order; notes are read only when `with_notes`.
+fn pptx_read(p: &Path, with_notes: bool) -> Result<Vec<(String, String)>> {
     let file = fs::File::open(p).with_context(|| format!("failed to open {}", p.display()))?;
     let mut archive = zip::ZipArchive::new(file)
         .with_context(|| format!("invalid zip archive {}", p.display()))?;
 
-    let mut slide_entries: Vec<(usize, String)> = Vec::new();
-    for i in 0..archive.len() {
-        if let Ok(entry) = archive.by_index(i) {
-            if let Ok(name_cow) = entry.name() {
-                let name = name_cow.into_owned();
-                if let Some(rest) = name.strip_prefix("ppt/slides/slide") {
-                    if let Some(num_str) = rest.strip_suffix(".xml") {
-                        if let Ok(num) = num_str.parse::<usize>() {
-                            slide_entries.push((num, name));
-                        }
-                    }
-                }
-            }
+    let slide_names = match pptx_slide_order(&mut archive) {
+        Some(order) => order,
+        None => {
+            let mut numbered: Vec<(usize, String)> = archive
+                .file_names()
+                .filter_map(|name| {
+                    let name = name.ok()?;
+                    let num = name
+                        .strip_prefix("ppt/slides/slide")?
+                        .strip_suffix(".xml")?
+                        .parse::<usize>()
+                        .ok()?;
+                    Some((num, name.into_owned()))
+                })
+                .collect();
+            numbered.sort_by_key(|(n, _)| *n);
+            numbered.into_iter().map(|(_, name)| name).collect()
         }
-    }
-    slide_entries.sort_by_key(|(n, _)| *n);
+    };
 
     let mut total_bytes = 0usize;
-    let mut out = Vec::with_capacity(slide_entries.len());
-    for (_, name) in slide_entries {
-        let mut entry = archive.by_name(&name)?;
-        let mut xml = String::new();
-        entry.read_to_string(&mut xml)?;
+    let mut out = Vec::with_capacity(slide_names.len());
+    for name in slide_names {
+        let xml = {
+            let mut entry = archive
+                .by_name(&name)
+                .with_context(|| format!("missing slide part {name} in {}", p.display()))?;
+            let mut xml = String::new();
+            entry.read_to_string(&mut xml)?;
+            xml
+        };
         total_bytes += xml.len();
-        out.push(
-            extract_xml_runs_text(&xml, "failed to parse slide XML")?
-                .trim()
-                .to_string(),
-        );
+        let text = extract_xml_runs_text(&xml, "failed to parse slide XML")?
+            .trim()
+            .to_string();
+
+        let mut notes = String::new();
+        if with_notes {
+            let (dir, file_name) = name.rsplit_once('/').unwrap_or(("", name.as_str()));
+            let rels_xml = zip_entry_string(&mut archive, &format!("{dir}/_rels/{file_name}.rels"));
+            let notes_part = rels_xml.and_then(|r| {
+                opc_rels(&r, dir)
+                    .into_iter()
+                    .find(|(_, ty, _)| ty.ends_with("/notesSlide"))
+                    .map(|(_, _, target)| target)
+            });
+            if let Some(notes_xml) = notes_part.and_then(|t| zip_entry_string(&mut archive, &t)) {
+                total_bytes += notes_xml.len();
+                notes = pptx_notes_body_text(&notes_xml)?;
+            }
+        }
+        out.push((text, notes));
     }
     __boiler_record_read(total_bytes);
     Ok(out)
 }
 
-/// Extract all slides from a PowerPoint `.pptx` file as formatted plain text.
-pub fn pptx_text(path: impl AsRef<Path>) -> Result<String> {
-    let slides = pptx_slides(path)?;
-    Ok(slides
+/// Extract slide-by-slide plain text from a PowerPoint `.pptx` file via bundled `zip` + `quick_xml`, in presentation order.
+pub fn pptx_slides(path: impl AsRef<Path>) -> Result<Vec<String>> {
+    Ok(pptx_read(path.as_ref(), false)?
         .into_iter()
+        .map(|(text, _)| text)
+        .collect())
+}
+
+/// Extract the speaker notes of each slide of a `.pptx` (aligned with `pptx_slides`, `""` for a slide without notes).
+pub fn pptx_notes(path: impl AsRef<Path>) -> Result<Vec<String>> {
+    Ok(pptx_read(path.as_ref(), true)?
+        .into_iter()
+        .map(|(_, notes)| notes)
+        .collect())
+}
+
+/// `--- Slide N ---` blocks; with `with_notes`, a `--- Slide N notes ---` block follows each slide that has notes.
+fn pptx_format(slides: &[(String, String)], with_notes: bool) -> String {
+    slides
+        .iter()
         .enumerate()
-        .map(|(i, s)| format!("--- Slide {} ---\n{}", i + 1, s))
+        .map(|(i, (text, notes))| {
+            let mut block = format!("--- Slide {} ---\n{}", i + 1, text);
+            if with_notes && !notes.is_empty() {
+                block.push_str(&format!("\n--- Slide {} notes ---\n{}", i + 1, notes));
+            }
+            block
+        })
         .collect::<Vec<_>>()
-        .join("\n\n"))
+        .join("\n\n")
+}
+
+/// Extract all slides from a PowerPoint `.pptx` file as formatted plain text, each followed by its speaker notes when it has any.
+pub fn pptx_text(path: impl AsRef<Path>) -> Result<String> {
+    Ok(pptx_format(&pptx_read(path.as_ref(), true)?, true))
 }
 
 /// Extract all `<table>` elements in HTML as a `Vec` of tables, each a `Vec<Vec<String>>` of trimmed cell texts.
@@ -7275,8 +7543,157 @@ mod tests {
             mem_sql_load_file("deck", format!("pptx:{}", pptx_path.display())).unwrap(),
             1
         );
-        let deck_q = mem_sql_query("SELECT slides, content FROM deck").unwrap();
+        let deck_q = mem_sql_query("SELECT slides, content, notes FROM deck").unwrap();
         assert_eq!(deck_q[0]["slides"], 2);
+        assert_eq!(deck_q[0]["notes"], "");
+
+        // Speaker notes + presentation order: presented order is slide3.xml, slide1.xml, slide2.xml
+        // (a reordered deck), and the notes part number differs from the slide number.
+        let notes_path = dir.join("notes.pptx");
+        {
+            use zip::write::SimpleFileOptions;
+            const NS: &str = r#"xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships""#;
+            const RELS: &str = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#;
+            const LAYOUT: &str = r#"<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>"#;
+            let slide = |t: &str| {
+                format!(
+                    r#"<p:sld {NS}><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>{t}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>"#
+                )
+            };
+            let notes_rel = |n: u32| {
+                format!(
+                    r#"{RELS}{LAYOUT}<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide{n}.xml"/></Relationships>"#
+                )
+            };
+            let ph = |id: u32, ty: &str, body: &str| {
+                format!(
+                    r#"<p:sp><p:nvSpPr><p:cNvPr id="{id}" name="{ty}"/><p:cNvSpPr/><p:nvPr><p:ph type="{ty}"/></p:nvPr></p:nvSpPr><p:spPr/>{body}</p:sp>"#
+                )
+            };
+            let notes = |paras: &[&str], num: u32| {
+                let ps: String = paras
+                    .iter()
+                    .map(|t| format!("<a:p><a:r><a:t>{t}</a:t></a:r></a:p>"))
+                    .collect();
+                format!(
+                    r#"<p:notes {NS}><p:cSld><p:spTree>{}{}{}</p:spTree></p:cSld></p:notes>"#,
+                    ph(2, "sldImg", ""),
+                    ph(3, "body", &format!("<p:txBody><a:bodyPr/>{ps}</p:txBody>")),
+                    ph(
+                        4,
+                        "sldNum",
+                        &format!(
+                            r#"<p:txBody><a:bodyPr/><a:p><a:fld id="{{B1}}" type="slidenum"><a:t>{num}</a:t></a:fld></a:p></p:txBody>"#
+                        )
+                    ),
+                )
+            };
+            let parts: Vec<(&str, String)> = vec![
+                (
+                    "ppt/presentation.xml",
+                    format!(
+                        r#"<p:presentation {NS}><p:sldIdLst><p:sldId id="256" r:id="rId9"/><p:sldId id="257" r:id="rId7"/><p:sldId id="258" r:id="rId8"/></p:sldIdLst></p:presentation>"#
+                    ),
+                ),
+                (
+                    "ppt/_rels/presentation.xml.rels",
+                    format!(
+                        r#"{RELS}<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="slideMasters/slideMaster1.xml"/><Relationship Id="rId7" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/><Relationship Id="rId8" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="/ppt/slides/slide2.xml"/><Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide3.xml"/></Relationships>"#
+                    ),
+                ),
+                ("ppt/slides/slide1.xml", slide("Middle")),
+                ("ppt/slides/slide2.xml", slide("Close")),
+                ("ppt/slides/slide3.xml", slide("Intro")),
+                (
+                    "ppt/slides/_rels/slide1.xml.rels",
+                    format!("{RELS}{LAYOUT}</Relationships>"),
+                ),
+                ("ppt/slides/_rels/slide2.xml.rels", notes_rel(1)),
+                ("ppt/slides/_rels/slide3.xml.rels", notes_rel(2)),
+                (
+                    "ppt/notesSlides/notesSlide1.xml",
+                    notes(&["First point", "Second point"], 3),
+                ),
+                (
+                    "ppt/notesSlides/notesSlide2.xml",
+                    notes(&["Say hello &amp; welcome"], 1),
+                ),
+            ];
+            let mut z = zip::ZipWriter::new(fs::File::create(&notes_path).unwrap());
+            for (name, body) in parts {
+                z.start_file(name, SimpleFileOptions::default()).unwrap();
+                z.write_all(body.as_bytes()).unwrap();
+            }
+            z.finish().unwrap();
+        }
+        assert_eq!(
+            pptx_slides(&notes_path).unwrap(),
+            vec!["Intro", "Middle", "Close"]
+        );
+        assert_eq!(
+            pptx_notes(&notes_path).unwrap(),
+            vec!["Say hello & welcome", "", "First point\nSecond point"]
+        );
+        assert_eq!(
+            pptx_text(&notes_path).unwrap(),
+            "--- Slide 1 ---\nIntro\n--- Slide 1 notes ---\nSay hello & welcome\n\n\
+             --- Slide 2 ---\nMiddle\n\n\
+             --- Slide 3 ---\nClose\n--- Slide 3 notes ---\nFirst point\nSecond point"
+        );
+        // A deck without notes parts gives one empty string per slide.
+        assert_eq!(pptx_notes(&pptx_path).unwrap(), vec!["", ""]);
+        mem_sql_load_file("notes_deck", format!("pptx:{}", notes_path.display())).unwrap();
+        let nq = mem_sql_query("SELECT slides, content, notes FROM notes_deck").unwrap();
+        assert_eq!(nq[0]["slides"], 3);
+        assert_eq!(
+            nq[0]["content"],
+            "--- Slide 1 ---\nIntro\n\n--- Slide 2 ---\nMiddle\n\n--- Slide 3 ---\nClose"
+        );
+        assert_eq!(
+            nq[0]["notes"],
+            "--- Slide 1 notes ---\nSay hello & welcome\n\n--- Slide 3 notes ---\nFirst point\nSecond point"
+        );
+
+        // `mem_sql_run`: SQLite splits the batch, so `;` in a literal or comment stays put; the
+        // last statement with a result set gives the rows, a batch without one gives `affected`.
+        let batch = mem_sql_run(
+            "CREATE TABLE semi(t TEXT); INSERT INTO semi VALUES ('a;b'); -- c;d\n\
+             CREATE TEMP TABLE tt AS SELECT t || ';' AS t FROM semi; SELECT t FROM tt",
+        )
+        .unwrap();
+        assert_eq!(batch, serde_json::json!({"rows": [{"t": "a;b;"}]}));
+        let writes = mem_sql_run("INSERT INTO semi VALUES ('x'); DELETE FROM semi").unwrap();
+        assert_eq!(writes, serde_json::json!({"affected": 3}));
+
+        // A disk session re-attaches what was ATTACHed on an earlier connection, read-only kept.
+        let ext = dir.join("ext;1.db");
+        let c = rusqlite::Connection::open(&ext).unwrap();
+        c.execute_batch("CREATE TABLE p(v INT); INSERT INTO p VALUES (7);")
+            .unwrap();
+        drop(c);
+        let uri = format!(
+            "file:{}?mode=ro",
+            ext.display().to_string().replace('?', "%3f")
+        );
+        mem_sql_run(&format!("ATTACH '{}' AS ext", ext.display())).unwrap();
+        mem_sql_run(&format!("ATTACH '{uri}' AS ro")).unwrap();
+        assert_eq!(
+            mem_sql_run("SELECT v FROM ext.p").unwrap(),
+            serde_json::json!({"rows": [{"v": 7}]})
+        );
+        let ro_err = mem_sql_run("INSERT INTO ro.p VALUES (1)").unwrap_err();
+        assert!(format!("{ro_err:#}").contains("readonly"), "{ro_err:#}");
+        mem_sql_run("DETACH ext").unwrap();
+        assert!(mem_sql_run("SELECT v FROM ext.p").is_err());
+        fs::remove_file(&ext).unwrap();
+        let miss = mem_sql_run("SELECT v FROM ro.p").unwrap_err();
+        let miss = format!("{miss:#}");
+        assert!(
+            miss.contains("attached database `ro`") && miss.contains("ext;1.db"),
+            "{miss}"
+        );
+        assert!(!ext.exists());
+        assert!(!sess_dir.join("attached.json").exists());
         TEST_WORKER_MODE_OVERRIDE.with(|c| c.set(None));
         TEST_SESSION_DIR_OVERRIDE.with(|c| *c.borrow_mut() = None);
 

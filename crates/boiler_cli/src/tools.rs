@@ -829,16 +829,15 @@ pub fn run_tool_with_env(
     Ok((code, timed_out, out, err, input_bytes))
 }
 
-/// Record a plate call: `input_bytes` read from files, `raw_b` output before compaction and
-/// `returned_b` output returned.
-pub fn record_plate_gain(name: &str, input_bytes: usize, raw_b: usize, returned_b: usize, ms: f64) {
+/// Record a plate call: `input_bytes` read from files and `output` as (before compaction,
+/// returned), or `None` when the output went straight to the terminal and was not measured.
+pub fn record_plate_gain(name: &str, input_bytes: usize, output: Option<(usize, usize)>, ms: f64) {
     crate::compact::record_gain_event(
         Path::new(".boiler_cache"),
         "plate",
         &format!("plate:{name}"),
         input_bytes,
-        raw_b,
-        returned_b,
+        output,
         ms,
         true,
     );
@@ -864,12 +863,11 @@ pub fn run_tool(
         capture_output,
         &[],
     )?;
-    let out_b = out.len();
+    // Without capture the plate writes to the terminal itself: its output size is unknown, not zero.
     record_plate_gain(
         name,
         input_bytes,
-        out_b,
-        out_b,
+        capture_output.then_some((out.len(), out.len())),
         start.elapsed().as_secs_f64() * 1000.0,
     );
     Ok((code, timed_out, out, err))

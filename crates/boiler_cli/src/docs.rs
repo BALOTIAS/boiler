@@ -223,6 +223,7 @@ pub const BUNDLED_HELPERS: &[&str] = &[
     "code_find_refs",
     "pptx_slides",
     "pptx_text",
+    "pptx_notes",
     "html_tables",
     "parse_log_line",
     "scan_secrets",
@@ -1239,15 +1240,15 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
         category: "boiler_mem SQL",
         name: "fts5",
         signature: "CREATE VIRTUAL TABLE ft USING fts5(name, content); INSERT INTO ft SELECT ...; ... WHERE ft MATCH 'q' ORDER BY rank",
-        summary: "FTS5 full-text search (bundled SQLite). Send the CREATE and INSERT as one multi-statement call (it returns `affected=<n>`, no rows), then query in a separate call. `snippet(ft, col, '[', ']', '...', 8)` and `bm25(ft)` work.",
+        summary: "FTS5 full-text search (bundled SQLite). Build and query in one call or several: a `sql` batch runs statement by statement and returns the rows of its last statement that returns rows, or `affected=<n>` when none does. `snippet(ft, col, '[', ']', '...', 8)` and `bm25(ft)` work.",
         example: r#"boiler mem --session s sql --load 'text:docs/*.md' "CREATE VIRTUAL TABLE ft USING fts5(name, content); INSERT INTO ft SELECT name, content FROM docs" && boiler mem --session s sql "SELECT name, snippet(ft, 1, '[', ']', '...', 8) FROM ft WHERE ft MATCH 'sqlite' ORDER BY rank""#,
     },
     DocEntry {
         category: "boiler_mem SQL",
         name: "attach",
         signature: "ATTACH DATABASE '<file.db>' AS ext  (then ext.<table>); 'file:<f>?mode=ro' for read-only",
-        summary: "Join a real SQLite file against loaded tables. Relative paths resolve from the working dir. MCP `boiler_mem` keeps the attachment across calls in the same MCP process. CLI `boiler mem sql` opens a new connection per call, so the attachment is gone on the next call and `sql` runs one statement or a whole batch that returns no rows; use MCP for ATTACH joins.",
-        example: r#"boiler_mem(action="sql", path="stock.csv", sql="ATTACH DATABASE 'ext.db' AS ext") then boiler_mem(action="sql", sql="SELECT s.sku, s.qty*p.usd FROM stock s JOIN ext.price p USING(sku)")"#,
+        summary: "Join a real SQLite file against loaded tables. A relative path resolves from the working dir of the call that runs ATTACH. The attachment lasts for the session: MCP `boiler_mem` and the CLI default session keep it on their open connection; a CLI session that opens a new connection per call (`--session <name>`, or the default session without the daemon) stores the alias, absolute path and read-only flag and re-attaches on every call. `DETACH ext` forgets it, `mem clear` forgets all; a stored file that no longer exists is named with its path in a message and forgotten, not recreated.",
+        example: r#"boiler mem --session s sql --load stock.csv "ATTACH DATABASE 'ext.db' AS ext" && boiler mem --session s sql "SELECT s.sku, s.qty*p.usd FROM stock s JOIN ext.price p USING(sku)""#,
     },
     DocEntry {
         category: "boiler_mem SQL",
@@ -1385,9 +1386,9 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
     },
     DocEntry {
         category: "Office, PDF & Docs",
-        name: "pptx_slides / pptx_text",
-        signature: "pptx_slides(path) -> Result<Vec<String>> | pptx_text(path) -> Result<String>",
-        summary: "Extract PowerPoint slide text from .pptx files (pure-Rust zip + quick_xml).",
+        name: "pptx_slides / pptx_notes / pptx_text",
+        signature: "pptx_slides(path) -> Result<Vec<String>> | pptx_notes(path) -> Result<Vec<String>> | pptx_text(path) -> Result<String>",
+        summary: "Read .pptx slides in presentation order (pure-Rust zip + quick_xml + roxmltree): slide text, speaker notes aligned with the slides (\"\" when a slide has none; body placeholder only, no slide number), or both as `--- Slide N ---` blocks with a `--- Slide N notes ---` block after each slide that has notes.",
         example: r#"println!("{}", pptx_text("deck.pptx")?);"#,
     },
     DocEntry {
@@ -1422,7 +1423,7 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
         category: "boiler_mem SQL",
         name: "pptx: / logs:",
         signature: "path=\"pptx:<file|glob>\" | path=\"logs:<file|glob>\"",
-        summary: "Load PowerPoint slides (slides, content) or parsed Nginx/JSON/Syslog rows (status, latency_ms, ip, msg) into SQLite.",
+        summary: "Load PowerPoint decks, one row per file (path, name, slides, bytes, content, notes: slide text and speaker notes as `--- Slide N ---` / `--- Slide N notes ---` blocks), or parsed Nginx/JSON/Syslog rows (status, latency_ms, ip, msg) into SQLite.",
         example: r#"boiler_mem(action="sql", path="logs:access.log", sql="SELECT status, COUNT(*) FROM access GROUP BY status")"#,
     },
     DocEntry {
@@ -1674,7 +1675,7 @@ mod tests {
     #[test]
     fn test_bundled_crate_count() {
         assert_eq!(BUNDLED_CRATES.len(), 74);
-        assert_eq!(BUNDLED_HELPERS.len(), 170);
+        assert_eq!(BUNDLED_HELPERS.len(), 171);
     }
 
     #[test]

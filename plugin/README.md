@@ -1,7 +1,7 @@
 # Boiler Plugin
 
 Packages the **Boiler (`boiler` / `boil` / `bl`)** MCP server (`boiler_mcp`) along with two complementary skills:
-- `boiler` — Execute native multi-core scripts, zero-compile SQLite analytics, reusable plates (`.boiler/plates/`), and crate packs using the 74-crate / 170-helper prelude (about `3 ms` per warm MCP call with no process start, about `8 ms` for a cached script through the CLI, about `88 ms` for the first MCP call of a session, which compiles).
+- `boiler` — Execute native multi-core scripts, zero-compile SQLite analytics, reusable plates (`.boiler/plates/`), and crate packs using the 74-crate / 171-helper prelude (about `3 ms` per warm MCP call with no process start, about `8 ms` for a cached script through the CLI, about `88 ms` for the first MCP call of a session, which compiles).
 - `boiler-authoring` — Best practices and starter templates for designing reusable `.boiler/plates/`, companion `.boiler/packs/`, and Boiler-powered `SKILL.md` skills.
 
 ## When to Use Boiler
@@ -23,7 +23,7 @@ boiler init --agents
 ./scripts/install-plugin.sh
 ```
 
-Requirements: macOS needs the Xcode Command Line Tools; Linux needs glibc 2.34 or newer (tested on Ubuntu 24.04) and a C toolchain (`build-essential`, or `gcc` + `glibc-devel`); Windows needs the MSVC Build Tools and rustup. Alpine/musl is not supported yet. Upgrade with `boiler update` (from 0.1.0, or on Windows, re-run the install script); set `BOILER_NO_UPDATE_CHECK=1` to turn off the once-a-day update prompt on interactive terminals.
+Requirements: macOS needs the Xcode Command Line Tools; Linux needs glibc 2.34 or newer (tested on Ubuntu 22.04 and 24.04, Debian 12 and Rocky Linux 9) and a C toolchain (`build-essential`, or `gcc` + `glibc-devel`); Windows needs the MSVC Build Tools and rustup. Alpine/musl is not supported yet. Upgrade with `boiler update` (from 0.1.0, or on Windows, re-run the install script); set `BOILER_NO_UPDATE_CHECK=1` to turn off the once-a-day update prompt on interactive terminals.
 
 Supported targets (auto-detected by default, or selectable via `--all`, `--antigravity`, `--claude`, `--codex`, `--opencode`, `--cursor`, `--claude-desktop`):
 
@@ -45,6 +45,6 @@ The `initialize` result also returns `instructions` (under 2,000 chars: use `boi
 - `boiler_pack` — Manage, build, and create companion crate packs / helper modules (`project`/`.boiler/packs` or `global`; external crates.io gated cleanly unless `BOILER_ALLOW_MCP_PACK_ADD=1`).
 - `boiler_upstream` — Local Code Mode discovery (`list`, `search`, `inspect`) across upstream stdio & HTTP MCP servers callable via `mcp_call()` inside `boiler_run`.
 - `boiler_user_*` — Dynamic MCP tools auto-registered from your saved `project`, `local`, and `global` plates (`notifications/tools/list_changed`). A `save_as` or `boiler_plate(action="save")` result also names the shell re-run command (`boiler plate run <name> [args]`), so a later turn needs no lookup.
-- `boiler_mem` — Zero-compile SQLite analytics (`inspect`, `path`/`load` incl. `fs:`, `text:`, `pptx:`, `logs:`, `pdf:`, `docx:`, `env:` (files scanned in parallel), `filter_regex`, `index`, `queries` + `out="report.json"` (a 1-row 1-column JSON object/array is emitted parsed), `out="chart.svg"` + `title`, `percentile`, `median`, `stddev`, `REGEXP`, `sha256`, `html_*`, `tables`) and live in-RAM KV/named-session store returning compact JSON. SQL errors carry the SQLite reason plus the loaded tables and columns.
+- `boiler_mem` — Zero-compile SQLite analytics (`inspect`, `path`/`load` incl. `fs:`, `text:`, `pptx:`, `logs:`, `pdf:`, `docx:`, `env:` (files scanned in parallel), `filter_regex`, `index`, `queries` + `out="report.json"` (a 1-row 1-column JSON object/array is emitted parsed), `out="chart.svg"` + `title`, `percentile`, `median`, `stddev`, `REGEXP`, `sha256`, `html_*`, `tables`) and live in-RAM KV/named-session store returning compact JSON. A `sql` string may hold several statements: the rows of the last one that returns rows come back, else `affected`. `ATTACH` lasts for the session. SQL errors carry the SQLite reason plus the loaded tables and columns.
 - `boiler_state` — Inspect or mutate persistent `.boiler_cache/state` JSON entries shared with `store()` / `load()`.
 - `boiler_info` — With `query`: one line per matching helper signature, SQL function, or loader (up to 15) plus matching crate names. Without: active `rustc`, toolchain source, detected repo stack, relevant saved plates, cache usage, and bundled crates/helpers (compact JSON).

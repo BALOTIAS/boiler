@@ -914,7 +914,9 @@ pub fn build_pack(
 
     let cargo_bin = env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
     let mut cmd = Command::new(&cargo_bin);
+    // Cargo strips release builds with `rust-objcopy`, which the toolchain bundle does not ship.
     cmd.env("RUSTFLAGS", &rustflags)
+        .env("CARGO_PROFILE_RELEASE_STRIP", "false")
         .env_remove("CARGO_TARGET_DIR");
     if tc.rustc_bin.as_os_str() != "rustc" {
         cmd.env("RUSTC", &tc.rustc_bin);

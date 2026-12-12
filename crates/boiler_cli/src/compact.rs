@@ -386,33 +386,95 @@ fn compact_git_status(text: &str) -> String {
     joined
 }
 
+/// Keep every file header, hunk header and changed line; trim unchanged context to one line on each
+/// side of a change (interior runs of more than 3 lines get a `... (+N unchanged lines)` marker), drop
+/// `index` lines and fold a file's rename, copy or mode lines into one summary line.
 fn compact_git_diff(text: &str) -> String {
-    let mut out = Vec::new();
-    let mut ctx_buf: Vec<&str> = Vec::new();
+    let mut out: Vec<String> = Vec::new();
+    let mut ctx: Vec<&str> = Vec::new();
+    // Header lines of the current file that are folded into one line when the file header ends.
+    let mut meta: Vec<String> = Vec::new();
+    let mut in_hunk = false;
+    // Whether the context run in `ctx` follows a change in the same hunk.
+    let mut after_change = false;
 
-    let flush_ctx = |out: &mut Vec<String>, ctx: &mut Vec<&str>| {
-        if ctx.len() > 3 {
-            out.push(ctx[0].to_string());
-            out.push(format!("  ... (+{} unchanged lines)", ctx.len() - 2));
-            out.push(ctx[ctx.len() - 1].to_string());
-        } else {
-            for c in ctx.iter() {
-                out.push((*c).to_string());
+    let flush_ctx = |out: &mut Vec<String>, ctx: &mut Vec<&str>, after: bool, before: bool| {
+        let n = ctx.len();
+        match (after, before) {
+            (true, true) if n > 3 => {
+                out.push(ctx[0].to_string());
+                out.push(format!("  ... (+{} unchanged lines)", n - 2));
+                out.push(ctx[n - 1].to_string());
             }
+            (true, true) => out.extend(ctx.iter().map(|c| (*c).to_string())),
+            (true, false) => out.extend(ctx.first().map(|c| (*c).to_string())),
+            (false, true) => out.extend(ctx.last().map(|c| (*c).to_string())),
+            (false, false) => {}
         }
         ctx.clear();
     };
+    let flush_meta = |out: &mut Vec<String>, meta: &mut Vec<String>| {
+        if !meta.is_empty() {
+            out.push(meta.join(" "));
+            meta.clear();
+        }
+    };
 
     for line in text.lines() {
-        let is_ctx = line.starts_with(' ') && !line.starts_with("  ... (+");
-        if is_ctx {
-            ctx_buf.push(line);
+        if in_hunk && line.starts_with(' ') {
+            ctx.push(line);
+            continue;
+        }
+        let is_change = in_hunk && (line.starts_with('+') || line.starts_with('-'));
+        let is_no_newline = in_hunk && line.starts_with('\\');
+        flush_ctx(&mut out, &mut ctx, after_change, is_change || is_no_newline);
+        if is_change || is_no_newline {
+            after_change = true;
+            out.push(line.to_string());
+            continue;
+        }
+        after_change = false;
+        // `@@@` (combined diff of a merge) has two prefix columns: it is kept verbatim.
+        if line.starts_with("@@ ") {
+            flush_meta(&mut out, &mut meta);
+            in_hunk = true;
+            out.push(line.to_string());
+            continue;
+        }
+        in_hunk = false;
+        if line.starts_with("diff --git ") {
+            flush_meta(&mut out, &mut meta);
+            out.push(line.to_string());
+        } else if line.starts_with("index ") {
+            // Blob ids: dropped.
+        } else if let Some(v) = line.strip_prefix("similarity index ") {
+            meta.push(format!("similarity {v}"));
+        } else if let Some(p) = line
+            .strip_prefix("rename from ")
+            .or_else(|| line.strip_prefix("copy from "))
+        {
+            let verb = if line.starts_with("rename") {
+                "renamed"
+            } else {
+                "copied"
+            };
+            meta.push(format!("{verb} {p}"));
+        } else if let Some(p) = line
+            .strip_prefix("rename to ")
+            .or_else(|| line.strip_prefix("copy to "))
+        {
+            meta.push(format!("-> {p}"));
+        } else if let Some(m) = line.strip_prefix("old mode ") {
+            meta.push(format!("mode {m}"));
+        } else if let Some(m) = line.strip_prefix("new mode ") {
+            meta.push(format!("-> {m}"));
         } else {
-            flush_ctx(&mut out, &mut ctx_buf);
+            flush_meta(&mut out, &mut meta);
             out.push(line.to_string());
         }
     }
-    flush_ctx(&mut out, &mut ctx_buf);
+    flush_ctx(&mut out, &mut ctx, after_change, false);
+    flush_meta(&mut out, &mut meta);
     let mut joined = out.join("\n");
     if text.ends_with('\n') && !joined.is_empty() {
         joined.push('\n');
@@ -523,6 +585,110 @@ fn compact_ls(text: &str) -> String {
     joined
 }
 
+/// Programs with a dedicated filter in `compact_command_output`.
+const FILTERED_PROGRAMS: &[&str] = &[
+    "cargo", "git", "pytest", "vitest", "jest", "npm", "pnpm", "ls",
+];
+
+pub fn basename(prog: &str) -> &str {
+    Path::new(prog)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(prog)
+}
+
+/// Look through launchers that only start another program (`uv run`, `uvx`, `python -m`, `poetry run`,
+/// `pipenv run`, `npx`, `pnpm exec`, `yarn`, `bun x`, `bunx`, `env VAR=value`) to the program whose
+/// output this is, and return the argv from that program on. Not a shell parser: when the launcher's
+/// options are not recognised or the inner program has no filter, `argv` comes back unchanged.
+pub fn filter_argv(argv: &[String]) -> &[String] {
+    let mut rest = argv;
+    while let Some(first) = rest.first() {
+        let next = rest.get(1).map(String::as_str);
+        let b = basename(first);
+        // Words naming the launcher, and its options that take a separate value.
+        let (words, value_opts): (usize, &[&str]) = match b {
+            "uv" if next == Some("run") => (
+                2,
+                &[
+                    "--with",
+                    "--with-editable",
+                    "--with-requirements",
+                    "--python",
+                    "-p",
+                    "--package",
+                    "--extra",
+                    "--group",
+                    "--directory",
+                    "--project",
+                    "--env-file",
+                    "--index",
+                    "--index-url",
+                    "--extra-index-url",
+                ],
+            ),
+            "uvx" => (
+                1,
+                &[
+                    "--with",
+                    "--from",
+                    "--python",
+                    "-p",
+                    "--index",
+                    "--index-url",
+                ],
+            ),
+            "poetry" | "pipenv" if next == Some("run") => (2, &[]),
+            "npx" => (1, &["--package", "-p"]),
+            "bunx" => (1, &[]),
+            "bun" if next == Some("x") => (2, &[]),
+            "pnpm" if next == Some("exec") => (2, &[]),
+            "yarn" if matches!(next, Some("run" | "exec")) => (2, &[]),
+            "yarn" => (1, &[]),
+            "env" => (1, &["-u", "--unset", "-C", "--chdir"]),
+            _ if b.starts_with("python") && next == Some("-m") => (2, &[]),
+            _ => break,
+        };
+        let mut i = words;
+        while let Some(a) = rest.get(i) {
+            if value_opts.contains(&a.as_str()) {
+                i += 2;
+            } else if a.starts_with('-') || (b == "env" && a.contains('=')) {
+                i += 1;
+            } else {
+                break;
+            }
+        }
+        if i >= rest.len() {
+            return argv;
+        }
+        rest = &rest[i..];
+    }
+    match rest.first() {
+        Some(p) if FILTERED_PROGRAMS.contains(&basename(p)) => rest,
+        _ => argv,
+    }
+}
+
+/// First argument naming a subcommand: skips flags, `cargo +toolchain` and git's global options
+/// (`-C <dir>`, `-c k=v`, `--git-dir <dir>`, ...).
+pub fn subcommand<'a>(base: &str, args: &'a [String]) -> &'a str {
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if base == "git"
+            && matches!(
+                a.as_str(),
+                "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" | "--config-env"
+            )
+        {
+            it.next();
+        } else if !(a.starts_with('-') || (base == "cargo" && a.starts_with('+'))) {
+            return a;
+        }
+    }
+    ""
+}
+
 /// Apply pure-Rust command-aware compaction over stdout/stderr for `boiler exec` and hooks.
 pub fn compact_command_output(
     prog: &str,
@@ -532,15 +698,12 @@ pub fn compact_command_output(
     max_bytes: usize,
     cache_root: Option<&Path>,
 ) -> CompactOutcome {
-    let base = Path::new(prog)
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or(prog);
-    let sub = args
-        .iter()
-        .find(|a| !a.starts_with('-'))
-        .map(String::as_str)
-        .unwrap_or("");
+    let argv: Vec<String> = std::iter::once(prog.to_string())
+        .chain(args.iter().cloned())
+        .collect();
+    let inner = filter_argv(&argv);
+    let (base, args) = (basename(&inner[0]), &inner[1..]);
+    let sub = subcommand(base, args);
     let label = if sub.is_empty() || matches!(base, "sh" | "bash" | "zsh") {
         base.to_string()
     } else {
@@ -557,7 +720,13 @@ pub fn compact_command_output(
         "git" => match sub {
             "status" => compact_git_status(&stripped),
             "diff" => {
-                if args.iter().any(|a| a == "--stat" || a == "--name-only") {
+                // Word diffs have no +/- column, so their changed lines cannot be told from context.
+                if args.iter().any(|a| {
+                    a == "--stat"
+                        || a == "--name-only"
+                        || a.starts_with("--word-diff")
+                        || a.starts_with("--color-words")
+                }) {
                     stripped
                 } else {
                     compact_git_diff(&stripped)
@@ -592,25 +761,24 @@ pub fn record_gain(cache_root: &Path, label: &str, raw_bytes: usize, compact_byt
         "exec",
         label,
         0,
-        raw_bytes,
-        compact_bytes,
+        Some((raw_bytes, compact_bytes)),
         0.0,
         false,
     );
 }
 
 /// Append a telemetry event (`kind`: `exec` | `run` | `mem` | `plate`) to `<cache_root>/gain.jsonl`.
-/// `raw_bytes` is the output before compaction and `compact_bytes` the output returned, so their
-/// difference is a real saving. `input_bytes` is what the call read from files: reported as local
-/// processing, never as saved. No-op when `BOILER_NO_GAIN=1`.
-#[allow(clippy::too_many_arguments)]
+/// `output` is `(raw_bytes, compact_bytes)`: the output before compaction and the output returned,
+/// so their difference is a real saving. `None` means the output went straight to the terminal and
+/// was not measured: it is written as `null` and left out of the output totals. `input_bytes` is
+/// what the call read from files: reported as local processing, never as saved. No-op when
+/// `BOILER_NO_GAIN=1`.
 pub fn record_gain_event(
     cache_root: &Path,
     kind: &str,
     label: &str,
     input_bytes: usize,
-    raw_bytes: usize,
-    compact_bytes: usize,
+    output: Option<(usize, usize)>,
     duration_ms: f64,
     cache_hit: bool,
 ) {
@@ -628,8 +796,8 @@ pub fn record_gain_event(
         "kind": kind,
         "cmd": label,
         "input_bytes": input_bytes,
-        "raw_bytes": raw_bytes,
-        "compact_bytes": compact_bytes,
+        "raw_bytes": output.map(|o| o.0),
+        "compact_bytes": output.map(|o| o.1),
         "duration_ms": (duration_ms * 100.0).round() / 100.0,
         "cache_hit": cache_hit,
     });
@@ -674,7 +842,9 @@ pub fn read_gain_summary(cache_root: &Path) -> Result<Value> {
 /// returned; only their difference counts as saved) and local processing (`input_bytes` read from
 /// files by run/mem/plate calls, never counted as saved). Records written before `input_bytes`
 /// existed stored that disk input in `raw_bytes` for `run`/`mem`/`tool`: read it back as input.
-/// Kind `tool` and labels `tool:<name>` are reported as `plate`.
+/// Kind `tool` and labels `tool:<name>` are reported as `plate`. Events whose output was not
+/// measured (`null` sizes) count as calls and input but are left out of the output totals and
+/// counted in `output_unmeasured_calls`.
 pub fn read_gain_summary_since(cache_root: &Path, since_secs: Option<u64>) -> Result<Value> {
     let gain_path = cache_root.join("gain.jsonl");
     let now_secs = SystemTime::now()
@@ -683,14 +853,15 @@ pub fn read_gain_summary_since(cache_root: &Path, since_secs: Option<u64>) -> Re
         .as_secs();
     let cutoff = since_secs.map(|s| now_secs.saturating_sub(s));
 
-    // (calls, input, raw, compact)
-    let mut total = (0u64, 0u64, 0u64, 0u64);
+    // (calls, input, raw, compact, output not measured)
+    type Acc = (u64, u64, u64, u64, u64);
+    let mut total: Acc = Default::default();
     let mut local_calls = 0u64;
     let mut local_returned = 0u64;
     let mut cache_hits = 0u64;
     let mut total_duration_ms = 0.0f64;
-    let mut by_cmd: BTreeMap<String, (u64, u64, u64, u64)> = BTreeMap::new();
-    let mut by_kind: BTreeMap<String, (u64, u64, u64, u64)> = BTreeMap::new();
+    let mut by_cmd: BTreeMap<String, Acc> = BTreeMap::new();
+    let mut by_kind: BTreeMap<String, Acc> = BTreeMap::new();
 
     if gain_path.is_file() {
         let content = fs::read_to_string(&gain_path)
@@ -726,6 +897,7 @@ pub fn read_gain_summary_since(cache_root: &Path, since_secs: Option<u64>) -> Re
                 }
                 None => (0, num("raw_bytes"), num("compact_bytes")),
             };
+            let unmeasured = v.get("compact_bytes").is_some_and(Value::is_null) as u64;
 
             total_duration_ms += v.get("duration_ms").and_then(|n| n.as_f64()).unwrap_or(0.0);
             if kind != "exec" {
@@ -744,6 +916,7 @@ pub fn read_gain_summary_since(cache_root: &Path, since_secs: Option<u64>) -> Re
                 acc.1 += input_b;
                 acc.2 += raw_b;
                 acc.3 += cmp_b;
+                acc.4 += unmeasured;
             }
         }
     }
@@ -755,7 +928,7 @@ pub fn read_gain_summary_since(cache_root: &Path, since_secs: Option<u64>) -> Re
             0.0
         }
     };
-    let row = |key: &str, name: String, (c, ib, rb, cb): (u64, u64, u64, u64)| {
+    let row = |key: &str, name: String, (c, ib, rb, cb, un): Acc| {
         let sb = rb.saturating_sub(cb);
         json!({
             key: name,
@@ -766,6 +939,7 @@ pub fn read_gain_summary_since(cache_root: &Path, since_secs: Option<u64>) -> Re
             "saved_bytes": sb,
             "est_tokens_saved": sb / 4,
             "saved_pct": pct(sb, rb),
+            "output_unmeasured_calls": un,
         })
     };
     let mut top: Vec<Value> = by_cmd
@@ -779,10 +953,11 @@ pub fn read_gain_summary_since(cache_root: &Path, since_secs: Option<u64>) -> Re
         .collect();
     kinds.sort_by_key(|r| std::cmp::Reverse(r["calls"].as_u64().unwrap_or(0)));
 
-    let (calls, input_total, raw_total, compact_total) = total;
+    let (calls, input_total, raw_total, compact_total, unmeasured_total) = total;
     let saved_bytes = raw_total.saturating_sub(compact_total);
     Ok(json!({
         "calls": calls,
+        "output_unmeasured_calls": unmeasured_total,
         "raw_bytes": raw_total,
         "compact_bytes": compact_total,
         "saved_bytes": saved_bytes,
@@ -874,7 +1049,7 @@ test result: FAILED. 2 passed; 1 failed; 0 ignored
 
         let diff_raw = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,9 +1,9 @@\n ctx1\n ctx2\n ctx3\n ctx4\n ctx5\n-old\n+new\n";
         let d_out = compact_command_output("git", &["diff".into()], diff_raw, 0, 65_536, None);
-        assert!(d_out.text.contains("(+3 unchanged lines)"));
+        assert!(!d_out.text.contains("ctx4") && d_out.text.contains(" ctx5\n-old"));
         assert!(d_out.text.contains("-old") && d_out.text.contains("+new"));
 
         let log_raw = "\
@@ -914,6 +1089,175 @@ Date:   Sun Dec 6 12:00:00 2026 +0100
         assert!(p_out.text.contains("AssertionError: boom"));
     }
 
+    fn argv(s: &str) -> Vec<String> {
+        s.split_whitespace().map(String::from).collect()
+    }
+
+    #[test]
+    fn launchers_resolve_to_the_program_that_picks_the_filter() {
+        let inner = |s: &str| filter_argv(&argv(s)).join(" ");
+        assert_eq!(inner("uv run --with pytest pytest -v"), "pytest -v");
+        assert_eq!(
+            inner("uv run --offline --no-project --with=pytest -p 3.12 pytest"),
+            "pytest"
+        );
+        assert_eq!(inner("python3 -m pytest -q"), "pytest -q");
+        assert_eq!(inner("uv run python -m pytest -x"), "pytest -x");
+        assert_eq!(inner("poetry run pytest"), "pytest");
+        assert_eq!(inner("pipenv run pytest"), "pytest");
+        assert_eq!(inner("uvx pytest"), "pytest");
+        assert_eq!(inner("npx --yes jest --ci"), "jest --ci");
+        assert_eq!(inner("pnpm exec vitest run"), "vitest run");
+        assert_eq!(inner("yarn jest"), "jest");
+        assert_eq!(inner("bun x vitest"), "vitest");
+        assert_eq!(inner("bunx jest"), "jest");
+        assert_eq!(inner("env RUST_LOG=debug -u FOO cargo test"), "cargo test");
+        // Unknown launchers, launchers of unfiltered programs and bare launchers stay as they are.
+        assert_eq!(inner("time pytest"), "time pytest");
+        assert_eq!(inner("uv run python script.py"), "uv run python script.py");
+        assert_eq!(inner("yarn test"), "yarn test");
+        assert_eq!(inner("uv run"), "uv run");
+        assert_eq!(inner("env"), "env");
+
+        assert_eq!(
+            subcommand("git", &argv("-C ../repo -c a=b --no-pager log -n 5")),
+            "log"
+        );
+        assert_eq!(subcommand("git", &argv("--git-dir=.git diff")), "diff");
+        assert_eq!(subcommand("cargo", &argv("+nightly test -p x")), "test");
+        assert_eq!(subcommand("ls", &argv("-la src")), "src");
+    }
+
+    #[test]
+    fn wrapped_commands_get_the_filter_and_label_of_the_real_program() {
+        let dir = PathBuf::from(format!("/tmp/boiler_wrapped_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut pytest_raw = String::new();
+        for i in 0..40 {
+            pytest_raw.push_str(&format!(
+                "tests/test_app.py::test_{i} PASSED      [ {i}%]\n"
+            ));
+        }
+        pytest_raw.push_str("tests/test_app.py::test_fail FAILED\nE   AssertionError: boom\n");
+        for cmd in [
+            "uv run --with pytest pytest -v",
+            "python -m pytest -v",
+            "poetry run pytest -v",
+        ] {
+            let a = argv(cmd);
+            let out = compact_command_output(&a[0], &a[1..], &pytest_raw, 1, 65_536, Some(&dir));
+            assert!(
+                out.text.contains("[tests: 40 passed lines omitted]"),
+                "{cmd}"
+            );
+            assert!(out.text.contains("test_fail FAILED") && out.text.contains("boom"));
+        }
+
+        let log_raw = "commit abcdef1234567890\nAuthor: Alice <a@example.com>\nDate:   Mon Dec 7 09:00:00 2026 +0100\n\n    Fix widget\n";
+        let a = argv("git -C /some/repo --no-pager log -n 1");
+        let out = compact_command_output(&a[0], &a[1..], log_raw, 0, 65_536, Some(&dir));
+        assert_eq!(out.text, "abcdef12 Mon Dec 7 09:00:00 Alice: Fix widget\n");
+
+        let s = read_gain_summary(&dir).unwrap();
+        let cmds: Vec<&str> = s["by_command"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["cmd"].as_str().unwrap())
+            .collect();
+        assert!(
+            cmds.contains(&"pytest") && cmds.contains(&"git log"),
+            "{cmds:?}"
+        );
+        assert!(!cmds
+            .iter()
+            .any(|c| c.starts_with("uv") || c.starts_with("python")));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn git_diff_keeps_every_change_and_header_and_drops_context_and_index() {
+        let raw = "\
+diff --git a/src/a.rs b/src/a.rs
+index 1111111..2222222 100644
+--- a/src/a.rs
++++ b/src/a.rs
+@@ -10,12 +10,12 @@ fn main() {
+ c1
+ c2
+ c3
+-old one
++new one
+ m1
+ m2
+ m3
+ m4
+ m5
+ m6
+-old two
++new two
+ t1
+ t2
+ t3
+\\ No newline at end of file
+diff --git a/old.rs b/new.rs
+similarity index 100%
+rename from old.rs
+rename to new.rs
+diff --git a/run.sh b/run.sh
+old mode 100644
+new mode 100755
+diff --git a/logo.png b/logo.png
+index 3333333..4444444 100644
+Binary files a/logo.png and b/logo.png differ
+diff --git a/added.txt b/added.txt
+new file mode 100644
+index 0000000..5555555
+--- /dev/null
++++ b/added.txt
+@@ -0,0 +1 @@
++ hello
+";
+        let out = compact_git_diff(raw);
+        assert_eq!(
+            out,
+            "\
+diff --git a/src/a.rs b/src/a.rs
+--- a/src/a.rs
++++ b/src/a.rs
+@@ -10,12 +10,12 @@ fn main() {
+ c3
+-old one
++new one
+ m1
+  ... (+4 unchanged lines)
+ m6
+-old two
++new two
+ t1
+ t2
+ t3
+\\ No newline at end of file
+diff --git a/old.rs b/new.rs
+similarity 100% renamed old.rs -> new.rs
+diff --git a/run.sh b/run.sh
+mode 100644 -> 100755
+diff --git a/logo.png b/logo.png
+Binary files a/logo.png and b/logo.png differ
+diff --git a/added.txt b/added.txt
+new file mode 100644
+--- /dev/null
++++ b/added.txt
+@@ -0,0 +1 @@
++ hello
+"
+        );
+        // A word diff has no +/- column, so it is left alone.
+        let word = "@@ -1 +1 @@\n    a [-b-]{+B+} c\n";
+        let w = compact_command_output("git", &argv("diff --word-diff"), word, 0, 65_536, None);
+        assert_eq!(w.text, word);
+    }
+
     #[test]
     fn summarizes_multi_kind_gain_and_since_filter() {
         let dir = PathBuf::from(format!(
@@ -934,25 +1278,31 @@ Date:   Sun Dec 6 12:00:00 2026 +0100
         .unwrap();
         // A run that read 5000 B and printed 200 B, a mem query that read 8000 B and returned 400 B
         // after truncating 900 B of output: only the 500 B cut from the mem output is a saving.
-        record_gain_event(&dir, "run", "<eval>", 5000, 200, 200, 12.5, true);
-        record_gain_event(&dir, "mem", "sql", 8000, 900, 400, 3.0, false);
+        record_gain_event(&dir, "run", "<eval>", 5000, Some((200, 200)), 12.5, true);
+        record_gain_event(&dir, "mem", "sql", 8000, Some((900, 400)), 3.0, false);
+        // A CLI plate whose output went straight to the terminal: read 700 B, output not measured.
+        record_gain_event(&dir, "plate", "plate:x", 700, None, 1.0, true);
 
         assert_eq!(parse_since_duration_secs("7d").unwrap(), 7 * 86400);
         let all = read_gain_summary(&dir).unwrap();
-        assert_eq!(all["calls"], 3);
-        assert_eq!(all["local_calls"], 2);
-        assert_eq!(all["cache_hits"], 1);
-        assert_eq!(all["cache_hit_pct"], 50.0);
+        assert_eq!(all["calls"], 4);
+        assert_eq!(all["local_calls"], 3);
+        assert_eq!(all["cache_hits"], 2);
         assert_eq!(all["saved_bytes"], 900 + 500);
         let recent = read_gain_summary_since(&dir, Some(24 * 3600)).unwrap();
-        assert_eq!(recent["calls"], 2);
-        assert_eq!(recent["input_bytes"], 13000);
+        assert_eq!(recent["calls"], 3);
+        assert_eq!(recent["input_bytes"], 13700);
         assert_eq!(recent["raw_bytes"], 1100);
         assert_eq!(recent["compact_bytes"], 600);
         assert_eq!(recent["saved_bytes"], 500);
         assert_eq!(recent["local_returned_bytes"], 600);
+        assert_eq!(recent["output_unmeasured_calls"], 1);
         let kinds = recent["by_kind"].as_array().unwrap();
-        assert_eq!(kinds.len(), 2);
+        assert_eq!(kinds.len(), 3);
+        let plate = kinds.iter().find(|k| k["kind"] == "plate").unwrap();
+        assert_eq!(plate["output_unmeasured_calls"], 1);
+        assert_eq!(plate["input_bytes"], 700);
+        assert_eq!(plate["raw_bytes"], 0);
         let _ = fs::remove_dir_all(&dir);
     }
 

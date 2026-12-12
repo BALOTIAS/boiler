@@ -73,6 +73,11 @@ if [ "$OS" = "Linux" ]; then
     echo "Note: 'boiler run' needs glibc 2.34 or newer; musl-only systems such as Alpine are not supported yet." >&2
     echo "Skipping the toolchain bundle download." >&2
     SKIP_TOOLCHAIN=1
+  elif GLIBC_VER="$(getconf GNU_LIBC_VERSION 2>/dev/null | awk '{print $2}')" && [ -n "$GLIBC_VER" ] &&
+    [ "$(printf '%s\n' 2.34 "$GLIBC_VER" | sort -V | head -n 1)" != "2.34" ]; then
+    echo "Note: 'boiler run' needs glibc 2.34 or newer; this system has glibc ${GLIBC_VER} (Ubuntu 22.04, Debian 12 and RHEL 9 are new enough)." >&2
+    echo "Skipping the toolchain bundle download." >&2
+    SKIP_TOOLCHAIN=1
   elif ! command -v cc >/dev/null 2>&1 && ! command -v gcc >/dev/null 2>&1; then
     LINKER_HINT="Note: 'boiler run' needs a C linker: sudo apt-get install build-essential (Debian/Ubuntu) or sudo dnf install gcc glibc-devel (Fedora/RHEL)."
   fi

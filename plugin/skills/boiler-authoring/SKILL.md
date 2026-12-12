@@ -15,7 +15,7 @@ Turn repetitive scratchpad scripts into fast, self-documenting, cross-session as
 | **Pack** | `.boiler/packs/` (project) or global | Shared Rust helper functions or extra Cargo crates used across plates/scripts | `--pack <name>`, `packs: [...]`, or `// boiler:pack <name>` |
 | **Skill** | `SKILL.md` + optional scripts/plates | Domain instructions teaching agents *when* and *how* to orchestrate plates/workflows | Agent reads `SKILL.md` on trigger |
 
-If unsure: start with a **Plate** (`--scope project`); extract a **Pack** only when two or more scripts share helper code or need a crate outside the 57 bundled in `boiler_prelude`.
+If unsure: start with a **Plate** (`--scope project`); extract a **Pack** only when two or more scripts share helper code or need a crate outside the 74 bundled in `boiler_prelude`.
 
 ---
 
@@ -88,7 +88,7 @@ When writing a domain skill that ships Boiler scripts/plates instead of heavy Py
    ```
    Mention MCP tools (`boiler_run` / `boiler_plate` / `boiler_pack`) *plus* standalone CLI (`#!/usr/bin/env boiler`) so the skill works in any harness (Antigravity, Claude Code, Codex, Cursor, OpenCode).
 3. **Keep scripts single-file & parameterized:** Bundle scripts inside `<skill-dir>/scripts/*.rs` with `#!/usr/bin/env boiler`, pass target repo paths as CLI args (`boiler scripts/audit.rs "$PWD"`), and keep output compact (`--max-output` or summarized tables/JSON).
-4. **Don't duplicate the prelude reference:** Reference `boiler docs <query>` rather than copying all 57 crate docs into every domain skill.
+4. **Don't duplicate the prelude reference:** Reference `boiler docs <query>` rather than copying all 74 crate docs into every domain skill.
 
 ### Minimal Skill Skeleton
 

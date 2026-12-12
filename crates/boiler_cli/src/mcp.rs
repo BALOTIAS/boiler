@@ -350,7 +350,7 @@ fn format_tool_exec_result(
     } else {
         (out, err)
     };
-    crate::tools::record_plate_gain(name, input_bytes, raw_b, out.len() + err.len(), ms);
+    crate::tools::record_plate_gain(name, input_bytes, Some((raw_b, out.len() + err.len())), ms);
     let mut text = out;
     if !err.is_empty() {
         if !text.is_empty() && !text.ends_with('\n') {
@@ -586,8 +586,7 @@ fn handle_boiler_run(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Val
                     "run",
                     "boiler_run:python",
                     0,
-                    raw_b,
-                    stdout.len() + stderr.len(),
+                    Some((raw_b, stdout.len() + stderr.len())),
                     res.total_ms,
                     res.cache_hit,
                 );
@@ -697,8 +696,7 @@ fn handle_boiler_run(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Val
                 "run",
                 "<mcp>",
                 res.input_bytes,
-                raw_b,
-                stdout.len() + stderr.len(),
+                Some((raw_b, stdout.len() + stderr.len())),
                 res.total_ms,
                 res.cache_hit,
             );
@@ -1369,8 +1367,7 @@ fn handle_boiler_mem(args: &Value, ctx: Option<&mut SessionContext>) -> Value {
                             "mem",
                             &format!("mem:{action}"),
                             src_b,
-                            raw_b,
-                            text.len(),
+                            Some((raw_b, text.len())),
                             mem_start.elapsed().as_secs_f64() * 1000.0,
                             true,
                         );

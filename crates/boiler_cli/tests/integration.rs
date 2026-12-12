@@ -61,6 +61,8 @@ fn boiler_cmd(dir: &TempDir) -> Command {
     let mut cmd = Command::new(boiler_bin());
     cmd.current_dir(dir.path())
         .env("BOILER_PRELUDE_DIR", prelude_dir())
+        // An installed toolchain bundle would win over this tree's prelude: point at an empty home.
+        .env("BOILER_HOME", dir.path().join(".boiler_home"))
         .env("BOILER_DAEMON_SOCK", dir.sock())
         .env("BOILER_GLOBAL_PLATES_DIR", dir.path().join(".global_tools"))
         .env("BOILER_GLOBAL_PACKS_DIR", dir.path().join(".global_packs"))
@@ -1048,7 +1050,7 @@ fn test_cli_version_info_json_and_docs() {
     let parsed: Value = serde_json::from_slice(&info_json.stdout).unwrap();
     assert_eq!(parsed["boiler_version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(parsed["crates"].as_array().unwrap().len(), 74);
-    assert_eq!(parsed["helpers"].as_array().unwrap().len(), 170);
+    assert_eq!(parsed["helpers"].as_array().unwrap().len(), 171);
 
     let docs_all = boiler_cmd(&dir).arg("docs").output().unwrap();
     assert!(docs_all.status.success());
@@ -3240,7 +3242,7 @@ fn test_mcp_token_cuts_row_cap_and_info_query() {
         "expected compact boiler_info JSON"
     );
     let full_info: Value = serde_json::from_str(full_info_txt).unwrap();
-    assert_eq!(full_info["helpers"].as_array().unwrap().len(), 170);
+    assert_eq!(full_info["helpers"].as_array().unwrap().len(), 171);
     let filt_info_txt = resps[3]["result"]["content"][0]["text"].as_str().unwrap();
     assert!(
         filt_info_txt.contains("sqlite_open(path) -> Result<rusqlite::Connection>  // ")
@@ -3357,7 +3359,7 @@ fn test_mem_sql_fts5_match_rank_and_snippet_over_text_files() {
     .unwrap();
     fs::write(dir.path().join("docs/c.txt"), "nothing relevant here").unwrap();
 
-    // Multi-statement SQL goes through execute_batch: no rows, only `affected=<n>`.
+    // A batch in which no statement returns rows reports `affected=<n>`.
     let build = boiler_cmd(&dir)
         .args([
             "mem",
@@ -3484,6 +3486,161 @@ fn test_mem_sql_attach_sqlite_file_and_join_csv_over_mcp() {
     assert!(!e3, "{t3}");
     let (e4, t4) = text(4);
     assert!(e4 && t4.contains("readonly"), "{t4}");
+}
+
+/// SQL batches run statement by statement (split by SQLite, not on `;`) and return the rows of the
+/// last statement that produces rows, the same on the CLI (named session, default session with
+/// and without the daemon) and over MCP.
+#[test]
+fn test_mem_sql_batch_returns_rows_of_last_select_on_cli_and_mcp() {
+    let dir = TempDir::new("mem_sql_batch");
+    let batch = "CREATE TABLE notes(t TEXT); CREATE TABLE log(t TEXT); \
+        CREATE TRIGGER keep AFTER INSERT ON notes BEGIN INSERT INTO log VALUES (new.t || ';'); END; \
+        INSERT INTO notes VALUES ('a;b'), ('c; -- not a comment'); /* ; */ \
+        CREATE TEMP TABLE t AS SELECT t FROM log; SELECT t FROM t ORDER BY t";
+    let want = serde_json::json!([{"t": "a;b;"}, {"t": "c; -- not a comment;"}]);
+    let writes = "INSERT INTO notes VALUES ('x'); DELETE FROM notes WHERE t = 'x'";
+
+    let cli = |extra: &[&str], sql: &str, no_daemon: bool| {
+        let mut cmd = boiler_cmd(&dir);
+        if no_daemon {
+            cmd.env("BOILER_NO_DAEMON", "1");
+        }
+        let out = cmd
+            .arg("mem")
+            .args(extra)
+            .args(["sql", sql])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    for (extra, no_daemon) in [
+        (&["--session", "batch"][..], false),
+        (&[][..], false),
+        (&["--session", "nodaemon"][..], true),
+    ] {
+        let rows: Value = serde_json::from_str(&cli(extra, batch, no_daemon)).unwrap();
+        assert_eq!(rows, want, "{extra:?}");
+        // One inserted row, the row its trigger inserted, one deleted row.
+        assert_eq!(cli(extra, writes, no_daemon), "affected=3", "{extra:?}");
+    }
+
+    // MCP in its own directory, so it does not share the daemon database used above.
+    let mdir = TempDir::new("mem_sql_batch_mcp");
+    let call = |id: u32, sql: &str| {
+        format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"boiler_mem","arguments":{{"action":"sql","sql":{}}}}}}}"#,
+            Value::String(sql.to_string())
+        )
+    };
+    let reqs = [call(1, batch), call(2, writes)].join("\n") + "\n";
+    let mut mcp = boiler_cmd(&mdir)
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    mcp.stdin
+        .take()
+        .unwrap()
+        .write_all(reqs.as_bytes())
+        .unwrap();
+    let out = mcp.wait_with_output().unwrap();
+    let resps: Vec<Value> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let body = |id: u64| -> Value {
+        let r = resps.iter().find(|r| r["id"] == id).unwrap();
+        let t = r["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(r["result"]["isError"] != true, "{t}");
+        serde_json::from_str(t).unwrap()
+    };
+    assert_eq!(body(1)["rows"], want);
+    assert_eq!(body(2)["affected"], 3);
+}
+
+/// `boiler mem --session` opens a new SQLite connection per CLI call, so the session remembers
+/// its attached databases and re-attaches them; DETACH forgets one, and a remembered file that is
+/// gone is named in a message instead of being recreated empty.
+#[test]
+fn test_mem_named_session_keeps_attach_between_cli_calls() {
+    let dir = TempDir::new("mem_attach_cli");
+    let mk = boiler_cmd(&dir)
+        .args([
+            "run",
+            "-e",
+            r#"for f in ["ext.db", "gone.db"] { let c = rusqlite::Connection::open(f)?; c.execute_batch("CREATE TABLE price(sku TEXT, usd REAL); INSERT INTO price VALUES ('a',1.5),('b',2.5);")?; }"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        mk.status.success(),
+        "{}",
+        String::from_utf8_lossy(&mk.stderr)
+    );
+
+    let sql = |session: &[&str], q: &str| {
+        boiler_cmd(&dir)
+            .env("BOILER_NO_DAEMON", "1")
+            .arg("mem")
+            .args(session)
+            .args(["sql", q])
+            .output()
+            .unwrap()
+    };
+    let ok = |o: &std::process::Output| {
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    };
+    for session in [&["--session", "s"][..], &[][..]] {
+        ok(&sql(session, "ATTACH DATABASE 'ext.db' AS ext"));
+        let rows: Value =
+            serde_json::from_str(&ok(&sql(session, "SELECT SUM(usd) AS s FROM ext.price")))
+                .unwrap();
+        assert_eq!(rows, serde_json::json!([{"s": 4.0}]), "{session:?}");
+    }
+
+    // A read-only attachment comes back read-only.
+    ok(&sql(
+        &["--session", "s"],
+        "ATTACH 'file:ext.db?mode=ro' AS ro",
+    ));
+    let w = sql(&["--session", "s"], "INSERT INTO ro.price VALUES ('z', 9)");
+    assert!(!w.status.success());
+    assert!(String::from_utf8_lossy(&w.stderr).contains("readonly"));
+
+    // DETACH forgets it.
+    ok(&sql(&["--session", "s"], "DETACH DATABASE ext"));
+    let gone = sql(&["--session", "s"], "SELECT * FROM ext.price");
+    assert!(!gone.status.success());
+    assert!(String::from_utf8_lossy(&gone.stderr).contains("no such table: ext.price"));
+
+    // A remembered file that was deleted: named with its path, not recreated, then forgotten.
+    ok(&sql(&["--session", "s"], "ATTACH 'gone.db' AS g"));
+    fs::remove_file(dir.path().join("gone.db")).unwrap();
+    let miss = sql(&["--session", "s"], "SELECT COUNT(*) AS n FROM g.price");
+    let err = String::from_utf8_lossy(&miss.stderr);
+    assert!(!miss.status.success());
+    assert!(
+        err.contains("attached database `g`")
+            && err.contains("gone.db")
+            && err.contains("no longer exists"),
+        "{err}"
+    );
+    assert!(
+        !dir.path().join("gone.db").exists(),
+        "the missing file was recreated"
+    );
+    let next = sql(&["--session", "s"], "SELECT 1 AS one");
+    assert_eq!(ok(&next), "[\n  {\n    \"one\": 1\n  }\n]");
+    assert!(!String::from_utf8_lossy(&next.stderr).contains("no longer exists"));
 }
 
 #[test]
@@ -3650,6 +3807,170 @@ fn test_compact_exec_gain_and_rtk_aware_hook() {
     assert!(
         !raw_t.contains("repeated") && raw_t.matches("REPEATED_TRACE_LINE").count() == 35,
         "{raw_t}"
+    );
+}
+
+/// `boiler exec` picks the filter (and the gain label) of the program a launcher starts, and a
+/// git diff keeps every change and header but only one line of context on each side.
+#[cfg(unix)]
+#[test]
+fn test_exec_looks_through_launchers_and_trims_git_diff_context() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new("exec_launchers");
+    let bin = dir.path().join("fakebin");
+    fs::create_dir_all(&bin).unwrap();
+    let mut canned = String::new();
+    for i in 0..30 {
+        canned.push_str(&format!("tests/test_a.py::test_{i} PASSED      [{i:3}%]\n"));
+    }
+    canned.push_str("tests/test_a.py::test_bad FAILED\nE   assert 1 == 2\n");
+    fs::write(dir.path().join("canned.txt"), &canned).unwrap();
+    // Stand-ins for `uv` and `python3` that print a canned `pytest -v` run.
+    for launcher in ["uv", "python3"] {
+        let p = bin.join(launcher);
+        fs::write(&p, "#!/bin/sh\ncat canned.txt\n").unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let exec = |argv: &[&str]| {
+        let out = boiler_cmd(&dir)
+            .env("PATH", &path)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(["exec", "--"])
+            .args(argv)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    for argv in [
+        &["uv", "run", "--with", "pytest", "pytest", "-v"][..],
+        &["python3", "-m", "pytest", "-v"][..],
+    ] {
+        let text = exec(argv);
+        assert!(
+            text.contains("[tests: 30 passed lines omitted]")
+                && text.contains("test_bad FAILED")
+                && text.contains("assert 1 == 2"),
+            "{argv:?}: {text}"
+        );
+    }
+
+    let repo = dir.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let st = Command::new("git")
+            .current_dir(&repo)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            st.status.success(),
+            "{}",
+            String::from_utf8_lossy(&st.stderr)
+        );
+    };
+    let lines: Vec<String> = (1..=40).map(|i| format!("line {i}")).collect();
+    fs::write(repo.join("f.txt"), lines.join("\n") + "\n").unwrap();
+    git(&["init", "-q"]);
+    git(&["add", "f.txt"]);
+    git(&["commit", "-qm", "first"]);
+    let mut changed = lines.clone();
+    changed[9] = "line ten".into();
+    changed[29] = "line thirty".into();
+    fs::write(repo.join("f.txt"), changed.join("\n") + "\n").unwrap();
+
+    let diff = exec(&["git", "-C", "repo", "diff"]);
+    assert!(diff.contains("diff --git a/f.txt b/f.txt") && diff.contains("@@ -7,7 +7,7 @@"));
+    assert!(diff.contains("-line 10\n+line ten\n") && diff.contains("-line 30\n+line thirty\n"));
+    assert!(diff.contains(" line 9\n-line 10") && diff.contains("+line ten\n line 11\n"));
+    assert!(
+        !diff.contains("index ") && !diff.contains(" line 8\n"),
+        "{diff}"
+    );
+
+    git(&["commit", "-qam", "second"]);
+    let log = exec(&["git", "-C", "repo", "--no-pager", "log"]);
+    assert_eq!(log.lines().count(), 2, "{log}");
+    assert!(
+        log.contains("t: second") && log.contains("t: first"),
+        "{log}"
+    );
+
+    let gain = boiler_cmd(&dir).args(["gain", "--json"]).output().unwrap();
+    let gv: Value = serde_json::from_slice(&gain.stdout).unwrap();
+    let cmds: Vec<&str> = gv["by_command"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["cmd"].as_str().unwrap())
+        .collect();
+    for want in ["pytest", "git diff", "git log"] {
+        assert!(cmds.contains(&want), "{cmds:?}");
+    }
+}
+
+/// CLI `run` on the cold path and CLI `plate run` print straight to the terminal: gain records
+/// their output as not measured instead of 0 B.
+#[test]
+fn test_gain_reports_terminal_output_of_cli_run_and_plate_as_not_measured() {
+    let dir = TempDir::new("gain_unmeasured");
+    fs::write(
+        dir.path().join("hi.rs"),
+        r#"for i in 0..20 { println!("line {i}"); }"#,
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let out = boiler_cmd(&dir)
+            .env("BOILER_NO_DAEMON", "1")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    assert!(run(&["run", "hi.rs"]).contains("line 19"));
+    run(&["plate", "save", "hi", "hi.rs"]);
+    assert!(run(&["plate", "run", "hi"]).contains("line 19"));
+
+    let gv: Value = serde_json::from_str(&run(&["gain", "--json"])).unwrap();
+    assert_eq!(gv["output_unmeasured_calls"], 2, "{gv}");
+    assert_eq!(gv["raw_bytes"], 0, "{gv}");
+    for kind in ["run", "plate"] {
+        let k = gv["by_kind"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|k| k["kind"] == kind)
+            .unwrap();
+        assert_eq!(k["calls"], 1, "{gv}");
+        assert_eq!(k["output_unmeasured_calls"], 1, "{gv}");
+    }
+    let text = run(&["gain"]);
+    assert!(
+        text.contains("Output not measured: calls=2")
+            && text.contains("plate      calls=1    read=0 B | output not measured")
+            && !text.contains("output 0 B -> 0 B"),
+        "{text}"
     );
 }
 

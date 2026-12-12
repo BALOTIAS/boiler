@@ -35,7 +35,7 @@ toml_set(&mut doc, "server.port", 8081, None)?;   // keeps comments; new key aft
 write(p, doc.to_string())?;
 csv_records(&text) -> Vec<HashMap<String, String>> | csv_rows(&text) -> Vec<Vec<String>>
 #[derive(Deserialize)] struct Row { .. }   csv::Reader::from_path(p)?.deserialize()
-xlsx_rows(p, "")? -> Vec<Vec<String>> | xlsx_write(p, "Sheet", &rows)? | pdf_text(p)? | docx_text(p)? | pptx_text(p)? / pptx_slides(p)?
+xlsx_rows(p, "")? -> Vec<Vec<String>> | xlsx_write(p, "Sheet", &rows)? | pdf_text(p)? | docx_text(p)? | pptx_text(p)? (slides + speaker notes) / pptx_slides(p)? / pptx_notes(p)?
 fetch_md("https://...")? -> String | html_to_md(&html) -> String | html_tables(&html) -> Vec<Vec<Vec<String>>>
 parse_log_line(&line) -> Value | scan_secrets(p)? | redact_secrets(&s) | redact_pii(&s)
 http_bench(url, reqs, conc)? -> Value | port_open(host, port, ms)? | dns_lookup(host)?
@@ -59,10 +59,11 @@ lines.par_iter() | iter.unique() / .sorted() / .join(",") | format_table(&hdrs, 
 - Loaders: `.jsonl`, `.csv`, `.tsv`, `.json`, `.xlsx@Sheet` or `@*` (all sheets plus `_sheet`), and
   - `fs:<dir|glob>` -> `(path, name, ext, raw_bytes, gzip_bytes, sha256, img_width, img_height)`
   - `text:<dir|glob>` -> `(path, name, ext, bytes, lines, content)`
-  - `pdf:<file|glob>` -> `(path, name, pages, bytes, content)` | `docx:` / `pptx:` -> slides/text | `logs:` -> parsed Nginx/JSON/Syslog | `env:` -> `(path, name, key, value)`
+  - `pdf:<file|glob>` -> `(path, name, pages, bytes, content)` | `pptx:` -> `(path, name, slides, bytes, content, notes)` | `docx:` -> `(path, name, bytes, content)` | `logs:` -> parsed Nginx/JSON/Syslog | `env:` -> `(path, name, key, value)`
   - `filter_regex` pre-filters lines in parallel; `index=["col"]` adds indexes.
 - Functions: `percentile(x, p)`, `percentile_nearest`, `median`, `stddev`, `stddev_pop`, `x REGEXP 'pat'`, `sha256(x)`, `html_select(html, css)`, `html_select_all`, `html_attr(html, css, attr)`, `html_attr_all` (JSON arrays: iterate with `json_each`), `html_count(html, css)`.
-- FTS5 and ATTACH work (bundled SQLite). FTS5: `CREATE VIRTUAL TABLE ft USING fts5(name, content); INSERT INTO ft SELECT name, content FROM docs` in one call (multi-statement SQL returns only `affected=<n>`), then `SELECT name, snippet(ft,1,'[',']','...',8) FROM ft WHERE ft MATCH 'term' ORDER BY rank` in the next. ATTACH: `ATTACH DATABASE 'ext.db' AS ext` then `JOIN ext.price`; the attachment persists across MCP `boiler_mem` calls but not across CLI `boiler mem sql` calls; `'file:ext.db?mode=ro'` attaches read-only. A string starting with `SELECT`/`WITH`/`PRAGMA` is one statement returning rows; any other string runs as a batch and returns no rows.
+- `sql` may hold several statements: they run in order and the call returns the rows of the last statement that returns rows, or `affected=<n>` when none does (`CREATE TEMP TABLE t AS ...; SELECT * FROM t` returns the SELECT).
+- FTS5 and ATTACH work (bundled SQLite). FTS5: `CREATE VIRTUAL TABLE ft USING fts5(name, content); INSERT INTO ft SELECT name, content FROM docs; SELECT name, snippet(ft,1,'[',']','...',8) FROM ft WHERE ft MATCH 'term' ORDER BY rank`. ATTACH: `ATTACH DATABASE 'ext.db' AS ext` then `JOIN ext.price`; the attachment lasts for the session (MCP, and CLI `boiler mem [--session <name>] sql` calls, which store its absolute path and re-attach); a relative path resolves from the working dir of the ATTACH call; `DETACH ext` forgets it; `'file:ext.db?mode=ro'` attaches read-only.
 - Reports: `queries={"by_svc": "SELECT ...", "slow": "SELECT ..."}` + `out="report.json"` writes one JSON object keyed by query; 1-column results become arrays and a 1-row 1-column JSON object/array (e.g. `json_group_object`) is emitted parsed. `out` also takes `.jsonl`, `.csv`, or `.svg` (+ `title`) for a 2-column bar chart.
 - Inline rows cap at 200 (`max_rows=0` = all). Errors carry the SQLite reason plus the loaded tables and columns. Tables persist for the session.
 
@@ -76,7 +77,7 @@ EOF
 boiler run -e 'println!("{}", read_lines("README.md")?.len())'
 boiler mem sql --load logs/app.jsonl --out out.csv "SELECT level, COUNT(*) AS n FROM app GROUP BY level"
 boiler scripts/audit.rs a b   # re-runnable saved script (same snippet rules); args() == ["a", "b"]
-boiler exec -- cargo test      # compact noisy CLI output when rtk is not installed (if rtk is active, run plain shell cmds)
+boiler exec -- cargo test      # compact noisy CLI output when rtk is not installed (if rtk is active, run plain shell cmds); sees through uv run, python -m, npx, env, git -C
 ```
 
 ## More
@@ -85,4 +86,4 @@ boiler exec -- cargo test      # compact noisy CLI output when rtk is not instal
 - Saved plates & starter bundles (`plate` primary, `tool` alias): `boiler_plate(action="search", query=...)`; `boiler_run(save_as="name")` saves one; `boiler plate install <bundle>` installs `starter`, `repo`, `ops`, `data`, `security`, or `web`.
 - Named memory sessions: `boiler mem --session <name> ...` isolates SQLite/KV state across workflows (`boiler mem sessions` lists them).
 - Python only for PyPI/ML: `boiler_run(lang="python", py_packages=["numpy"])` or `boiler --py --with numpy`.
-- Full list (74 crates, 170 helpers), packs, and `mcp_call`: [references/helpers.md](references/helpers.md).
+- Full list (74 crates, 171 helpers), packs, and `mcp_call`: [references/helpers.md](references/helpers.md).

@@ -616,7 +616,23 @@ fn require_glibc(loader: &str, triple: &'static str) -> Result<&'static str> {
     if !Path::new(loader).exists() {
         bail!("`boiler run` needs glibc 2.34 or newer; musl-only systems such as Alpine are not supported yet (no {loader})");
     }
+    // The prelude and worker in the bundle need GLIBC_2.34 symbols; older systems fail at run time.
+    let found = Command::new("getconf").arg("GNU_LIBC_VERSION").output();
+    if let Some(v) = found
+        .ok()
+        .and_then(|o| old_glibc(&String::from_utf8_lossy(&o.stdout)))
+    {
+        bail!("`boiler run` needs glibc 2.34 or newer; this system has glibc {v}");
+    }
     Ok(triple)
+}
+
+/// `getconf GNU_LIBC_VERSION` output (`glibc 2.31`) -> the version, if it is older than 2.34.
+fn old_glibc(getconf_out: &str) -> Option<String> {
+    let ver = getconf_out.split_whitespace().nth(1)?;
+    let (major, minor) = ver.split_once('.')?;
+    let minor = minor.split('.').next()?;
+    ((major.parse::<u32>().ok()?, minor.parse::<u32>().ok()?) < (2, 34)).then(|| ver.to_string())
 }
 
 pub fn host_toolchain_triple() -> Result<&'static str> {
@@ -870,6 +886,16 @@ pub fn cmd_setup(args: &[String], cache_root: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_glibc_flags_only_versions_below_2_34() {
+        assert_eq!(old_glibc("glibc 2.31\n").as_deref(), Some("2.31"));
+        assert_eq!(old_glibc("glibc 2.9"), Some("2.9".into()));
+        assert_eq!(old_glibc("glibc 2.34"), None);
+        assert_eq!(old_glibc("glibc 2.39.1"), None);
+        assert_eq!(old_glibc("glibc 3.0"), None);
+        assert_eq!(old_glibc(""), None);
+    }
 
     #[test]
     fn test_sha256_bytes() {

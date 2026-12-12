@@ -1380,8 +1380,7 @@ fn cmd_mem(args: &[String]) -> Result<()> {
                         "mem",
                         "mem:tables",
                         0,
-                        rendered.len(),
-                        rendered.len(),
+                        Some((rendered.len(), rendered.len())),
                         mem_start.elapsed().as_secs_f64() * 1000.0,
                         true,
                     );
@@ -1404,8 +1403,7 @@ fn cmd_mem(args: &[String]) -> Result<()> {
                         "mem",
                         "mem:inspect",
                         src_b,
-                        rendered.len(),
-                        rendered.len(),
+                        Some((rendered.len(), rendered.len())),
                         mem_start.elapsed().as_secs_f64() * 1000.0,
                         true,
                     );
@@ -1428,8 +1426,7 @@ fn cmd_mem(args: &[String]) -> Result<()> {
                         "mem",
                         "mem:load",
                         src_b,
-                        rendered.len(),
-                        rendered.len(),
+                        Some((rendered.len(), rendered.len())),
                         mem_start.elapsed().as_secs_f64() * 1000.0,
                         true,
                     );
@@ -1459,8 +1456,7 @@ fn cmd_mem(args: &[String]) -> Result<()> {
                         "mem",
                         "mem:sql",
                         src_b,
-                        out_b,
-                        out_b,
+                        Some((out_b, out_b)),
                         mem_start.elapsed().as_secs_f64() * 1000.0,
                         true,
                     );
@@ -1610,13 +1606,10 @@ if let Some(out_path) = env_var("BOILER_MEM_OUT").filter(|s| !s.trim().is_empty(
     println!("{}", serde_json::to_string_pretty(&Value::Object(obj))?);
     return Ok(());
 }
-let lower = q.trim().to_ascii_lowercase();
-if lower.starts_with("select") || lower.starts_with("pragma") || lower.starts_with("with") || lower.starts_with("explain") || lower.starts_with("values") || lower.contains(" returning ") {
-    let rows = mem_sql_query(&q)?;
-    println!("{}", serde_json::to_string_pretty(&rows)?);
-} else {
-    let n = mem_sql_exec(&q)?;
-    println!("affected={n}");
+let res = mem_sql_run(&q)?;
+match res.get("rows") {
+    Some(rows) => println!("{}", serde_json::to_string_pretty(rows)?),
+    None => println!("affected={}", res["affected"]),
 }"#;
             let src_b = specs_total_bytes(&specs);
             let mut extra_env = vec![
@@ -1668,8 +1661,7 @@ if lower.starts_with("select") || lower.starts_with("pragma") || lower.starts_wi
                     "mem",
                     &format!("mem:{sub}"),
                     src_b,
-                    out_b,
-                    out_b,
+                    Some((out_b, out_b)),
                     res.total_ms,
                     res.cache_hit,
                 );
@@ -3178,17 +3170,38 @@ fn cmd_gain(args: &[String]) -> Result<()> {
         f("cache_hit_pct"),
         f("total_duration_ms")
     );
+    if let Some(n) = summary["output_unmeasured_calls"]
+        .as_u64()
+        .filter(|n| *n > 0)
+    {
+        println!(
+            "Output not measured: calls={n} (CLI run/plate printed straight to the terminal), left out of the output totals"
+        );
+    }
     if let Some(kinds) = summary["by_kind"].as_array().filter(|a| !a.is_empty()) {
         println!("By workflow:");
         for k in kinds {
+            let calls = k["calls"].as_u64().unwrap_or(0);
+            let unmeasured = k["output_unmeasured_calls"].as_u64().unwrap_or(0);
+            let output = if unmeasured == calls {
+                "output not measured (printed to the terminal)".to_string()
+            } else {
+                let mut s = format!(
+                    "output {} B -> {} B (saved {:.1}%)",
+                    k["raw_bytes"],
+                    k["compact_bytes"],
+                    k["saved_pct"].as_f64().unwrap_or(0.0)
+                );
+                if unmeasured > 0 {
+                    s.push_str(&format!(", not measured: calls={unmeasured}"));
+                }
+                s
+            };
             println!(
-                "  {:<10} calls={:<4} read={} B | output {} B -> {} B (saved {:.1}%)",
+                "  {:<10} calls={:<4} read={} B | {output}",
                 k["kind"].as_str().unwrap_or("?"),
-                k["calls"].as_u64().unwrap_or(0),
+                calls,
                 k["input_bytes"],
-                k["raw_bytes"],
-                k["compact_bytes"],
-                k["saved_pct"].as_f64().unwrap_or(0.0)
             );
         }
     }

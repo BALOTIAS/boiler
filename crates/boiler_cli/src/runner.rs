@@ -1317,13 +1317,14 @@ pub(crate) fn read_and_remove_telemetry(path: &Path) -> (usize, usize) {
 }
 
 /// Read the bytes the run took from files and record its `run` event. Nothing is compacted here,
-/// so output before and after are the same size. `<mcp>` runs are recorded by the MCP handler
-/// once it has compacted the output. Returns the bytes read.
+/// so output before and after are the same size; `out_b` is `None` when the output went straight
+/// to the terminal and was not measured. `<mcp>` runs are recorded by the MCP handler once it has
+/// compacted the output. Returns the bytes read.
 fn record_run_gain(
     tel_path: &Option<PathBuf>,
     cache_root: &Path,
     label: &str,
-    out_b: usize,
+    out_b: Option<usize>,
     total_ms: f64,
     cache_hit: bool,
 ) -> usize {
@@ -1337,8 +1338,7 @@ fn record_run_gain(
             "run",
             label,
             input_bytes,
-            out_b,
-            out_b,
+            out_b.map(|b| (b, b)),
             total_ms,
             cache_hit,
         );
@@ -1496,11 +1496,13 @@ pub fn run_snippet(opts: RunOptions) -> Result<RunResult> {
     let exec_ms = exec_start.elapsed().as_secs_f64() * 1000.0;
     let total_ms = total_start.elapsed().as_secs_f64() * 1000.0;
 
+    // Without capture the child writes to the terminal itself (so it still sees a TTY and its
+    // stdout/stderr interleave as written): its output size is unknown, not zero.
     let input_bytes = record_run_gain(
         &tel_path,
         &cache_root,
         &opts.display_name,
-        stdout.len(),
+        opts.capture_output.then_some(stdout.len()),
         total_ms,
         cache_hit,
     );
@@ -1661,7 +1663,7 @@ pub fn run_snippet_warm(
                 &tel_path,
                 &cache_root,
                 &opts.display_name,
-                resp.stdout.len(),
+                Some(resp.stdout.len()),
                 total_ms,
                 obj_cache_hit,
             );
@@ -1744,7 +1746,7 @@ pub fn run_snippet_warm(
         &tel_path,
         &cache_root,
         &opts.display_name,
-        resp.stdout.len(),
+        Some(resp.stdout.len()),
         total_ms,
         cache_hit,
     );

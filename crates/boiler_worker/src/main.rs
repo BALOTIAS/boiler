@@ -182,16 +182,6 @@ mod unix_worker {
         Ok(loaded)
     }
 
-    fn is_row_returning_sql(sql: &str) -> bool {
-        let lower = sql.trim().to_ascii_lowercase();
-        lower.starts_with("select")
-            || lower.starts_with("pragma")
-            || lower.starts_with("with")
-            || lower.starts_with("explain")
-            || lower.starts_with("values")
-            || lower.contains(" returning ")
-    }
-
     fn handle_mem(req: &Value, id: u64) -> Value {
         let orig_cwd = std::env::current_dir().ok();
         let _env_guard = EnvRestoreGuard::new(orig_cwd);
@@ -320,21 +310,21 @@ mod unix_worker {
                         .map_err(|e| format!("{e:#}"))?;
                     out_obj.insert("written_path".to_string(), json!(out_file));
                     out_obj.insert("written_rows".to_string(), json!(n));
-                } else if is_row_returning_sql(sql) {
-                    let mut rows =
-                        boiler_prelude::mem_sql_query(sql).map_err(|e| format!("{e:#}"))?;
-                    let max_rows =
-                        req.get("max_rows").and_then(|v| v.as_u64()).unwrap_or(200) as usize;
-                    if max_rows > 0 && rows.len() > max_rows {
-                        let total_rows = rows.len();
-                        rows.truncate(max_rows);
-                        out_obj.insert("truncated".to_string(), json!(true));
-                        out_obj.insert("total_rows".to_string(), json!(total_rows));
-                    }
-                    out_obj.insert("rows".to_string(), Value::Array(rows));
                 } else {
-                    let n = boiler_prelude::mem_sql_exec(sql).map_err(|e| format!("{e:#}"))?;
-                    out_obj.insert("affected".to_string(), json!(n));
+                    let res = boiler_prelude::mem_sql_run(sql).map_err(|e| format!("{e:#}"))?;
+                    if let Some(Value::Array(mut rows)) = res.get("rows").cloned() {
+                        let max_rows =
+                            req.get("max_rows").and_then(|v| v.as_u64()).unwrap_or(200) as usize;
+                        if max_rows > 0 && rows.len() > max_rows {
+                            let total_rows = rows.len();
+                            rows.truncate(max_rows);
+                            out_obj.insert("truncated".to_string(), json!(true));
+                            out_obj.insert("total_rows".to_string(), json!(total_rows));
+                        }
+                        out_obj.insert("rows".to_string(), Value::Array(rows));
+                    } else {
+                        out_obj.insert("affected".to_string(), res["affected"].clone());
+                    }
                 }
                 Ok(Value::Object(out_obj))
             })(),

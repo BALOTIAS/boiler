@@ -1025,6 +1025,7 @@ pre.heal-log {
 
 @container (width < 640px) {
   .bench-table,
+  .bench-table caption,
   .bench-table tbody,
   .bench-table tr,
   .bench-table th,
@@ -1053,9 +1054,16 @@ pre.heal-log {
     display: flex;
     align-items: baseline;
     justify-content: space-between;
-    gap: 1rem;
+    flex-wrap: wrap;
+    gap: 0.1rem 1rem;
     padding: 0.25rem 0;
     border: 0;
+    white-space: normal;
+  }
+
+  .bench-table tbody td .row-sub {
+    flex-basis: 100%;
+    text-align: right;
   }
 
   .bench-table tbody td::before {
@@ -1459,6 +1467,13 @@ pre.heal-log {
 
   .faq-sticky {
     position: static;
+  }
+}
+
+/* Stacked benchmark cards scroll with the page, not inside a capped box. */
+@media (max-width: 700px) {
+  .table-wrapper {
+    max-block-size: none;
   }
 }
 

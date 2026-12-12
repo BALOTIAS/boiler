@@ -11,18 +11,17 @@
 
   --ink: #141311;
   --ink-muted: #5a564e;
-  --ink-subtle: #827d74;
+  --ink-subtle: #726d64;
 
   --ink-on-dark: #f4f2ed;
   --ink-muted-dark: #a5a096;
-  --ink-subtle-dark: #747068;
 
   --hairline: rgba(20, 19, 17, 0.1);
   --hairline-dark: rgba(255, 255, 255, 0.1);
 
-  --accent: #d9441a;
+  --accent: #d24019;
   --accent-hover: #be3711;
-  --accent-soft: rgba(217, 68, 26, 0.1);
+  --accent-soft: rgba(210, 64, 25, 0.1);
   --accent-bright: #ff6b35;
   --accent-bright-hover: #ff8052;
   --accent-bright-soft: rgba(255, 107, 53, 0.14);

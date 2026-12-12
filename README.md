@@ -226,8 +226,8 @@ Each command ran three times with identical output. The full log is kept under `
 Release installs use `boiler init --agents`, which configures **Claude Code**, **Cursor**, **Codex**, **Antigravity**, and **Gemini CLI** when it finds their config folders. From a source checkout, `./scripts/install-plugin.sh` (needs `python3`) installs the universal skills (`~/.agents/skills/`) and configures MCP servers for the detected **Antigravity**, **Claude Code**, **OpenAI Codex CLI/App**, **Cursor**, **OpenCode**, and **Claude Desktop** setups; it does not cover Gemini CLI.
 
 **MCP tools exposed by `boiler mcp`:**
-- `boiler_run` — Warm worker execution (about `3 ms` per warm call measured by the client, about `88 ms` for the first call of a session), `run_id` incremental patching, auto-heal v2, compact output (`compact: true`), and `save_as` plate creation.
-- `boiler_mem` — Zero-compile SQLite inspector (`inspect`, `sql`, `queries` + `out="report.json"` or `.svg` charts), FTS5 `MATCH`, `ATTACH` of SQLite files, and live KV store.
+- `boiler_run` — Warm worker execution (about `3 ms` per warm call measured by the client, about `88 ms` for the first call of a session), `run_id` incremental patching (ids survive an MCP server restart), auto-heal v2, compact output (`compact: true`), and `save_as` plate creation.
+- `boiler_mem` — Zero-compile SQLite inspector (`inspect`, `sql`, `queries` + `out="report.json"` or `.svg` charts; queries keep their order, and one failing query does not fail the batch), FTS5 `MATCH`, `ATTACH` of SQLite files, and live KV store.
 - `boiler_plate` (alias: `boiler_tool`), `boiler_pack`, `boiler_upstream`, `boiler_state`, `boiler_info`, plus dynamic `boiler_user_*` tools from `.boiler/plates/`.
 
 See the full [Plugin README](plugin/README.md) for per-client configuration paths and details.

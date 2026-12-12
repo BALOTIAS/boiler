@@ -4009,71 +4009,203 @@ pub fn mem_sql_write_query_opts(
     })
 }
 
+/// JSON that keeps object key order: the prelude's `Value` sorts keys, and a `queries` report
+/// keeps the order the queries, the selected columns and `json_object(...)` keys were written in.
+// ponytail: separate from `Value` because serde_json's `preserve_order` made JSON-heavy snippets
+// 8 to 19% slower; switch to `Value` if that feature ever gets cheap.
+enum OrderedJson {
+    Leaf(Value),
+    Arr(Vec<OrderedJson>),
+    Obj(Vec<(String, OrderedJson)>),
+}
+
+impl Serialize for OrderedJson {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::{SerializeMap, SerializeSeq};
+        match self {
+            OrderedJson::Leaf(v) => v.serialize(s),
+            OrderedJson::Arr(items) => {
+                let mut seq = s.serialize_seq(Some(items.len()))?;
+                for it in items {
+                    seq.serialize_element(it)?;
+                }
+                seq.end()
+            }
+            OrderedJson::Obj(pairs) => {
+                let mut map = s.serialize_map(Some(pairs.len()))?;
+                for (k, v) in pairs {
+                    map.serialize_entry(k, v)?;
+                }
+                map.end()
+            }
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for OrderedJson {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = OrderedJson;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("JSON")
+            }
+            fn visit_bool<E>(self, b: bool) -> std::result::Result<OrderedJson, E> {
+                Ok(OrderedJson::Leaf(Value::Bool(b)))
+            }
+            fn visit_i64<E>(self, n: i64) -> std::result::Result<OrderedJson, E> {
+                Ok(OrderedJson::Leaf(n.into()))
+            }
+            fn visit_u64<E>(self, n: u64) -> std::result::Result<OrderedJson, E> {
+                Ok(OrderedJson::Leaf(n.into()))
+            }
+            fn visit_f64<E>(self, n: f64) -> std::result::Result<OrderedJson, E> {
+                Ok(OrderedJson::Leaf(n.into()))
+            }
+            fn visit_str<E>(self, s: &str) -> std::result::Result<OrderedJson, E> {
+                Ok(OrderedJson::Leaf(Value::String(s.to_string())))
+            }
+            fn visit_unit<E>(self) -> std::result::Result<OrderedJson, E> {
+                Ok(OrderedJson::Leaf(Value::Null))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut a: A,
+            ) -> std::result::Result<OrderedJson, A::Error> {
+                let mut items = Vec::new();
+                while let Some(it) = a.next_element()? {
+                    items.push(it);
+                }
+                Ok(OrderedJson::Arr(items))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut a: A,
+            ) -> std::result::Result<OrderedJson, A::Error> {
+                let mut pairs = Vec::new();
+                while let Some(kv) = a.next_entry()? {
+                    pairs.push(kv);
+                }
+                Ok(OrderedJson::Obj(pairs))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+/// Run named queries in the given order. Each query fails on its own: the others still run, and
+/// its error is reported under `errors`. Errors only when every query failed, or when `out_path`
+/// is set and any query failed (no report with holes is written). `max_rows > 0` caps each
+/// query's rows (`truncated` plus `total_rows` per capped query); a written report is never capped.
+/// Returns compact JSON text, so the order survives the trip back through `Value`-based callers.
 #[doc(hidden)]
 pub fn mem_sql_run_queries(
-    queries: &BTreeMap<String, String>,
+    queries: &[(String, String)],
     flatten_single_col: bool,
     out_path: Option<&Path>,
-) -> Result<Value> {
-    let (assembled, counts) = with_mem_conn(|conn| {
-        let mut assembled = serde_json::Map::with_capacity(queries.len());
-        let mut counts = serde_json::Map::with_capacity(queries.len());
+    max_rows: usize,
+) -> Result<String> {
+    use OrderedJson::{Arr, Leaf};
+    let max_rows = if out_path.is_some() { 0 } else { max_rows };
+    let (assembled, counts, errors, capped) = with_mem_conn(|conn| {
+        let (mut assembled, mut counts, mut errors, mut capped) = (vec![], vec![], vec![], vec![]);
         for (key, sql) in queries {
-            let mut stmt = conn
-                .prepare(sql)
-                .map_err(|e| sql_error(conn, &format!("query `{key}` prepare"), e))?;
-            let col_names: Vec<String> = stmt.column_names().map(str::to_string).collect();
-            let mut rows = stmt
-                .query([])
-                .with_context(|| format!("query `{key}` execution failed"))?;
-            let mut arr = Vec::new();
-            if flatten_single_col && col_names.len() == 1 {
-                while let Some(row) = rows.next()? {
-                    arr.push(sqlite_val_to_json(row.get_ref(0)?));
-                }
-            } else {
-                while let Some(row) = rows.next()? {
-                    let mut obj = serde_json::Map::with_capacity(col_names.len());
-                    for (idx, name) in col_names.iter().enumerate() {
-                        obj.insert(name.clone(), sqlite_val_to_json(row.get_ref(idx)?));
+            let run = || -> Result<(OrderedJson, usize)> {
+                let err = |e| sql_error(conn, &format!("query `{key}`"), e);
+                let mut stmt = conn.prepare(sql).map_err(err)?;
+                let col_names: Vec<String> = stmt.column_names().map(str::to_string).collect();
+                let one_col = flatten_single_col && col_names.len() == 1;
+                let mut rows = stmt.query([]).map_err(err)?;
+                let mut arr = Vec::new();
+                while let Some(row) = rows.next().map_err(err)? {
+                    if one_col {
+                        arr.push(Leaf(sqlite_val_to_json(row.get_ref(0)?)));
+                    } else {
+                        let mut obj = Vec::with_capacity(col_names.len());
+                        for (idx, name) in col_names.iter().enumerate() {
+                            obj.push((name.clone(), Leaf(sqlite_val_to_json(row.get_ref(idx)?))));
+                        }
+                        arr.push(OrderedJson::Obj(obj));
                     }
-                    arr.push(Value::Object(obj));
                 }
-            }
-            counts.insert(key.clone(), serde_json::json!(arr.len()));
-            // One row, one column holding JSON object/array text (e.g. json_group_object): emit it parsed.
-            let parsed = match arr.as_slice() {
-                [Value::String(s)] if flatten_single_col && col_names.len() == 1 => {
-                    serde_json::from_str::<Value>(s)
-                        .ok()
-                        .filter(|v| v.is_object() || v.is_array())
-                }
-                _ => None,
+                let n = arr.len();
+                // One row, one TEXT column: JSON object/array text (json_group_object) comes back
+                // parsed, and so does any JSON value when the SQL calls a JSON function
+                // (`json(round(x, 1))`, `json_quote(name)`). A plain `SELECT 123` stays `[123]`.
+                let parsed = match arr.as_slice() {
+                    [Leaf(Value::String(s))] if one_col => {
+                        serde_json::from_str::<OrderedJson>(s).ok().filter(|v| {
+                            !matches!(v, Leaf(_)) || sql.to_ascii_lowercase().contains("json")
+                        })
+                    }
+                    _ => None,
+                };
+                Ok((parsed.unwrap_or(Arr(arr)), n))
             };
-            assembled.insert(key.clone(), parsed.unwrap_or(Value::Array(arr)));
+            match run() {
+                Ok((mut val, n)) => {
+                    if let Arr(rows) = &mut val {
+                        if max_rows > 0 && rows.len() > max_rows {
+                            rows.truncate(max_rows);
+                            capped.push((key.clone(), Leaf(n.into())));
+                        }
+                    }
+                    counts.push((key.clone(), Leaf(n.into())));
+                    assembled.push((key.clone(), val));
+                }
+                Err(e) => errors.push((key.clone(), format!("{e:#}"))),
+            }
         }
-        Ok((assembled, counts))
+        Ok((assembled, counts, errors, capped))
     })?;
 
-    if let Some(out) = out_path {
+    if !errors.is_empty() && (assembled.is_empty() || out_path.is_some()) {
+        let mut msg = match out_path {
+            Some(out) => format!(
+                "{} not written: {} of {} queries failed",
+                out.display(),
+                errors.len(),
+                queries.len()
+            ),
+            None => format!("all {} queries failed", queries.len()),
+        };
+        for (_, e) in &errors {
+            msg.push_str(&format!("\n- {e}"));
+        }
+        bail!(msg);
+    }
+
+    let res = if let Some(out) = out_path {
         if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
             fs::create_dir_all(parent)?;
         }
         let file =
             fs::File::create(out).with_context(|| format!("failed to create {}", out.display()))?;
         let mut w = BufWriter::new(file);
-        serde_json::to_writer_pretty(&mut w, &Value::Object(assembled))?;
+        serde_json::to_writer_pretty(&mut w, &OrderedJson::Obj(assembled))?;
         w.write_all(b"\n")?;
         w.flush()?;
-        Ok(serde_json::json!({
-            "written_path": out.to_string_lossy(),
-            "counts": Value::Object(counts),
-        }))
+        OrderedJson::Obj(vec![
+            ("written_path".into(), Leaf(out.to_string_lossy().into())),
+            ("counts".into(), OrderedJson::Obj(counts)),
+        ])
     } else {
-        Ok(serde_json::json!({
-            "results": Value::Object(assembled),
-        }))
-    }
+        let mut res = Vec::new();
+        if !errors.is_empty() {
+            let errs = errors
+                .into_iter()
+                .map(|(k, e)| (k, Leaf(e.into())))
+                .collect();
+            res.push(("errors".into(), OrderedJson::Obj(errs)));
+        }
+        res.push(("results".into(), OrderedJson::Obj(assembled)));
+        if !capped.is_empty() {
+            res.push(("truncated".into(), Leaf(true.into())));
+            res.push(("total_rows".into(), OrderedJson::Obj(capped)));
+        }
+        OrderedJson::Obj(res)
+    };
+    Ok(serde_json::to_string(&res)?)
 }
 
 fn inspect_single_file(p: &Path) -> Value {
@@ -7134,33 +7266,86 @@ mod tests {
         let svg_txt = read(&chart_svg).unwrap();
         assert!(svg_txt.contains("<svg ") && svg_txt.contains("Events by Service"));
 
-        let mut qmap = BTreeMap::new();
-        qmap.insert(
-            "all_svcs".to_string(),
-            "SELECT DISTINCT svc FROM events ORDER BY svc".to_string(),
-        );
-        qmap.insert(
-            "co_rows".to_string(),
-            "SELECT id, svc FROM events WHERE svc='checkout' ORDER BY id".to_string(),
-        );
+        let q = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+            pairs
+                .iter()
+                .map(|(k, s)| (k.to_string(), s.to_string()))
+                .collect()
+        };
+        let qmap = q(&[
+            ("all_svcs", "SELECT DISTINCT svc FROM events ORDER BY svc"),
+            (
+                "co_rows",
+                "SELECT id, svc FROM events WHERE svc='checkout' ORDER BY id",
+            ),
+        ]);
         let report_json = dir.join("report.json");
-        let mq = mem_sql_run_queries(&qmap, true, Some(&report_json)).unwrap();
+        let mq: Value =
+            serde_json::from_str(&mem_sql_run_queries(&qmap, true, Some(&report_json), 1).unwrap())
+                .unwrap();
         assert_eq!(mq["counts"]["all_svcs"], 2);
         assert_eq!(mq["counts"]["co_rows"], 2);
         let rep = json_file(&report_json).unwrap();
         assert_eq!(rep["all_svcs"], json!(["checkout", "search"]));
         assert_eq!(rep["co_rows"][0]["id"], 1);
 
-        // 1 row x 1 col of JSON object/array text is emitted parsed; scalar text stays an array.
-        let mut jmap = BTreeMap::new();
-        jmap.insert("by_svc".to_string(), "SELECT json_group_object(svc, n) FROM (SELECT svc, COUNT(*) AS n FROM events GROUP BY svc)".to_string());
-        jmap.insert(
-            "one_text".to_string(),
-            "SELECT svc FROM events WHERE id = 1".to_string(),
-        );
-        let jq = mem_sql_run_queries(&jmap, true, None).unwrap();
+        // 1 row x 1 col of JSON object/array text is emitted parsed; any JSON text is parsed when
+        // the SQL calls a JSON function; other scalar text stays an array.
+        let jmap = q(&[
+            ("by_svc", "SELECT json_group_object(svc, n) FROM (SELECT svc, COUNT(*) AS n FROM events GROUP BY svc)"),
+            ("one_text", "SELECT svc FROM events WHERE id = 1"),
+            ("num_text", "SELECT '123'"),
+            ("num", "SELECT 671.6"),
+            ("json_num", "SELECT JSON(round(671.62, 1))"),
+            ("json_str", "SELECT json_quote(svc) FROM events WHERE id = 1"),
+        ]);
+        let jq: Value =
+            serde_json::from_str(&mem_sql_run_queries(&jmap, true, None, 0).unwrap()).unwrap();
         assert_eq!(jq["results"]["by_svc"], json!({"checkout": 2, "search": 1}));
         assert_eq!(jq["results"]["one_text"], json!(["checkout"]));
+        assert_eq!(jq["results"]["num_text"], json!(["123"]));
+        assert_eq!(jq["results"]["num"], json!([671.6]));
+        assert_eq!(jq["results"]["json_num"], json!(671.6));
+        assert_eq!(jq["results"]["json_str"], json!("checkout"));
+        assert!(jq.get("errors").is_none());
+        // Query order, selected-column order and json_object key order are kept.
+        let ordered = q(&[
+            ("zeta", "SELECT json_object('b', 1, 'a', 2)"),
+            ("alpha", "SELECT svc, id FROM events WHERE id = 1"),
+        ]);
+        assert_eq!(
+            mem_sql_run_queries(&ordered, true, None, 0).unwrap(),
+            r#"{"results":{"zeta":{"b":1,"a":2},"alpha":[{"svc":"checkout","id":1}]}}"#
+        );
+
+        // One bad query: the others still return, its error names the columns; `out` writes nothing.
+        let bad = q(&[
+            ("ok", "SELECT id FROM events ORDER BY id"),
+            ("bad", "SELECT nope FROM events"),
+        ]);
+        let partial: Value =
+            serde_json::from_str(&mem_sql_run_queries(&bad, true, None, 2).unwrap()).unwrap();
+        assert_eq!(partial["results"]["ok"], json!([1, 2]));
+        assert_eq!(partial["truncated"], true);
+        assert_eq!(partial["total_rows"]["ok"], 3);
+        let bad_err = partial["errors"]["bad"].as_str().unwrap();
+        assert!(
+            bad_err.contains("no such column: nope")
+                && bad_err.contains("events(id, ok, svc, tag)"),
+            "{bad_err}"
+        );
+        let holes = dir.join("holes.json");
+        let werr = format!(
+            "{:#}",
+            mem_sql_run_queries(&bad, true, Some(&holes), 0).unwrap_err()
+        );
+        assert!(
+            werr.contains("not written: 1 of 2 queries failed"),
+            "{werr}"
+        );
+        assert!(!holes.exists());
+        let all_bad = q(&[("bad", "SELECT nope FROM events")]);
+        assert!(mem_sql_run_queries(&all_bad, true, None, 0).is_err());
 
         // SQL errors carry the SQLite reason and the loaded tables with their columns.
         let err = format!("{}", mem_sql_query("SELECT nope FROM events").unwrap_err());

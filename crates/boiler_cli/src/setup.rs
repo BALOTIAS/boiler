@@ -98,7 +98,13 @@ fn find_libstd_dir(rustlib_dir: &Path) -> Option<PathBuf> {
     candidates.into_iter().next().map(|(_, dir)| dir)
 }
 
+#[cfg(test)]
+thread_local!(static CC_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
+/// Spawns a shell (about 2.5 ms on macOS): call it only when its answer picks a linker.
 fn system_cc_exists() -> bool {
+    #[cfg(test)]
+    CC_PROBES.with(|c| c.set(c.get() + 1));
     Command::new("sh")
         .arg("-c")
         .arg("command -v cc >/dev/null 2>&1 || command -v clang >/dev/null 2>&1")
@@ -175,14 +181,14 @@ fn load_toolchain_from_root(root: &Path, source: &str) -> Result<ToolchainInfo> 
             linker_bin = Some(candidate);
         }
     }
-    if linker_bin.is_none() && (force_bundled || !system_cc_exists()) {
-        for cand in ["zig-cc", "rust-lld"] {
-            let p = root.join("bin").join(cand);
-            if p.is_file() {
-                linker_bin = Some(p);
-                break;
-            }
-        }
+    // Every released bundle says "system" and ships no fallback linker: then there is nothing to
+    // choose and no reason to probe for cc on each toolchain resolution (each warm run).
+    if linker_bin.is_none() {
+        linker_bin = ["zig-cc", "rust-lld"]
+            .iter()
+            .map(|cand| root.join("bin").join(cand))
+            .find(|p| p.is_file())
+            .filter(|_| force_bundled || !system_cc_exists());
     }
 
     Ok(ToolchainInfo {
@@ -915,10 +921,9 @@ mod tests {
         assert!(load_toolchain_from_root(missing, "test").is_err());
     }
 
-    /// A fake bundle is usable only when its manifest names this CLI's version.
-    #[test]
-    fn test_check_private_bundle_version_gate() {
-        let root = std::env::temp_dir().join(format!("boiler_bundle_gate_{}", std::process::id()));
+    /// A bundle layout without manifest.json; returns (root, libstd dir).
+    fn fake_bundle(tag: &str) -> (PathBuf, PathBuf) {
+        let root = env::temp_dir().join(format!("boiler_bundle_{tag}_{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let libstd = root.join(format!("lib/rustlib/{}-test/lib", env::consts::ARCH));
         fs::create_dir_all(&libstd).unwrap();
@@ -936,7 +941,13 @@ mod tests {
         )
         .unwrap();
         fs::write(root.join("prelude").join(PRELUDE_LIB_NAME), b"").unwrap();
+        (root, libstd)
+    }
 
+    /// A fake bundle is usable only when its manifest names this CLI's version.
+    #[test]
+    fn test_check_private_bundle_version_gate() {
+        let (root, libstd) = fake_bundle("gate");
         let err = check_private_bundle(&root).unwrap_err().to_string();
         assert!(
             err.contains("is for boiler unknown") && err.contains("boiler setup --auto"),
@@ -950,6 +961,27 @@ mod tests {
         let manifest = serde_json::json!({"boiler_version": env!("CARGO_PKG_VERSION")});
         fs::write(root.join("manifest.json"), manifest.to_string()).unwrap();
         assert_eq!(check_private_bundle(&root).unwrap(), libstd);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// The cc probe spawns a shell: a bundle with no fallback linker (every release) never runs it.
+    #[test]
+    fn test_bundle_without_fallback_linker_skips_cc_probe() {
+        let (root, _) = fake_bundle("cc_probe");
+        let manifest =
+            serde_json::json!({"boiler_version": env!("CARGO_PKG_VERSION"), "linker": "system"});
+        fs::write(root.join("manifest.json"), manifest.to_string()).unwrap();
+        let probes = || CC_PROBES.with(|c| c.get());
+        let before = probes();
+        let tc = load_toolchain_from_root(&root, "test").unwrap();
+        assert!(tc.linker_bin.is_none());
+        assert_eq!(probes(), before, "no fallback linker, yet cc was probed");
+
+        let lld = root.join("bin/rust-lld");
+        fs::write(&lld, b"").unwrap();
+        let tc = load_toolchain_from_root(&root, "test").unwrap();
+        assert_eq!(probes(), before + 1, "a fallback linker needs the probe");
+        assert_eq!(tc.linker_bin.is_some(), !system_cc_exists());
         let _ = fs::remove_dir_all(&root);
     }
 

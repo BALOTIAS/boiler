@@ -4680,3 +4680,342 @@ RX4MzusreyKRGdvr2IN2gYCDPOgOiqp3YKkOnXV8/pya1KSGrT51fEYTdUrjJ6dr\n\
     );
     assert!(String::from_utf8_lossy(&out.stdout).contains("smoke_ok"));
 }
+
+/// One `boiler mcp` process in `dir`: `initialize`, then each `tools/call` as `(tool, arguments)`.
+/// Returns the call results in order.
+fn mcp_calls(dir: &TempDir, calls: &[(&str, Value)]) -> Vec<Value> {
+    let mut reqs =
+        vec![r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.to_string()];
+    for (i, (tool, args)) in calls.iter().enumerate() {
+        reqs.push(
+            serde_json::json!({"jsonrpc": "2.0", "id": i + 2, "method": "tools/call",
+                "params": {"name": tool, "arguments": args}})
+            .to_string(),
+        );
+    }
+    let mut mcp = boiler_cmd(dir)
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    mcp.stdin
+        .take()
+        .unwrap()
+        .write_all((reqs.join("\n") + "\n").as_bytes())
+        .unwrap();
+    let out = mcp.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let resps: Vec<Value> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .filter(|v| v["id"].as_u64().is_some_and(|id| id >= 2))
+        .map(|v| v["result"].clone())
+        .collect();
+    assert_eq!(resps.len(), calls.len());
+    resps
+}
+
+fn result_text(r: &Value) -> &str {
+    r["content"][0]["text"].as_str().unwrap()
+}
+
+#[test]
+fn test_mcp_run_id_survives_server_restart() {
+    let dir = TempDir::new("run_id_restart");
+    fs::create_dir_all(dir.path().join(".boiler")).unwrap();
+    let first = mcp_calls(
+        &dir,
+        &[(
+            "boiler_run",
+            serde_json::json!({"code": "println!(\"v1:{}\", 10 + 1);"}),
+        )],
+    );
+    assert!(
+        result_text(&first[0]).contains("v1:11 ") || result_text(&first[0]).contains("v1:11\n")
+    );
+    assert!(result_text(&first[0]).contains("run_id=r1]"));
+
+    // A new server (a resumed client session) patches the earlier id, then numbers past it.
+    let second = mcp_calls(
+        &dir,
+        &[
+            (
+                "boiler_run",
+                serde_json::json!({"run_id": "r1", "patch": [{"old": "v1:", "new": "v2:"}, {"old": "10 + 1", "new": "10 + 32"}]}),
+            ),
+            (
+                "boiler_run",
+                serde_json::json!({"code": "println!(\"other\");"}),
+            ),
+            ("boiler_run", serde_json::json!({"run_id": "r9"})),
+        ],
+    );
+    assert_ne!(second[0]["isError"], true, "{}", result_text(&second[0]));
+    assert!(
+        result_text(&second[0]).contains("v2:42") && result_text(&second[0]).contains("run_id=r1]")
+    );
+    assert!(
+        result_text(&second[1]).contains("run_id=r2]"),
+        "{}",
+        result_text(&second[1])
+    );
+    assert_eq!(second[2]["isError"], true);
+    assert!(
+        result_text(&second[2]).contains("unknown `run_id` `r9`")
+            && result_text(&second[2]).contains("valid run ids: r1, r2"),
+        "{}",
+        result_text(&second[2])
+    );
+
+    // The patch was stored: a third server reruns the patched source.
+    let third = mcp_calls(&dir, &[("boiler_run", serde_json::json!({"run_id": "r1"}))]);
+    assert!(
+        result_text(&third[0]).contains("v2:42"),
+        "{}",
+        result_text(&third[0])
+    );
+}
+
+#[test]
+fn test_mcp_two_servers_in_one_workspace_get_distinct_run_ids() {
+    let dir = TempDir::new("run_id_parallel");
+    fs::create_dir_all(dir.path().join(".boiler")).unwrap();
+    let (a, b) = std::thread::scope(|s| {
+        let a = s.spawn(|| {
+            mcp_calls(
+                &dir,
+                &[(
+                    "boiler_run",
+                    serde_json::json!({"code": "println!(\"from-a\");"}),
+                )],
+            )
+        });
+        let b = s.spawn(|| {
+            mcp_calls(
+                &dir,
+                &[(
+                    "boiler_run",
+                    serde_json::json!({"code": "println!(\"from-b\");"}),
+                )],
+            )
+        });
+        (a.join().unwrap(), b.join().unwrap())
+    });
+    let id = |r: &Value| {
+        let t = result_text(r);
+        t[t.rfind("run_id=").unwrap() + 7..]
+            .trim_end()
+            .trim_end_matches(']')
+            .to_string()
+    };
+    let (ia, ib) = (id(&a[0]), id(&b[0]));
+    assert_ne!(ia, ib);
+    let check = mcp_calls(
+        &dir,
+        &[
+            ("boiler_run", serde_json::json!({"run_id": ia})),
+            ("boiler_run", serde_json::json!({"run_id": ib})),
+        ],
+    );
+    assert!(
+        result_text(&check[0]).contains("from-a"),
+        "{}",
+        result_text(&check[0])
+    );
+    assert!(
+        result_text(&check[1]).contains("from-b"),
+        "{}",
+        result_text(&check[1])
+    );
+}
+
+#[test]
+fn test_mcp_queries_partial_failure_json_scalars_order_and_row_cap() {
+    let dir = TempDir::new("mem_queries_batch");
+    fs::create_dir_all(dir.path().join(".boiler")).unwrap();
+    fs::write(
+        dir.path().join("ev.jsonl"),
+        "{\"svc\":\"auth\",\"ms\":10}\n{\"svc\":\"pay\",\"ms\":500}\n{\"svc\":\"pay\",\"ms\":700}\n",
+    )
+    .unwrap();
+    fs::write(dir.path().join("codes.jsonl"), "{\"code\":\"123\"}\n").unwrap();
+    let mut csv = String::from("n\n");
+    for i in 0..250 {
+        csv.push_str(&format!("{i}\n"));
+    }
+    fs::write(dir.path().join("big.csv"), csv).unwrap();
+
+    let r = mcp_calls(
+        &dir,
+        &[
+            // 0: one bad column among good queries
+            (
+                "boiler_mem",
+                serde_json::json!({"action": "sql", "path": "ev.jsonl", "queries": {
+                    "n": "SELECT COUNT(*) FROM ev",
+                    "bad": "SELECT latency FROM ev",
+                    "svcs": "SELECT DISTINCT svc FROM ev ORDER BY svc"}}),
+            ),
+            // 1: same batch with `out`: no file, errors, table stays loaded
+            (
+                "boiler_mem",
+                serde_json::json!({"action": "sql", "path": "codes.jsonl", "out": "holes.json", "queries": {
+                    "n": "SELECT COUNT(*) FROM ev", "bad": "SELECT latency FROM ev"}}),
+            ),
+            // 2: every query fails
+            (
+                "boiler_mem",
+                serde_json::json!({"action": "sql", "queries": {"bad": "SELECT latency FROM ev"}}),
+            ),
+            // 3: 1x1 JSON values; plain numbers and numeric text stay arrays; no `path` (still loaded)
+            (
+                "boiler_mem",
+                serde_json::json!({"action": "sql", "queries": {
+                    "avg": "SELECT json(round(AVG(ms), 1)) FROM ev",
+                    "first": "SELECT json_quote(svc) FROM ev ORDER BY ms LIMIT 1",
+                    "plain": "SELECT 403.3",
+                    "code": "SELECT code FROM codes"}}),
+            ),
+            // 4: written report keeps query order and json_object key order
+            (
+                "boiler_mem",
+                serde_json::json!({"action": "sql", "out": "report.json", "queries": {
+                    "zeta": "SELECT COUNT(*) FROM ev",
+                    "alpha": "SELECT json_object('svc', svc, 'max_ms', MAX(ms), 'calls', COUNT(*)) FROM ev WHERE svc = 'pay'",
+                    "mid": "SELECT 1"}}),
+            ),
+            // 5: default row cap per inline query
+            (
+                "boiler_mem",
+                serde_json::json!({"action": "sql", "path": "big.csv", "queries": {
+                    "all": "SELECT n FROM big", "few": "SELECT n FROM big LIMIT 3"}}),
+            ),
+            // 6: max_rows=0 lifts the cap; 7: `out` is never capped
+            (
+                "boiler_mem",
+                serde_json::json!({"action": "sql", "max_rows": 0, "queries": {"all": "SELECT n FROM big"}}),
+            ),
+            (
+                "boiler_mem",
+                serde_json::json!({"action": "sql", "out": "big.json", "queries": {"all": "SELECT n FROM big"}}),
+            ),
+        ],
+    );
+
+    assert_eq!(r[0]["isError"], false, "{}", result_text(&r[0]));
+    let t0 = result_text(&r[0]);
+    assert!(t0.starts_with("{\"errors\":{\"bad\":"), "{t0}");
+    let v0: Value = serde_json::from_str(t0).unwrap();
+    assert_eq!(v0["results"]["n"], serde_json::json!([3]));
+    assert_eq!(v0["results"]["svcs"], serde_json::json!(["auth", "pay"]));
+    let bad = v0["errors"]["bad"].as_str().unwrap();
+    assert!(
+        bad.contains("no such column: latency") && bad.contains("ev(ms, svc)"),
+        "{bad}"
+    );
+    assert_eq!(v0["loaded"][0]["table"], "ev");
+
+    assert_eq!(r[1]["isError"], true);
+    let t1 = result_text(&r[1]);
+    assert!(
+        t1.contains("holes.json not written: 1 of 2 queries failed")
+            && t1.contains("no such column: latency")
+            && t1.contains("loaded and still available: codes (1 rows)"),
+        "{t1}"
+    );
+    assert!(!dir.path().join("holes.json").exists());
+
+    assert_eq!(r[2]["isError"], true);
+    assert!(
+        result_text(&r[2]).contains("all 1 queries failed"),
+        "{}",
+        result_text(&r[2])
+    );
+
+    let v3: Value = serde_json::from_str(result_text(&r[3])).unwrap();
+    assert_eq!(v3["results"]["avg"], serde_json::json!(403.3));
+    assert_eq!(v3["results"]["first"], serde_json::json!("auth"));
+    assert_eq!(v3["results"]["plain"], serde_json::json!([403.3]));
+    assert_eq!(v3["results"]["code"], serde_json::json!(["123"]));
+
+    let report = fs::read_to_string(dir.path().join("report.json")).unwrap();
+    let pos = |s: &str| {
+        report
+            .find(s)
+            .unwrap_or_else(|| panic!("{s} missing: {report}"))
+    };
+    assert!(
+        pos("\"zeta\"") < pos("\"alpha\"") && pos("\"alpha\"") < pos("\"mid\""),
+        "{report}"
+    );
+    assert!(
+        pos("\"svc\"") < pos("\"max_ms\"") && pos("\"max_ms\"") < pos("\"calls\""),
+        "{report}"
+    );
+
+    let v5: Value = serde_json::from_str(result_text(&r[5])).unwrap();
+    assert_eq!(v5["results"]["all"].as_array().unwrap().len(), 200);
+    assert_eq!(v5["results"]["few"], serde_json::json!([0, 1, 2]));
+    assert_eq!(v5["truncated"], true);
+    assert_eq!(v5["total_rows"], serde_json::json!({"all": 250}));
+    let v6: Value = serde_json::from_str(result_text(&r[6])).unwrap();
+    assert_eq!(v6["results"]["all"].as_array().unwrap().len(), 250);
+    assert!(v6.get("truncated").is_none());
+    let big: Value =
+        serde_json::from_str(&fs::read_to_string(dir.path().join("big.json")).unwrap()).unwrap();
+    assert_eq!(big["all"].as_array().unwrap().len(), 250);
+}
+
+#[test]
+fn test_fn_main_programs_get_the_prelude() {
+    let dir = TempDir::new("fn_main_prelude");
+    fs::create_dir_all(dir.path().join(".boiler")).unwrap();
+    let helper_prog = "fn double(x: i64) -> i64 {\n    x * 2\n}\n\nfn main() -> Result<()> {\n    let v = json!({\"n\": double(21)});\n    println!(\"{}\", v.i64_at(\"n\"));\n    Ok(())\n}\n";
+    let attr_prog = "#![allow(dead_code)]\nfn unused() {}\nfn main() {\n    println!(\"{}\", &sha256_hex(\"abc\")[..8]);\n}\n";
+    let own_import = "use boiler_prelude::*;\n\nfn main() -> Result<()> {\n    println!(\"{}\", json!([1, 2]));\n    Ok(())\n}\n";
+    let bad_line = "#![allow(unused)]\nfn main() {\n    let x: i32 = \"no\";\n}\n";
+    for (name, src, want) in [
+        ("helper.rs", helper_prog, "42"),
+        ("attr.rs", attr_prog, "ba7816bf"),
+        ("own.rs", own_import, "[1,2]"),
+    ] {
+        fs::write(dir.path().join(name), src).unwrap();
+        let out = boiler_cmd(&dir).args(["run", name]).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), want, "{name}");
+    }
+    // Compiler errors still point at the user's own lines.
+    fs::write(dir.path().join("bad.rs"), bad_line).unwrap();
+    let out = boiler_cmd(&dir).args(["run", "bad.rs"]).output().unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("bad.rs:3:18"), "{err}");
+
+    let r = mcp_calls(
+        &dir,
+        &[
+            ("boiler_run", serde_json::json!({"code": helper_prog})),
+            ("boiler_run", serde_json::json!({"code": attr_prog})),
+        ],
+    );
+    assert!(
+        result_text(&r[0]).starts_with("42\n"),
+        "{}",
+        result_text(&r[0])
+    );
+    assert!(
+        result_text(&r[1]).starts_with("ba7816bf\n"),
+        "{}",
+        result_text(&r[1])
+    );
+}

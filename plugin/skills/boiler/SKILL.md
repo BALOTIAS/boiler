@@ -7,15 +7,15 @@ description: Use `boiler` (`boil` / `bl`) instead of writing python3/node/bash s
 
 ## Stay cheap
 
-- Survey once (`boiler_mem(action="inspect", path=".")` or one `ls`), then write ONE `boiler_run` script or ONE `boiler_mem` call with `queries` + `out`.
+- Look at the data before writing code or SQL: `boiler_mem(action="inspect", path="file")` shows a file's fields and sample rows (a directory: each data file), and `boiler_mem(action="load", path="file")` returns the table's SQL column names. Never guess column or field names. Then do the work in as few calls as possible: one `boiler_run` script, or one `boiler_mem` call with `queries` + `out`.
 - Relative paths resolve from the session's working directory (the workspace root): `read("config/app.toml")?`, no absolute paths.
 - Everything on this page is in scope; no `boiler_info` lookup needed. For anything else, `boiler_info(query="xlsx")` returns one-line signatures.
 - `boiler` output is authoritative (gzip sizes, hashes, stats): no cross-checks with python, gzip or jq.
-- Fix a failing script with `boiler_run(run_id="rN", patch=[{old, new}])` instead of resending it; every result, compile errors included, ends with its `run_id=rN`.
+- Fix a failing script with `boiler_run(run_id="rN", patch=[{old, new}])` instead of resending it; every result, compile errors included, ends with its `run_id=rN`. Ids are stored per workspace (`.boiler_cache/runs/`, newest 200), so they still work after the MCP server restarts.
 
 ## Rust scripts (`boiler_run` / `boiler`)
 
-Statements only: no `fn main`, `?` and `.await` work, `println!` is the output. Helpers shown with `?` return `Result`: keep the `?` (`read(p)?`, not `read(p)`). Paths may be `&str` or `PathBuf` (`read(&p)?` for a `glob_files` entry). Keep `release: false` (default) unless input is over 50 MB.
+Write statements: `?` and `.await` work, `println!` is the output, and helper `fn`s may be declared among them. `fn main` is optional: a whole program with its own `fn main` gets the same prelude in scope. Helpers shown with `?` return `Result`: keep the `?` (`read(p)?`, not `read(p)`). Paths may be `&str` or `PathBuf` (`read(&p)?` for a `glob_files` entry). Keep `release: false` (default) unless input is over 50 MB.
 
 In scope without paths: `json!`, `Value`, `Regex`, `Result`, `anyhow!`, `bail!`, `ensure!`, `Context`, `Decimal`, `BTreeMap`, `BTreeSet`, `HashMap`, `HashSet`, `IndexMap`, `IndexSet`, `VecDeque`, `Path`, `PathBuf`, `fs`, `Serialize`, `Deserialize`, `Utc`, `DateTime`, `Url`, `Itertools`, rayon (`par_iter`, `par_lines`), `AHashMap`. Every bundled crate by path (`toml_edit::`, `csv::`, `chrono::`, `serde_json::`, `petgraph::`, `bstr::`).
 
@@ -64,8 +64,8 @@ lines.par_iter() | iter.unique() / .sorted() / .join(",") | format_table(&hdrs, 
 - Functions: `percentile(x, p)`, `percentile_nearest`, `median`, `stddev`, `stddev_pop`, `x REGEXP 'pat'`, `sha256(x)`, `html_select(html, css)`, `html_select_all`, `html_attr(html, css, attr)`, `html_attr_all` (JSON arrays: iterate with `json_each`), `html_count(html, css)`.
 - `sql` may hold several statements: they run in order and the call returns the rows of the last statement that returns rows, or `affected=<n>` when none does (`CREATE TEMP TABLE t AS ...; SELECT * FROM t` returns the SELECT).
 - FTS5 and ATTACH work (bundled SQLite). FTS5: `CREATE VIRTUAL TABLE ft USING fts5(name, content); INSERT INTO ft SELECT name, content FROM docs; SELECT name, snippet(ft,1,'[',']','...',8) FROM ft WHERE ft MATCH 'term' ORDER BY rank`. ATTACH: `ATTACH DATABASE 'ext.db' AS ext` then `JOIN ext.price`; the attachment lasts for the session (MCP, and CLI `boiler mem [--session <name>] sql` calls, which store its absolute path and re-attach); a relative path resolves from the working dir of the ATTACH call; `DETACH ext` forgets it; `'file:ext.db?mode=ro'` attaches read-only.
-- Reports: `queries={"by_svc": "SELECT ...", "slow": "SELECT ..."}` + `out="report.json"` writes one JSON object keyed by query; 1-column results become arrays and a 1-row 1-column JSON object/array (e.g. `json_group_object`) is emitted parsed. `out` also takes `.jsonl`, `.csv`, or `.svg` (+ `title`) for a 2-column bar chart.
-- Inline rows cap at 200 (`max_rows=0` = all). Errors carry the SQLite reason plus the loaded tables and columns. Tables persist for the session.
+- Reports: `queries={"by_svc": "SELECT ...", "slow": "SELECT ..."}` + `out="report.json"` writes one JSON object keyed by query, in the order the queries were given (row columns in `SELECT` order, `json_object` keys as written); 1-column results become arrays, a 1-row 1-column JSON object/array (e.g. `json_group_object`) is emitted parsed, and so is any 1-row 1-column JSON value when the SQL calls a JSON function (`SELECT json(round(AVG(x), 1))` gives `671.6`, not `[671.6]`). A failing query does not stop the others: without `out` the rest return and its error (with the tables and columns) is under `errors`; with `out` nothing is written and the call returns the errors. `out` also takes `.jsonl`, `.csv`, or `.svg` (+ `title`) for a 2-column bar chart.
+- Inline rows cap at 200 for `sql` and for each inline query (`max_rows=0` = all); a capped result says `truncated` and `total_rows`. A report written with `out` is never capped. Errors carry the SQLite reason plus the loaded tables and columns. Tables persist for the session.
 
 ## Shell only (no MCP)
 

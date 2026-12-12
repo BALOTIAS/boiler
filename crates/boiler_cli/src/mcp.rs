@@ -74,11 +74,11 @@ fn tools_schema_with_dynamic(dynamic: &[ToolMeta]) -> Value {
         json!({
             "name": "boiler_run",
             "_meta": { "anthropic/alwaysLoad": true },
-            "description": "Run a Rust script instead of python3/node/bash: boiler_prelude in scope, no fn main, paths relative to the session dir. Fallible helpers return Result: `read(p)?`, `glob_files(pat)?`.",
+            "description": "Run a Rust script instead of python3/node/bash: boiler_prelude in scope, fn main optional, paths relative to the session dir. Fallible helpers return Result: `read(p)?`, `glob_files(pat)?`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "code": { "type": "string", "description": "Snippet or fn main(). Required unless run_id." },
+                    "code": { "type": "string", "description": "Statements (fns allowed). Required unless run_id." },
                     "run_id": { "type": "string", "description": "Prior run ID (run_id=rN ending each result, errors too) to rerun/patch." },
                     "patch": {
                         "type": "array",
@@ -214,7 +214,7 @@ fn tools_schema_with_dynamic(dynamic: &[ToolMeta]) -> Value {
                     "key": { "type": "string" },
                     "value": {},
                     "sql": { "type": "string" },
-                    "queries": { "type": "object", "additionalProperties": { "type": "string" }, "description": "{k: SELECT...} -> one JSON out." },
+                    "queries": { "type": "object", "additionalProperties": { "type": "string" }, "description": "{k: SELECT...}, run in order; errors per query." },
                     "flatten": { "type": "boolean", "description": "Flatten 1-col queries (default: true)." },
                     "path": { "type": "string", "description": "File/dir/glob or fs:|text:|pdf:|docx:|env: (xlsx@*=all sheets)." },
                     "table": { "type": "string" },
@@ -387,6 +387,71 @@ fn apply_run_patches(mut src: String, patches: &[Value]) -> Result<String, Strin
     Ok(src)
 }
 
+/// `boiler_run` sources by run id in `.boiler_cache/runs/r<N>.rs` (the session dir's cache, so one
+/// store per workspace), so a `run_id` outlives the MCP server that issued it.
+mod run_store {
+    use std::fs;
+    use std::path::PathBuf;
+
+    /// Newest runs kept; older files are pruned when a new id is allocated.
+    const KEEP: usize = 200;
+
+    fn dir() -> PathBuf {
+        PathBuf::from(".boiler_cache/runs")
+    }
+
+    pub fn num(id: &str) -> Option<u64> {
+        id.strip_prefix('r')?.parse().ok()
+    }
+
+    /// Stored run numbers, ascending.
+    pub fn ids() -> Vec<u64> {
+        let mut ids: Vec<u64> = fs::read_dir(dir())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| num(e.file_name().to_str()?.strip_suffix(".rs")?))
+            .collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    pub fn load(id: &str) -> Option<String> {
+        fs::read_to_string(dir().join(format!("r{}.rs", num(id)?))).ok()
+    }
+
+    pub fn save(id: &str, src: &str) {
+        if let Some(n) = num(id) {
+            let _ = fs::write(dir().join(format!("r{n}.rs")), src);
+        }
+    }
+
+    /// Store `src` under a new number above every stored one. `create_new` makes the claim atomic,
+    /// so two servers in one workspace never get the same id.
+    pub fn alloc(src: &str) -> Option<u64> {
+        fs::create_dir_all(dir()).ok()?;
+        let ids = ids();
+        for stale in &ids[..ids.len().saturating_sub(KEEP - 1)] {
+            let _ = fs::remove_file(dir().join(format!("r{stale}.rs")));
+        }
+        let mut n = ids.last().copied().unwrap_or(0) + 1;
+        loop {
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(dir().join(format!("r{n}.rs")))
+            {
+                Ok(mut f) => {
+                    std::io::Write::write_all(&mut f, src.as_bytes()).ok()?;
+                    return Some(n);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
+                Err(_) => return None,
+            }
+        }
+    }
+}
+
 fn handle_boiler_run(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Value, bool) {
     let explicit_code = args.get("code").and_then(|v| v.as_str());
     let req_run_id = args
@@ -400,25 +465,33 @@ fn handle_boiler_run(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Val
         (Some(rid), code_opt) => {
             let base = if let Some(c) = code_opt {
                 c.to_string()
-            } else if let Some(saved) = ctx.as_ref().and_then(|c| c.runs.get(rid)) {
-                saved.clone()
+            } else if let Some(saved) =
+                run_store::load(rid).or_else(|| ctx.as_ref().and_then(|c| c.runs.get(rid).cloned()))
+            {
+                saved
             } else {
-                let mut ids: Vec<&String> = ctx
-                    .as_ref()
-                    .map(|c| c.runs.keys().collect())
-                    .unwrap_or_default();
-                ids.sort_by_key(|id| (id.len(), id.as_str()));
-                let valid = if ids.is_empty() {
-                    "none yet".to_string()
-                } else {
-                    ids.iter()
-                        .map(|s| s.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                };
+                let mut ids: Vec<u64> = run_store::ids();
+                if let Some(c) = ctx.as_ref() {
+                    ids.extend(c.runs.keys().filter_map(|k| run_store::num(k)));
+                }
+                ids.sort_unstable();
+                ids.dedup();
+                let skipped = ids.len().saturating_sub(20);
+                let mut valid = ids[skipped..]
+                    .iter()
+                    .map(|n| format!("r{n}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if valid.is_empty() {
+                    valid = "none yet".to_string();
+                } else if skipped > 0 {
+                    valid = format!("{valid} (and {skipped} older)");
+                }
                 return (
                     tool_text_result(
-                        format!("unknown `run_id` `{rid}` in current MCP session; valid run ids: {valid}"),
+                        format!(
+                            "unknown `run_id` `{rid}` in this workspace; valid run ids: {valid}"
+                        ),
                         true,
                     ),
                     false,
@@ -438,6 +511,7 @@ fn handle_boiler_run(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Val
                 base
             };
             if let Some(c) = ctx.as_deref_mut() {
+                run_store::save(rid, &patched);
                 c.runs.insert(rid.to_string(), patched.clone());
             }
             (patched, Some(rid.to_string()))
@@ -451,7 +525,8 @@ fn handle_boiler_run(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Val
                 }
             }
             let rid = if let Some(c) = ctx.as_deref_mut() {
-                c.next_run_id += 1;
+                // Disk first, so the id outlives this server; memory only if the cache is not writable.
+                c.next_run_id = run_store::alloc(&src).unwrap_or(c.next_run_id + 1);
                 let id = format!("r{}", c.next_run_id);
                 c.runs.insert(id.clone(), src.clone());
                 Some(id)
@@ -1306,8 +1381,10 @@ fn handle_boiler_mem(args: &Value, ctx: Option<&mut SessionContext>) -> Value {
             .unwrap_or(".");
         extra.insert("path".to_string(), json!(inspect_path));
     }
-    if let Some(queries) = args.get("queries").filter(|v| v.is_object()) {
-        extra.insert("queries".to_string(), queries.clone());
+    if let Some(queries) = args.get("queries").and_then(Value::as_object) {
+        // `[[name, sql], ...]`: the worker sorts object keys, an array keeps the written order.
+        let pairs = queries.iter().map(|(k, v)| json!([k, v])).collect();
+        extra.insert("queries".to_string(), Value::Array(pairs));
     }
     if let Some(flatten) = args.get("flatten").and_then(|v| v.as_bool()) {
         extra.insert("flatten".to_string(), json!(flatten));
@@ -1537,9 +1614,9 @@ fn handle_dynamic_tool(
 
 /// Injected into the client's system prompt via the `initialize` result.
 const MCP_INSTRUCTIONS: &str = "Use boiler instead of python3/node/bash scripts for file processing, repo audits, codemods, configs, JSON/CSV/YAML/TOML/HTML/XLSX/PDF, logs, stats, reports. Python (`lang=\"python\"`) only for PyPI/ML.\n\
-Stay cheap: survey once, then ONE `boiler_run` or ONE `boiler_mem` call. boiler output is authoritative. Relative paths resolve from the session working dir (workspace root).\n\
-`boiler_run`: Rust statements, no `fn main`, `?` works. In scope: json!, Value, Regex, Result, anyhow!, bail!, BTreeMap, HashMap, HashSet, Decimal, Serialize/Deserialize, Itertools, rayon `.par_iter()`, all bundled crates by path. Fallible helpers need `?` (&str or PathBuf): read(p)?->String, read_lines(p)?, write(p, s)?, write_json(p, &v)?, glob_files(\"src/**/*.rs\")?->Vec<PathBuf>, walk_repo(dir, &[\".rs\"]), json_file(p)?, jsonl_file(p)?->Vec<Value>, json5_file(p)?, yaml_to_json(&s)?, toml_file(p)?, toml_set(&mut doc, \"a.b\", val, None)? (keeps comments), v.str_at(\"k\")/i64_at/f64_at/arr_at, regex_cached(pat)?, counter(iter), top_n(map, n), mean_std(&xs, ddof), percentile(&xs, 99.0), html_select(&html, css)?, html_select_attr(..)?, csv_records(&s), xlsx_rows(p, sheet)?, pdf_text(p)?, gzip_compress(b)?, sha256_hex(b), sh(cmd)?. Fix errors via `run_id`+`patch`. More: `boiler_info(query=...)` or `boiler` skill.\n\
-`boiler_mem(action=\"sql\")`: `path` loads jsonl/csv/tsv/json/xlsx(@Sheet, @* all), fs:<dir>, text:<glob>, pdf:, docx:, env: as table named after file stem (`table` overrides; multi: `load=[{path, table}]`). SQL adds percentile(x, p), median, stddev, REGEXP, sha256, html_select/html_attr_all/html_count, FTS5 MATCH, ATTACH. `queries={k: \"SELECT ...\"}` + `out=\"report.json\"` writes a multi-query report (1-col->array; 1x1 JSON->parsed). `action=\"inspect\"` surveys a dir.";
+Look first: `boiler_mem(action=\"inspect\", path=\"f\")` shows fields and sample rows, `action=\"load\"` SQL column names. Never guess column or field names; then use as few calls as possible. boiler output is authoritative. Relative paths resolve from the session working dir (workspace root).\n\
+`boiler_run`: Rust statements (helper `fn`s allowed, `fn main` optional), `?` works. In scope: json!, Value, Regex, Result, anyhow!, bail!, BTreeMap, HashMap, HashSet, Decimal, Serialize/Deserialize, Itertools, rayon `.par_iter()`, all bundled crates by path. Fallible helpers need `?` (&str or PathBuf): read(p)?->String, read_lines(p)?, write(p, s)?, write_json(p, &v)?, glob_files(\"src/**/*.rs\")?->Vec<PathBuf>, walk_repo(dir, &[\".rs\"]), json_file(p)?, jsonl_file(p)?->Vec<Value>, json5_file(p)?, yaml_to_json(&s)?, toml_file(p)?, toml_set(&mut doc, \"a.b\", val, None)? (keeps comments), v.str_at(\"k\")/i64_at/f64_at/arr_at, regex_cached(pat)?, counter(iter), top_n(map, n), mean_std(&xs, ddof), percentile(&xs, 99.0), html_select(&html, css)?, html_select_attr(..)?, csv_records(&s), xlsx_rows(p, sheet)?, pdf_text(p)?, gzip_compress(b)?, sha256_hex(b), sh(cmd)?. Fix errors via `run_id`+`patch`. More: `boiler_info(query=...)` or `boiler` skill.\n\
+`boiler_mem(action=\"sql\")`: `path` loads jsonl/csv/tsv/json/xlsx(@Sheet, @* all), fs:<dir>, text:<glob>, pdf:, docx:, env: as table named after file stem (`table` overrides; multi: `load=[{path, table}]`). SQL adds percentile(x, p), median, stddev, REGEXP, sha256, html_select/html_attr_all/html_count, FTS5 MATCH, ATTACH. `queries={k: \"SELECT ...\"}` runs in order (a failing one returns its error; others still run) + `out=\"report.json\"` writes a multi-query report (1-col->array; 1x1 `json(x)`/object/array->value). `action=\"inspect\"` surveys a dir.";
 
 fn dispatch_with_context(
     req: &Value,

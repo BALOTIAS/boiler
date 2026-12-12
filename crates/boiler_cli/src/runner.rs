@@ -298,8 +298,11 @@ fn rewrite_std_env_args_in_code(code: &str) -> String {
     out
 }
 
+/// `fn main(` in code, not in a string literal or comment.
 fn contains_fn_main(code: &str) -> bool {
-    code.contains("fn main(") || code.contains("fn main (")
+    code_segments(code)
+        .into_iter()
+        .any(|(is_code, t)| is_code && (t.contains("fn main(") || t.contains("fn main (")))
 }
 
 /// Wrap snippet body if no `fn main(` is defined. Returns `(wrapped_code, header_lines)`.
@@ -310,12 +313,24 @@ pub fn wrap_snippet(raw_code: &str) -> (String, usize) {
 /// Wrap snippet body with optional companion packs imported via `use boiler_pack_<name>::*;`.
 pub fn wrap_snippet_with_packs(raw_code: &str, packs: &[ResolvedPack]) -> (String, usize) {
     let clean = strip_shebang(raw_code);
-    if contains_fn_main(&clean) {
-        return (clean, 0);
-    }
     let mut pack_uses = String::new();
     for p in packs {
         pack_uses.push_str(&format!("use {}::*;\n", p.crate_ident));
+    }
+    if contains_fn_main(&clean) {
+        // A whole program gets the same imports, appended: item order does not matter in Rust,
+        // and leading `#![...]` attributes and every line number stay where the user put them.
+        // `#![` on line 1 is an inner attribute, not a shebang (a snippet body keeps dropping it).
+        let clean = if raw_code.starts_with("#![") {
+            raw_code.to_string()
+        } else {
+            clean
+        };
+        let imports = format!("use boiler_prelude::*;\n{pack_uses}")
+            .lines()
+            .map(|u| format!("#[allow(unused_imports)] {u}\n"))
+            .collect::<String>();
+        return (format!("{clean}\n{imports}"), 0);
     }
     if clean.contains(".await") {
         let wrapped = format!(
@@ -2215,10 +2230,15 @@ mod tests {
             Some("tokio::time::sleep(Duration::from_millis(1)).await;")
         );
 
-        let full = "fn main() { println!(\"hi\"); }";
+        // A whole program keeps its lines and inner attributes; the prelude import goes after it.
+        let full = "#![allow(dead_code)]\nfn main() { println!(\"hi\"); }";
         let (wf, hf) = wrap_snippet(full);
         assert_eq!(hf, 0);
-        assert_eq!(wf, full);
+        assert!(wf.starts_with(full), "{wf}");
+        assert!(wf.ends_with("\n#[allow(unused_imports)] use boiler_prelude::*;\n"));
+        // `fn main(` in a string or comment is not a program's `fn main`.
+        let (_, hq) = wrap_snippet("// fn main() {}\nprintln!(\"fn main() {{}}\");");
+        assert_eq!(hq, 3);
     }
 
     #[test]

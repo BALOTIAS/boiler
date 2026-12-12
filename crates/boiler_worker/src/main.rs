@@ -266,31 +266,57 @@ mod unix_worker {
                     .map(str::trim)
                     .filter(|s| !s.is_empty());
 
-                if let Some(qobj) = req
-                    .get("queries")
-                    .and_then(|v| v.as_object())
-                    .filter(|m| !m.is_empty())
-                {
-                    let mut qmap = std::collections::BTreeMap::new();
-                    for (k, v) in qobj {
+                // `[[name, sql], ...]` keeps the order the client wrote; an object is also taken
+                // (this worker's serde_json sorts object keys).
+                let qpairs: Vec<(&str, &Value)> = match req.get("queries") {
+                    Some(Value::Array(arr)) => arr
+                        .iter()
+                        .filter_map(|p| Some((p.get(0)?.as_str()?, p.get(1)?)))
+                        .collect(),
+                    Some(Value::Object(m)) => m.iter().map(|(k, v)| (k.as_str(), v)).collect(),
+                    _ => Vec::new(),
+                };
+                if !qpairs.is_empty() {
+                    let mut qlist = Vec::with_capacity(qpairs.len());
+                    for (k, v) in qpairs {
                         let Some(qs) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
                             return Err(format!("query `{k}` must be a non-empty SQL string"));
                         };
-                        qmap.insert(k.clone(), qs.to_string());
+                        qlist.push((k.to_string(), qs.to_string()));
                     }
                     let flatten = req.get("flatten").and_then(|v| v.as_bool()).unwrap_or(true);
-                    let mut res_val = boiler_prelude::mem_sql_run_queries(
-                        &qmap,
+                    let max_rows =
+                        req.get("max_rows").and_then(|v| v.as_u64()).unwrap_or(200) as usize;
+                    let mut text = boiler_prelude::mem_sql_run_queries(
+                        &qlist,
                         flatten,
                         out_path.map(Path::new),
+                        max_rows,
                     )
-                    .map_err(|e| format!("{e:#}"))?;
-                    if !loaded.is_empty() {
-                        if let Some(map) = res_val.as_object_mut() {
-                            map.insert("loaded".to_string(), Value::Array(loaded));
+                    .map_err(|e| {
+                        // Tables loaded by this call stay loaded; say so, so the retry skips `path`.
+                        let names: Vec<String> = loaded
+                            .iter()
+                            .map(|l| {
+                                format!(
+                                    "{} ({} rows)",
+                                    l["table"].as_str().unwrap_or("?"),
+                                    l["rows"]
+                                )
+                            })
+                            .collect();
+                        if names.is_empty() {
+                            format!("{e:#}")
+                        } else {
+                            format!("{e:#}\nloaded and still available: {}", names.join(", "))
                         }
+                    })?;
+                    if !loaded.is_empty() {
+                        text.pop(); // the object's closing `}`
+                        text.push_str(&format!(",\"loaded\":{}}}", Value::Array(loaded)));
                     }
-                    return Ok(res_val);
+                    // Sent as text: parsing it here would sort its keys again.
+                    return Ok(json!({ "__boiler_ordered_json": text }));
                 }
 
                 let sql = req.get("sql").and_then(|v| v.as_str()).unwrap_or("");

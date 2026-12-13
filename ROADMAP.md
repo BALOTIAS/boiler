@@ -63,3 +63,5 @@ boiler/
 - [ ] **OS-enforced safety rails on Windows:** to match the macOS and Linux sandboxes.
 - [ ] **Remote HTTP/SSE MCP transport & workspace sandboxing:** Optional containerized profiles for multi-tenant plate execution.
 - [ ] **Optional in-process `rustc_driver` + Cranelift JIT:** Replace per-edit `rustc` + `cc` process spawns with resident JIT once nightly `rustc_codegen_cranelift` toolchain bundling stabilizes.
+- [ ] **Tool selection:** agents with Boiler available often do not call it (never in the one Sonnet round, 2 of 5 runs on two tasks). Get it picked on tasks the skill has no example for.
+- [ ] **Fewer calls and less text per task:** on tasks the skill has no example for, sessions with Boiler make about twice the tool calls (flaky test triage: twelve against six, `25%` more time) and check results again with shell commands (static site check, three of five sessions). Failed calls are no longer the cause.

@@ -494,24 +494,29 @@ code, pre {
 .path-compare {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: clamp(2rem, 5vw, 4rem);
-  align-items: stretch;
+  column-gap: clamp(2rem, 5vw, 4rem);
+  row-gap: 0.95rem;
 }
 
 .path-col h3 {
   font-size: 1.32rem;
   font-weight: 700;
-  margin-bottom: 1.35rem;
+  margin-bottom: 0.4rem;
 }
 
 .path-col.is-direct h3 {
   color: var(--accent);
 }
 
+/* Both columns share the rows of .path-compare, so each answer sits beside its problem. */
+.path-col {
+  display: grid;
+  grid-template-rows: subgrid;
+  grid-row: span 4;
+}
+
 .detour-steps {
-  display: flex;
-  flex-direction: column;
-  gap: 0.95rem;
+  display: contents;
 }
 
 .detour-step {
@@ -527,36 +532,6 @@ code, pre {
 }
 
 .detour-step span {
-  font-size: 0.92rem;
-  color: var(--ink-muted);
-}
-
-.direct-card {
-  padding: 1.85rem;
-  border-radius: var(--radius-md);
-  background: var(--white);
-  height: calc(100% - 3.35rem);
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: 1.75rem;
-}
-
-.direct-card p {
-  font-size: 1.05rem;
-  color: var(--ink);
-}
-
-.direct-stat {
-  font-family: var(--font-mono);
-  font-size: 2.1rem;
-  font-weight: 780;
-  color: var(--accent);
-  line-height: 1.1;
-  margin-bottom: 0.35rem;
-}
-
-.direct-sub {
   font-size: 0.92rem;
   color: var(--ink-muted);
 }
@@ -1378,6 +1353,10 @@ pre.heal-log {
 
 /* Responsive */
 @media (max-width: 900px) {
+  .path-col.is-direct {
+    margin-top: 1.5rem;
+  }
+
   .path-compare,
   .bill-compare,
   .result-split,
@@ -1388,10 +1367,6 @@ pre.heal-log {
   .cmd-grid,
   .faq-layout {
     grid-template-columns: 1fr;
-  }
-
-  .direct-card {
-    height: auto;
   }
 
   .faq-sticky {

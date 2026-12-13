@@ -132,13 +132,18 @@
 
           <div class="path-col is-direct">
             <h3>With Boiler</h3>
-            <div class="direct-card">
-              <div>
-                <p>Boiler comes with the tools for spreadsheets, PDFs, Word files, presentations, and logs. Your assistant loads a file once and can keep asking questions about it. Long output from MCP runs and <code>boiler exec</code> is shortened before it reaches the chat, and the full log is saved on disk.</p>
+            <div class="detour-steps">
+              <div class="detour-step">
+                <strong>The file readers are built in</strong>
+                <span>Spreadsheets, PDFs, Word files, presentations, and logs open with one call. The readers come with Boiler, so the machine needs no extra packages.</span>
               </div>
-              <div>
-                <div class="direct-stat">14% less time on five tasks</div>
-                <span class="direct-sub">And 8.5% lower cost on average, with 13% fewer output tokens. Median time of five runs with Boiler and five without, same model and prompts.</span>
+              <div class="detour-step">
+                <strong>It loads a file once and keeps asking</strong>
+                <span>The file stays loaded as a table, and each further question is one short query.</span>
+              </div>
+              <div class="detour-step">
+                <strong>It reads the short version</strong>
+                <span>Long output from MCP runs and <code>boiler exec</code> is shortened before it reaches the chat, and the full log is saved on disk.</span>
               </div>
             </div>
           </div>
@@ -154,29 +159,29 @@
 
         <div class="bill-compare">
           <div>
-            <h3 class="bill-label">Wall time</h3>
+            <h3 class="bill-label">Log triage, wall time</h3>
             <div class="bill-hero">
-              <span class="result-num">14% less</span>
-              <p class="bill-note">The median of five runs was 233.3 s with Boiler and 270.2 s without. With Boiler the assistant also wrote 13% fewer output tokens on average.</p>
+              <span class="result-num">31% less</span>
+              <p class="bill-note">Incident logs over three turns: the median of five runs was 46.7 s with Boiler and 68.1 s without, and the cost was 23% lower on average. Boiler was faster and cheaper in all five pairs of runs.</p>
             </div>
           </div>
           <div>
-            <h3 class="bill-label">Cost</h3>
+            <h3 class="bill-label">Spreadsheets and PDFs, wall time</h3>
             <div class="bill-hero">
-              <span class="result-num">8.5% lower</span>
-              <p class="bill-note">The five tasks together cost $2.59 with Boiler and $2.83 without, on average. Cost was lower with Boiler in all five pairs of runs.</p>
+              <span class="result-num">27% less</span>
+              <p class="bill-note">An Excel, PDF, and CSV reconciliation: 36.8 s with Boiler and 50.7 s without, at 30% lower cost. Python on the test machine had no spreadsheet library, and Boiler reads those files directly.</p>
             </div>
           </div>
         </div>
 
         <div class="result-split">
           <div>
-            <h3 class="bill-label">Where it helped most</h3>
-            <p class="bill-note">An Excel, PDF, and CSV reconciliation took 37% less time at the median and cost 34% less on average. Python on the test machine had no spreadsheet library, and Boiler reads those files directly.</p>
+            <h3 class="bill-label">Across all five tasks</h3>
+            <p class="bill-note">9% less time at the median, 223.6 s against 245.1 s, and faster with Boiler in all five pairs of runs. The assistant wrote 16% fewer output tokens on average.</p>
           </div>
           <div>
-            <h3 class="bill-label">Also faster and cheaper</h3>
-            <p class="bill-note">Incident log triage over three turns took 17% less time and cost 10% less. Every result, with three further tasks, is in the <a class="prose-link" href="https://github.com/BALOTIAS/boiler#ai-agent-workflow" target="_blank" rel="noopener noreferrer">README</a>.</p>
+            <h3 class="bill-label">Cost of all five</h3>
+            <p class="bill-note">The five tasks together cost $2.58 with Boiler and $2.76 without, on average, which is 6.6% lower. Every result, with three further tasks, is in the <a class="prose-link" href="https://github.com/BALOTIAS/boiler#ai-agent-workflow" target="_blank" rel="noopener noreferrer">README</a>.</p>
           </div>
         </div>
       </div>
@@ -504,7 +509,7 @@ println!("median={}B p95={}B", stats["p50"], stats["p95"]);</code></pre>
     <section id="benchmarks" class="band band-white">
       <div class="container">
         <h2 class="band-title">How we measured.</h2>
-        <p class="band-lead">The AI Agent Workflow tab comes from headless Claude Code 2.1.346 sessions on Fable; the task fixtures and the harness are not in this repository. The other four tabs were measured on an Apple M4 with 10 cores running macOS 27.2.1, comparing Boiler 0.1.2 (Rust 1.100.1; the Output Compaction tab with a development build that adds unreleased fixes) with <a class="prose-link" href="https://bun.sh/" target="_blank" rel="noopener noreferrer">Bun 1.4.5</a>, <a class="prose-link" href="https://deno.com/" target="_blank" rel="noopener noreferrer">Deno 2.9.7</a>, Node.js v22.14.0, Python 3.11.6, <code>uv run</code> 0.11.23, and <code>cargo +nightly -Zscript</code> 1.102. Timings are medians; each table states its run count. The timing harness is not in this repository.</p>
+        <p class="band-lead">The AI Agent Workflow tab comes from headless Claude Code 2.1.346 sessions on Fable with a development build of Boiler; the task fixtures and the harness are not in this repository. The other four tabs were measured on an Apple M4 with 10 cores running macOS 27.2.1, comparing Boiler 0.1.2 (Rust 1.100.1; the Output Compaction tab with a development build that adds unreleased fixes) with <a class="prose-link" href="https://bun.sh/" target="_blank" rel="noopener noreferrer">Bun 1.4.5</a>, <a class="prose-link" href="https://deno.com/" target="_blank" rel="noopener noreferrer">Deno 2.9.7</a>, Node.js v22.14.0, Python 3.11.6, <code>uv run</code> 0.11.23, and <code>cargo +nightly -Zscript</code> 1.102. Timings are medians; each table states its run count. The timing harness is not in this repository.</p>
 
         <div class="tabs-frame">
           <div class="tablist" id="bench-tablist" role="tablist" focusgroup="tablist nomemory" aria-label="Benchmark categories">
@@ -533,17 +538,17 @@ println!("median={}B p95={}B", stats["p50"], stats["p95"]);</code></pre>
                     <tbody>
                       <tr>
                         <th scope="row">Vanilla</th>
-                        <td data-label="Wall time, median">270.2 s</td>
-                        <td data-label="Output tokens">28,032</td>
-                        <td data-label="Cost, mean">$2.83</td>
+                        <td data-label="Wall time, median">245.1 s</td>
+                        <td data-label="Output tokens">26,963</td>
+                        <td data-label="Cost, mean">$2.76</td>
                         <td data-label="With Boiler against vanilla">baseline</td>
                       </tr>
                       <tr>
                         <th scope="row">With Boiler</th>
-                        <td data-label="Wall time, median">233.3 s</td>
-                        <td data-label="Output tokens">24,385</td>
-                        <td data-label="Cost, mean">$2.59</td>
-                        <td data-label="With Boiler against vanilla">14% less time, 13% fewer output tokens, 8.5% lower cost</td>
+                        <td data-label="Wall time, median">223.6 s</td>
+                        <td data-label="Output tokens">22,713</td>
+                        <td data-label="Cost, mean">$2.58</td>
+                        <td data-label="With Boiler against vanilla">9% less time, 16% fewer output tokens, 6.6% lower cost</td>
                       </tr>
                     </tbody>
                   </table>
@@ -564,38 +569,38 @@ println!("median={}B p95={}B", stats["p50"], stats["p95"]);</code></pre>
                     <tbody>
                       <tr>
                         <th scope="row">Excel, PDF and CSV reconciliation</th>
-                        <td data-label="Vanilla wall time">57.3 s</td>
-                        <td data-label="Vanilla cost">$0.58</td>
-                        <td data-label="With Boiler wall time" class="num-win">36.4 s</td>
+                        <td data-label="Vanilla wall time">50.7 s</td>
+                        <td data-label="Vanilla cost">$0.54</td>
+                        <td data-label="With Boiler wall time" class="num-win">36.8 s</td>
                         <td data-label="With Boiler cost" class="num-win">$0.38</td>
                       </tr>
                       <tr>
                         <th scope="row">Incident log triage <span class="row-sub">3 turns</span></th>
-                        <td data-label="Vanilla wall time">71.8 s</td>
-                        <td data-label="Vanilla cost">$0.67</td>
-                        <td data-label="With Boiler wall time" class="num-win">59.7 s</td>
-                        <td data-label="With Boiler cost" class="num-win">$0.61</td>
-                      </tr>
-                      <tr>
-                        <th scope="row">Monorepo i18n and route audit <span class="row-sub">2 turns; Boiler used in 2 of 5 runs</span></th>
-                        <td data-label="Vanilla wall time">57.2 s</td>
-                        <td data-label="Vanilla cost">$0.78</td>
-                        <td data-label="With Boiler wall time" class="num-win">52.3 s</td>
-                        <td data-label="With Boiler cost" class="num-win">$0.73</td>
-                      </tr>
-                      <tr>
-                        <th scope="row">Static site SEO and asset gate</th>
-                        <td data-label="Vanilla wall time" class="num-win">26.6 s</td>
-                        <td data-label="Vanilla cost" class="num-win">$0.31</td>
-                        <td data-label="With Boiler wall time">27.5 s</td>
-                        <td data-label="With Boiler cost">$0.35</td>
+                        <td data-label="Vanilla wall time">68.1 s</td>
+                        <td data-label="Vanilla cost">$0.69</td>
+                        <td data-label="With Boiler wall time" class="num-win">46.7 s</td>
+                        <td data-label="With Boiler cost" class="num-win">$0.53</td>
                       </tr>
                       <tr>
                         <th scope="row">Config migration and anomaly stats</th>
-                        <td data-label="Vanilla wall time" class="num-win">44.7 s</td>
-                        <td data-label="Vanilla cost" class="num-win">$0.48</td>
-                        <td data-label="With Boiler wall time">49.4 s</td>
-                        <td data-label="With Boiler cost">$0.51</td>
+                        <td data-label="Vanilla wall time" class="num-win">49.6 s</td>
+                        <td data-label="Vanilla cost">$0.55</td>
+                        <td data-label="With Boiler wall time">52.0 s</td>
+                        <td data-label="With Boiler cost" class="num-win">$0.52</td>
+                      </tr>
+                      <tr>
+                        <th scope="row">Monorepo i18n and route audit <span class="row-sub">2 turns; Boiler used in 1 of 5 runs</span></th>
+                        <td data-label="Vanilla wall time" class="num-win">53.6 s</td>
+                        <td data-label="Vanilla cost" class="num-win">$0.68</td>
+                        <td data-label="With Boiler wall time">54.0 s</td>
+                        <td data-label="With Boiler cost">$0.79</td>
+                      </tr>
+                      <tr>
+                        <th scope="row">Static site SEO and asset gate</th>
+                        <td data-label="Vanilla wall time" class="num-win">25.5 s</td>
+                        <td data-label="Vanilla cost" class="num-win">$0.30</td>
+                        <td data-label="With Boiler wall time">34.9 s</td>
+                        <td data-label="With Boiler cost">$0.36</td>
                       </tr>
                     </tbody>
                   </table>
@@ -1248,7 +1253,7 @@ println!("median={}B p95={}B", stats["p50"], stats["p95"]);</code></pre>
           </details>
           <details name="faq">
             <summary>How much does it lower my AI bill? <span class="faq-plus" aria-hidden="true">+</span></summary>
-            <div class="faq-body">On the five tasks Boiler was developed against, sessions with Boiler cost 8.5% less on average and took 14% less time at the median, and the cost was lower in all five pairs of runs. The saving was largest where an assistant has to fight a file format: 34% on a spreadsheet and PDF reconciliation. What you save depends on your tasks, and the <a class="prose-link" href="https://github.com/BALOTIAS/boiler#ai-agent-workflow" target="_blank" rel="noopener noreferrer">README</a> has every result. Separately, <code>boiler exec</code> shortens noisy command output before it enters the chat history: 88% to 91% less for <code>cargo test</code> and <code>git log</code> in our runs, 41% for a verbose pytest run, and 8% for a <code>git diff</code>.</div>
+            <div class="faq-body">On the five tasks Boiler was developed against, sessions with Boiler cost 6.6% less on average and took 9% less time at the median, and they were faster in all five pairs of runs. The saving was largest where SQL or a file reader replaces code the assistant would write: 23% on log triage and 30% on a spreadsheet and PDF reconciliation. What you save depends on your tasks, and the <a class="prose-link" href="https://github.com/BALOTIAS/boiler#ai-agent-workflow" target="_blank" rel="noopener noreferrer">README</a> has every result. Separately, <code>boiler exec</code> shortens noisy command output before it enters the chat history: 88% to 91% less for <code>cargo test</code> and <code>git log</code> in our runs, 41% for a verbose pytest run, and 8% for a <code>git diff</code>.</div>
           </details>
           <details name="faq">
             <summary>Is Boiler faster than Bun or Deno? <span class="faq-plus" aria-hidden="true">+</span></summary>

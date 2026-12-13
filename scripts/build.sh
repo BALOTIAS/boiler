@@ -55,7 +55,8 @@ else
     -C "linker=$ROOT/scripts/linux-prelude-linker.py" | \
     python3 "$ROOT/scripts/stage-cargo-deps.py" "$ROOT/target/prelude/release/deps" --root-pkg boiler_prelude --root-dylib "$ROOT/target/prelude/release/libboiler_prelude.$PRELUDE_EXT"
   if command -v nm >/dev/null 2>&1; then
-    nm -D "$ROOT/target/prelude/release/libboiler_prelude.$PRELUDE_EXT" | grep -q ' T sqlite3_reset' || {
+    # Not `grep -q`: it exits on the first match, nm gets SIGPIPE, and pipefail fails the check.
+    nm -D "$ROOT/target/prelude/release/libboiler_prelude.$PRELUDE_EXT" | grep ' T sqlite3_reset' >/dev/null || {
       echo "error: sqlite3_reset not dynamically exported from libboiler_prelude.$PRELUDE_EXT" >&2
       exit 1
     }

@@ -181,13 +181,12 @@ fn should_rewrite_command(cmd: &str) -> bool {
         return false;
     }
 
-    let sub = parts
-        .iter()
-        .skip(1)
-        .find(|p| !p.starts_with('-'))
-        .copied()
-        .unwrap_or("");
-    match first_base {
+    // Same program and subcommand `boiler exec` filters on, looking through `uv run`, `npx`, `git -C`...
+    let argv: Vec<String> = parts.iter().map(|p| p.to_string()).collect();
+    let inner = crate::compact::filter_argv(&argv);
+    let base = crate::compact::basename(&inner[0]);
+    let sub = crate::compact::subcommand(base, &inner[1..]);
+    match base {
         "git" => matches!(sub, "status" | "diff" | "log"),
         "cargo" => matches!(sub, "test" | "build" | "check" | "clippy"),
         "npm" | "pnpm" => matches!(sub, "test" | "run"),
@@ -683,6 +682,25 @@ mod tests {
             exe
         )
         .is_some());
+        // Launchers and git global options are looked through to the real program.
+        for cmd in [
+            "uv run --with pytest pytest -v",
+            "python3 -m pytest -q",
+            "git -C ../repo log -n 5",
+            "npx jest",
+            "cargo +nightly test",
+        ] {
+            let payload = json!({"tool_name": "Bash", "tool_input": {"command": cmd}}).to_string();
+            assert!(
+                rewrite_pre_tool_use_payload(&payload, exe).is_some(),
+                "{cmd}"
+            );
+        }
+        assert!(rewrite_pre_tool_use_payload(
+            r#"{"tool_name":"Bash","tool_input":{"command":"uv run python script.py"}}"#,
+            exe
+        )
+        .is_none());
     }
 
     #[test]

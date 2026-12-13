@@ -372,7 +372,15 @@ impl PackMeta {
         if let Some(parent) = self.manifest_path.parent() {
             fs::create_dir_all(parent)?;
         }
+        // `.boiler/packs/<name>.json`: the workspace is two levels above the packs dir.
+        let ws =
+            crate::tools::workspace_dir_of(self.manifest_path.parent().unwrap_or(Path::new(".")));
+        let first_write =
+            self.scope == PackScope::Project && crate::tools::workspace_counts(ws) == (0, 0, 0);
         fs::write(&self.manifest_path, serde_json::to_string_pretty(&body)?)?;
+        if first_write {
+            crate::tools::grant_first_write(ws);
+        }
         Ok(())
     }
 
@@ -741,21 +749,51 @@ fn stage_cargo_json_artifacts(
     Ok(staged.len())
 }
 
+/// Project packs come with the repository: they are used only in a trusted workspace.
+pub fn pack_active(scope: PackScope) -> bool {
+    scope == PackScope::Global || crate::tools::workspace_trusted(Path::new("."))
+}
+
+fn untrusted_pack(name: &str) -> anyhow::Error {
+    anyhow!("pack `{name}` is defined in this workspace's .boiler/packs, which is not used because this workspace is not trusted; a person can enable it by running `boiler trust`")
+}
+
+/// Project packs defined in `dir/.boiler/packs`.
+pub fn project_pack_count(dir: &Path) -> usize {
+    scan_pack_dir(&dir.join(".boiler/packs"), PackScope::Project).len()
+}
+
 fn locate_pack(name: &str, scope_filter: Option<PackScope>) -> Result<PackMeta> {
     validate_tool_name(name)?;
     let scopes = match scope_filter {
         Some(s) => vec![s],
         None => vec![PackScope::Project, PackScope::Global],
     };
+    let mut ignored = false;
     for s in scopes {
         let dir = s.dir()?;
         let mp = dir.join(format!("{name}.json"));
         if mp.is_file() {
-            return PackMeta::load(&mp, s);
+            if pack_active(s) {
+                return PackMeta::load(&mp, s);
+            }
+            ignored = true;
         }
     }
+    if ignored {
+        return Err(untrusted_pack(name));
+    }
+    let saved = list_packs(scope_filter)
+        .map(|p| {
+            p.into_iter()
+                .filter(|(m, _)| pack_active(m.scope))
+                .map(|(m, _)| m.name)
+                .collect()
+        })
+        .unwrap_or_default();
     bail!(
-        "pack `{name}` not found. Add one with `boiler pack add {name} ...` or inspect `boiler pack list`."
+        "pack `{name}` not found; saved: {}. Add one with `boiler pack add {name} ...`.",
+        crate::tools::name_choices(saved)
     )
 }
 
@@ -837,6 +875,15 @@ fn compute_pack_fingerprint(
     Ok(fnv1a_64(raw.as_bytes()))
 }
 
+/// What `fingerprint.txt` holds for a pack built or installed on this machine: the fingerprint
+/// plus the machine-local salt, so a committed `.boiler_cache/packs/` is never taken as built.
+fn built_stamp(fingerprint: &str) -> String {
+    let salt = resolve_toolchain(Path::new(".boiler_cache"))
+        .map(|tc| crate::runner::local_cache_salt(&tc.prelude_dir))
+        .unwrap_or_default();
+    format!("{fingerprint} {salt}")
+}
+
 fn pack_cache_dir(meta: &PackMeta) -> Result<PathBuf> {
     Ok(meta.scope.cache_root()?.join(&meta.name))
 }
@@ -860,7 +907,7 @@ fn pack_is_built(meta: &PackMeta) -> bool {
     let Ok(cur_fp) = compute_pack_fingerprint(meta, &cargo_toml, &lib_rs, &local_inputs) else {
         return false;
     };
-    saved_fp.trim() == cur_fp
+    saved_fp.trim() == built_stamp(&cur_fp).trim()
 }
 
 pub fn build_pack(
@@ -886,7 +933,7 @@ pub fn build_pack(
 
     if dylib_path.is_file() {
         if let Ok(saved_fp) = fs::read_to_string(&fp_file) {
-            if saved_fp.trim() == fingerprint {
+            if saved_fp.trim() == built_stamp(&fingerprint).trim() {
                 return Ok(ResolvedPack {
                     name: meta.name,
                     crate_ident,
@@ -914,7 +961,9 @@ pub fn build_pack(
 
     let cargo_bin = env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
     let mut cmd = Command::new(&cargo_bin);
+    // Cargo strips release builds with `rust-objcopy`, which the toolchain bundle does not ship.
     cmd.env("RUSTFLAGS", &rustflags)
+        .env("CARGO_PROFILE_RELEASE_STRIP", "false")
         .env_remove("CARGO_TARGET_DIR");
     if tc.rustc_bin.as_os_str() != "rustc" {
         cmd.env("RUSTC", &tc.rustc_bin);
@@ -972,7 +1021,7 @@ pub fn build_pack(
         }
     }
 
-    fs::write(&fp_file, &fingerprint)?;
+    fs::write(&fp_file, built_stamp(&fingerprint))?;
     Ok(ResolvedPack {
         name: meta.name,
         crate_ident,
@@ -1031,7 +1080,7 @@ pub fn add_pack(
     };
     meta.write_manifest()?;
 
-    let resolved = if build_now {
+    let resolved = if build_now && pack_active(scope) {
         Some(build_pack(name, Some(scope), offline)?)
     } else {
         None
@@ -1361,6 +1410,9 @@ pub fn install_pack_wheel(
         ..loaded
     };
     meta.write_manifest()?;
+    if !pack_active(scope) {
+        return Err(untrusted_pack(&meta.name));
+    }
 
     let (cargo_toml, lib_rs, local_inputs) = generate_pack_files(&meta)?;
     let local_fp = compute_pack_fingerprint(&meta, &cargo_toml, &lib_rs, &local_inputs)?;
@@ -1400,7 +1452,7 @@ pub fn install_pack_wheel(
         if prebuilt_deps.is_dir() {
             copy_dir_files(&prebuilt_deps, &dst_deps)?;
         }
-        fs::write(cache_dir.join("fingerprint.txt"), &local_fp)?;
+        fs::write(cache_dir.join("fingerprint.txt"), built_stamp(&local_fp))?;
         let resolved = ResolvedPack {
             name: meta.name.clone(),
             crate_ident: meta.crate_ident(),

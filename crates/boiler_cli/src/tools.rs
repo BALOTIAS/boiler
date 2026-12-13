@@ -62,6 +62,103 @@ pub fn global_tools_dir() -> Result<PathBuf> {
     Ok(PathBuf::from(home).join(".local/share/boiler/plates"))
 }
 
+/// Shown wherever a workspace's own plates, upstream servers or packs are held back for lack of trust.
+pub const TRUST_NOTE: &str = "[this workspace is not trusted: its plates are not listed as MCP tools, and its project upstream servers and packs are not used, until a person runs `boiler trust` here]";
+
+/// User-level list of trusted workspace roots, one per line, beside the global plates dir.
+/// A workspace's own plates (`.boiler/plates`, `.boiler_cache/tools`), project upstreams and
+/// project packs come with the repository, so they are used only in these.
+fn trust_file() -> Option<PathBuf> {
+    // Unit tests never touch the user's trust file.
+    if cfg!(test) {
+        return None;
+    }
+    Some(
+        global_tools_dir()
+            .ok()?
+            .parent()?
+            .join("trusted_workspaces"),
+    )
+}
+
+fn trusted_in(file: &Path, root: &Path) -> bool {
+    let key = root.to_string_lossy();
+    fs::read_to_string(file).is_ok_and(|s| s.lines().any(|l| l == key))
+}
+
+fn set_trust_in(file: &Path, root: &Path, trusted: bool) -> Result<()> {
+    let key = root.to_string_lossy();
+    if key.contains(['\n', '\r']) {
+        bail!("cannot trust a path that contains a line break");
+    }
+    let old = fs::read_to_string(file).unwrap_or_default();
+    let mut lines: Vec<&str> = old.lines().filter(|l| !l.is_empty() && *l != key).collect();
+    if trusted {
+        lines.push(&key);
+    }
+    if let Some(dir) = file.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let body: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    // Readers in other processes never see a half-written file.
+    // ponytail: two writers at once can still lose one update; add a lock file if that shows up.
+    let tmp = file.with_extension(format!("tmp{}", std::process::id()));
+    fs::write(&tmp, body)
+        .and_then(|_| fs::rename(&tmp, file))
+        .with_context(|| format!("failed to write {}", file.display()))
+}
+
+/// Whether the workspace around `cwd` is trusted. A missing or unreadable trust file trusts nothing.
+pub fn workspace_trusted(cwd: &Path) -> bool {
+    trust_file().is_some_and(|f| trusted_in(&f, &crate::worker::resolve_workspace_root(cwd)))
+}
+
+/// `boiler trust [--revoke]`: returns the workspace root and its `workspace_counts`.
+pub fn set_workspace_trust(cwd: &Path, trusted: bool) -> Result<(PathBuf, (usize, usize, usize))> {
+    let root = crate::worker::resolve_workspace_root(cwd);
+    let file = trust_file().ok_or_else(|| anyhow!("no location for the trust file"))?;
+    set_trust_in(&file, &root, trusted)?;
+    Ok((root.clone(), workspace_counts(&root)))
+}
+
+/// Plates (project and local), project upstream servers and project packs that `dir` holds.
+pub fn workspace_counts(dir: &Path) -> (usize, usize, usize) {
+    (
+        scan_scope_dir(&dir.join(".boiler/plates"), ToolScope::Project).len()
+            + scan_scope_dir(&dir.join(".boiler_cache/tools"), ToolScope::Local).len(),
+        crate::upstreams::project_upstream_count(dir),
+        crate::packs::project_pack_count(dir),
+    )
+}
+
+/// The directory a workspace file such as `.boiler/plates` or `.boiler/upstreams.json` sits in.
+pub fn workspace_dir_of(path: &Path) -> &Path {
+    match path.parent().and_then(Path::parent) {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    }
+}
+
+/// After Boiler wrote the first plate, upstream or pack into `ws`, which held none before:
+/// nothing foreign is there, so trust the workspace. Every workspace-scope plate write (save,
+/// --save-as, install, promote), project upstream write and project pack manifest write lands here.
+pub fn grant_first_write(ws: &Path) {
+    let root = crate::worker::resolve_workspace_root(ws);
+    // The trusted root can sit above `ws` (no `.boiler` / `.git` in `ws`): it must be empty too.
+    if fs::canonicalize(ws).ok().as_ref() != Some(&root) && workspace_counts(&root) != (0, 0, 0) {
+        return;
+    }
+    if let Some(file) = trust_file() {
+        let _ = set_trust_in(&file, &root, true);
+    }
+}
+
+/// After a write to `scope` from the current directory: the note to show if this workspace's
+/// plates are not offered as MCP tools.
+pub fn trust_note(scope: ToolScope) -> Option<&'static str> {
+    (scope != ToolScope::Global && !workspace_trusted(Path::new("."))).then_some(TRUST_NOTE)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ToolMeta {
     pub name: String,
@@ -345,6 +442,8 @@ pub fn save_tool_in(
     prebuilt_bin: Option<&Path>,
 ) -> Result<ToolMeta> {
     validate_tool_name(name)?;
+    let first_write =
+        scope != ToolScope::Global && workspace_counts(workspace_dir_of(scope_dir)) == (0, 0, 0);
     fs::create_dir_all(scope_dir)
         .with_context(|| format!("failed to create tools dir {}", scope_dir.display()))?;
 
@@ -411,6 +510,9 @@ pub fn save_tool_in(
         &json_path,
         serde_json::to_string_pretty(&meta.to_json_value())?,
     )?;
+    if first_write {
+        grant_first_write(workspace_dir_of(scope_dir));
+    }
     Ok(meta)
 }
 
@@ -452,10 +554,17 @@ pub fn list_tools_detailed(scope_filter: Option<ToolScope>, cwd: &Path) -> Resul
         sort_tools(&mut items, &stack);
         return Ok(items);
     }
+    Ok(merged_tools(
+        &[ToolScope::Project, ToolScope::Local, ToolScope::Global],
+        &stack,
+    ))
+}
 
+/// One plate per name, the first of `scopes` winning.
+fn merged_tools(scopes: &[ToolScope], stack: &[String]) -> Vec<ToolMeta> {
     let mut seen: HashSet<String> = HashSet::new();
     let mut items = Vec::new();
-    for scope in [ToolScope::Project, ToolScope::Local, ToolScope::Global] {
+    for &scope in scopes {
         if let Ok(dir) = scope.dir() {
             for t in scan_scope_dir(&dir, scope) {
                 if seen.insert(t.name.clone()) {
@@ -464,8 +573,19 @@ pub fn list_tools_detailed(scope_filter: Option<ToolScope>, cwd: &Path) -> Resul
             }
         }
     }
-    sort_tools(&mut items, &stack);
-    Ok(items)
+    sort_tools(&mut items, stack);
+    items
+}
+
+/// Plates that may be MCP tools: the workspace's own (project, local) only when it is trusted,
+/// so a Global plate sharing a name with an untrusted workspace plate still shows.
+fn mcp_eligible_tools(cwd: &Path, stack: &[String]) -> Vec<ToolMeta> {
+    let scopes: &[ToolScope] = if workspace_trusted(cwd) {
+        &[ToolScope::Project, ToolScope::Local, ToolScope::Global]
+    } else {
+        &[ToolScope::Global]
+    };
+    merged_tools(scopes, stack)
 }
 
 pub fn search_tools_in(
@@ -540,16 +660,41 @@ fn find_tool(name: &str, scope: Option<ToolScope>) -> Result<ToolMeta> {
         Some(s) => vec![s],
         None => vec![ToolScope::Project, ToolScope::Local, ToolScope::Global],
     };
+    let mut names = Vec::new();
     for s in scopes {
         let dir = s.dir()?;
-        if let Some(found) = scan_scope_dir(&dir, s).into_iter().find(|t| t.name == name) {
-            return Ok(found);
+        let mut found = scan_scope_dir(&dir, s);
+        if let Some(i) = found.iter().position(|t| t.name == name) {
+            return Ok(found.swap_remove(i));
+        }
+        names.extend(found.into_iter().map(|t| t.name));
+    }
+    let names = name_choices(names);
+    match scope {
+        Some(s) => bail!(
+            "tool `{name}` not found in `{}` scope; saved: {names}",
+            s.as_str()
+        ),
+        None => {
+            bail!("tool `{name}` not found in project, local, or global toolbelts; saved: {names}")
         }
     }
-    match scope {
-        Some(s) => bail!("tool `{name}` not found in `{}` scope", s.as_str()),
-        None => bail!("tool `{name}` not found in project, local, or global toolbelts"),
+}
+
+/// Up to 20 names, sorted, for an error that names the valid choices.
+pub(crate) fn name_choices(mut names: Vec<String>) -> String {
+    names.sort();
+    names.dedup();
+    if names.is_empty() {
+        return "none".to_string();
     }
+    let more = names.len().saturating_sub(20);
+    names.truncate(20);
+    let mut s = names.join(", ");
+    if more > 0 {
+        s.push_str(&format!(" (+{more} more)"));
+    }
+    s
 }
 
 pub fn show_tool(name: &str, scope: Option<ToolScope>) -> Result<(ToolMeta, Option<String>)> {
@@ -667,8 +812,9 @@ fn cached_bin_for_source(meta: &ToolMeta, raw_code: &str, cache_root: &Path) -> 
     let mode_tag = if meta.release { "release" } else { "fast" };
     let hash = fnv1a_64(
         format!(
-            "{mode_tag}\n{}\n{packs_fp}\n{wrapped}",
-            prelude_fingerprint(&tc.prelude_dir)
+            "{mode_tag}\n{}\n{}\n{packs_fp}\n{wrapped}",
+            prelude_fingerprint(&tc.prelude_dir),
+            crate::runner::local_cache_salt(&tc.prelude_dir)
         )
         .as_bytes(),
     );
@@ -725,30 +871,14 @@ pub fn run_tool_with_env(
     stdin_data: Option<Vec<u8>>,
     capture_output: bool,
     extra_env: &[(String, String)],
-) -> Result<(i32, bool, String, String)> {
+) -> Result<(i32, bool, String, String, usize)> {
     let meta = find_tool(name, scope)?;
     let cache_root = PathBuf::from(".boiler_cache");
+    // A prebuilt local binary can come with the repository: run it only in a trusted workspace.
+    let bin_ok = meta.scope != ToolScope::Local || workspace_trusted(Path::new("."));
 
-    let exec_path = if let Some(ref bin) = meta.bin_path {
-        if bin.is_file() {
-            bin.clone()
-        } else if let Some(ref rs_path) = meta.source_path {
-            let raw = fs::read_to_string(rs_path)?;
-            let bin_out = cached_bin_for_source(&meta, &raw, &cache_root)?;
-            if !bin_out.is_file() {
-                compile_source_to_bin(
-                    &raw,
-                    &rs_path.display().to_string(),
-                    &bin_out,
-                    meta.release,
-                    true,
-                    Backend::from_env_or_str(None).unwrap_or(Backend::Llvm),
-                )?;
-            }
-            bin_out
-        } else {
-            bail!("tool `{name}` binary missing at {}", bin.display());
-        }
+    let exec_path = if let Some(bin) = meta.bin_path.as_ref().filter(|b| bin_ok && b.is_file()) {
+        bin.clone()
     } else if let Some(ref rs_path) = meta.source_path {
         let raw = fs::read_to_string(rs_path)
             .with_context(|| format!("failed to read {}", rs_path.display()))?;
@@ -764,6 +894,13 @@ pub fn run_tool_with_env(
             )?;
         }
         bin_out
+    } else if let Some(ref bin) = meta.bin_path {
+        if bin_ok {
+            bail!("tool `{name}` binary missing at {}", bin.display());
+        }
+        bail!(
+            "plate `{name}` is a prebuilt binary in .boiler_cache/tools with no source, and this workspace is not trusted; a person can allow it by running `boiler trust`"
+        );
     } else {
         bail!("tool `{name}` has neither a compiled binary nor `.rs` source");
     };
@@ -813,8 +950,7 @@ pub fn run_tool_with_env(
         }
     }
 
-    let exec_start = std::time::Instant::now();
-    let res = execute_binary_with_env(
+    let (code, timed_out, out, err) = execute_binary_with_env(
         &exec_path,
         args,
         timeout_secs,
@@ -823,22 +959,25 @@ pub fn run_tool_with_env(
         capture_output,
         &run_env,
     )?;
-    let exec_ms = exec_start.elapsed().as_secs_f64() * 1000.0;
-    if let Some(ref tp) = tel_path {
-        let (input_bytes, _) = crate::runner::read_and_remove_telemetry(tp);
-        let out_b = res.2.len();
-        crate::compact::record_gain_event(
-            &cache_root,
-            "tool",
-            &format!("tool:{name}"),
-            input_bytes.max(out_b),
-            out_b,
-            exec_ms,
-            true,
-        );
-    }
+    let input_bytes = tel_path
+        .map(|tp| crate::runner::read_and_remove_telemetry(&tp).0)
+        .unwrap_or(0);
     record_tool_run(&meta);
-    Ok(res)
+    Ok((code, timed_out, out, err, input_bytes))
+}
+
+/// Record a plate call: `input_bytes` read from files and `output` as (before compaction,
+/// returned), or `None` when the output went straight to the terminal and was not measured.
+pub fn record_plate_gain(name: &str, input_bytes: usize, output: Option<(usize, usize)>, ms: f64) {
+    crate::compact::record_gain_event(
+        Path::new(".boiler_cache"),
+        "plate",
+        &format!("plate:{name}"),
+        input_bytes,
+        output,
+        ms,
+        true,
+    );
 }
 
 pub fn run_tool(
@@ -850,7 +989,8 @@ pub fn run_tool(
     stdin_data: Option<Vec<u8>>,
     capture_output: bool,
 ) -> Result<(i32, bool, String, String)> {
-    run_tool_with_env(
+    let start = std::time::Instant::now();
+    let (code, timed_out, out, err, input_bytes) = run_tool_with_env(
         name,
         scope,
         args,
@@ -859,7 +999,15 @@ pub fn run_tool(
         stdin_data,
         capture_output,
         &[],
-    )
+    )?;
+    // Without capture the plate writes to the terminal itself: its output size is unknown, not zero.
+    record_plate_gain(
+        name,
+        input_bytes,
+        capture_output.then_some((out.len(), out.len())),
+        start.elapsed().as_secs_f64() * 1000.0,
+    );
+    Ok((code, timed_out, out, err))
 }
 
 pub fn mcp_dynamic_tool_name(name: &str) -> String {
@@ -868,10 +1016,7 @@ pub fn mcp_dynamic_tool_name(name: &str) -> String {
 
 pub fn dynamic_mcp_tools(cwd: &Path) -> Vec<ToolMeta> {
     let stack = detect_project_stack(cwd);
-    let Ok(all) = list_tools_detailed(None, cwd) else {
-        return Vec::new();
-    };
-    let mut selected: Vec<ToolMeta> = all
+    let mut selected: Vec<ToolMeta> = mcp_eligible_tools(cwd, &stack)
         .into_iter()
         .filter(|t| match t.scope {
             ToolScope::Project | ToolScope::Local => true,
@@ -893,10 +1038,20 @@ pub fn resolve_dynamic_mcp_tool(mcp_name: &str, cwd: &Path) -> Option<ToolMeta> 
     {
         return Some(candidates.swap_remove(pos));
     }
-    list_tools_detailed(None, cwd).ok().and_then(|all| {
-        all.into_iter()
-            .find(|t| mcp_dynamic_tool_name(&t.name) == mcp_name)
-    })
+    mcp_eligible_tools(cwd, &detect_project_stack(cwd))
+        .into_iter()
+        .find(|t| mcp_dynamic_tool_name(&t.name) == mcp_name)
+}
+
+/// The workspace plate behind `mcp_name` when it is hidden because the workspace is not trusted.
+pub fn untrusted_workspace_plate(mcp_name: &str, cwd: &Path) -> Option<String> {
+    if workspace_trusted(cwd) {
+        return None;
+    }
+    merged_tools(&[ToolScope::Project, ToolScope::Local], &[])
+        .into_iter()
+        .map(|t| t.name)
+        .find(|n| mcp_dynamic_tool_name(n) == mcp_name)
 }
 
 pub struct StarterToolSpec {
@@ -2051,6 +2206,59 @@ mod tests {
         assert_eq!(single[0].name, "custom-renamed");
         assert!(proj.join("custom-renamed.rs").is_file());
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_trust_store_add_revoke_dedup_canonical() {
+        let dir = std::env::temp_dir().join(format!("boiler_trust_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let ws = dir.join("ws");
+        fs::create_dir_all(ws.join(".boiler/plates")).unwrap();
+        fs::create_dir_all(ws.join("sub")).unwrap();
+        let file = dir.join("state/trusted_workspaces");
+        let root = crate::worker::resolve_workspace_root(&ws.join("sub/.."));
+        assert_eq!(root, fs::canonicalize(&ws).unwrap());
+
+        // Missing file: nothing trusted.
+        assert!(!trusted_in(&file, &root));
+        set_trust_in(&file, &root, true).unwrap();
+        assert!(trusted_in(&file, &root));
+        // The same workspace reached from a subdirectory is the same entry.
+        assert!(trusted_in(
+            &file,
+            &crate::worker::resolve_workspace_root(&ws.join("sub"))
+        ));
+        assert!(!trusted_in(&file, &dir));
+
+        // Duplicate lines collapse to one on add, and all go on revoke.
+        let key = root.to_string_lossy().into_owned();
+        fs::write(&file, format!("{key}\n/other\n{key}\n")).unwrap();
+        set_trust_in(&file, &root, true).unwrap();
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            format!("/other\n{key}\n")
+        );
+        set_trust_in(&file, &root, false).unwrap();
+        assert!(!trusted_in(&file, &root));
+        assert_eq!(fs::read_to_string(&file).unwrap(), "/other\n");
+
+        assert!(set_trust_in(&file, Path::new("/a\n/b"), true).is_err());
+        assert_eq!(workspace_counts(&root), (0, 0, 0));
+        fs::write(ws.join(".boiler/plates/p.rs"), "").unwrap();
+        fs::create_dir_all(ws.join(".boiler_cache/tools")).unwrap();
+        fs::write(ws.join(".boiler_cache/tools/bin-only"), "").unwrap();
+        assert_eq!(workspace_counts(&root), (2, 0, 0));
+        // The rename leaves no temp file behind.
+        assert_eq!(fs::read_dir(dir.join("state")).unwrap().count(), 1);
+        assert_eq!(
+            workspace_dir_of(Path::new(".boiler/plates")),
+            Path::new(".")
+        );
+        assert_eq!(
+            workspace_dir_of(&ws.join(".boiler_cache/tools")),
+            ws.as_path()
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

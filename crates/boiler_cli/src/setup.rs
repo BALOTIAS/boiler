@@ -98,7 +98,13 @@ fn find_libstd_dir(rustlib_dir: &Path) -> Option<PathBuf> {
     candidates.into_iter().next().map(|(_, dir)| dir)
 }
 
+#[cfg(test)]
+thread_local!(static CC_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
+/// Spawns a shell (about 2.5 ms on macOS): call it only when its answer picks a linker.
 fn system_cc_exists() -> bool {
+    #[cfg(test)]
+    CC_PROBES.with(|c| c.set(c.get() + 1));
     Command::new("sh")
         .arg("-c")
         .arg("command -v cc >/dev/null 2>&1 || command -v clang >/dev/null 2>&1")
@@ -175,14 +181,14 @@ fn load_toolchain_from_root(root: &Path, source: &str) -> Result<ToolchainInfo> 
             linker_bin = Some(candidate);
         }
     }
-    if linker_bin.is_none() && (force_bundled || !system_cc_exists()) {
-        for cand in ["zig-cc", "rust-lld"] {
-            let p = root.join("bin").join(cand);
-            if p.is_file() {
-                linker_bin = Some(p);
-                break;
-            }
-        }
+    // Every released bundle says "system" and ships no fallback linker: then there is nothing to
+    // choose and no reason to probe for cc on each toolchain resolution (each warm run).
+    if linker_bin.is_none() {
+        linker_bin = ["zig-cc", "rust-lld"]
+            .iter()
+            .map(|cand| root.join("bin").join(cand))
+            .find(|p| p.is_file())
+            .filter(|_| force_bundled || !system_cc_exists());
     }
 
     Ok(ToolchainInfo {
@@ -244,6 +250,7 @@ fn is_arch_compatible_sysroot_libdir(dir: &Path) -> bool {
 fn resolve_system_sysroot_lib_dir(
     cache_root: &Path,
     rustc_version: Option<&str>,
+    prelude_dir: &Path,
 ) -> Result<PathBuf> {
     if let Ok(p) = env::var("BOILER_SYSROOT_LIB_DIR") {
         let pb = strip_windows_verbatim(PathBuf::from(p));
@@ -251,9 +258,12 @@ fn resolve_system_sysroot_lib_dir(
             return Ok(pb);
         }
     }
+    // The salt keeps a committed `.boiler_cache/` from pointing the runtime library path at its
+    // own directory.
+    let salt = crate::runner::fnv1a_64(crate::runner::local_cache_salt(prelude_dir).as_bytes());
     let cache_file = cache_root.join(match rustc_version {
-        Some(v) => format!("sysroot_lib_dir-{v}"),
-        None => "sysroot_lib_dir".to_string(),
+        Some(v) => format!("sysroot_lib_dir-{v}-{salt}"),
+        None => format!("sysroot_lib_dir-{salt}"),
     });
     if let Ok(cached) = fs::read_to_string(&cache_file) {
         let pb = strip_windows_verbatim(PathBuf::from(cached.trim()));
@@ -310,12 +320,24 @@ fn resolve_system_sysroot_lib_dir(
 }
 
 /// Root of the private toolchain bundle `resolve_toolchain` tries first: `BOILER_TOOLCHAIN_DIR`,
-/// else `<setup dest>/current`. The path may not exist.
+/// else `<setup dest>/current`, else none for a build tree. The path may not exist.
 pub fn private_toolchain_root() -> Option<PathBuf> {
     match env::var("BOILER_TOOLCHAIN_DIR") {
         Ok(dir) if !dir.trim().is_empty() => Some(PathBuf::from(dir)),
+        // A build tree has the same version as the installed release, so the version check
+        // cannot tell them apart: it uses its own prelude and worker, never an installed bundle.
+        _ if env::current_exe().is_ok_and(|exe| is_build_tree(&exe)) => None,
         _ => default_setup_dest().ok().map(|d| d.join("current")),
     }
+}
+
+/// `exe` sits in the layout `scripts/build.sh` makes: `target/release/boiler` next to
+/// `target/prelude/release/libboiler_prelude.*`.
+fn is_build_tree(exe: &Path) -> bool {
+    let exe = fs::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf());
+    exe.parent()
+        .and_then(Path::parent)
+        .is_some_and(|t| t.join("prelude/release").join(PRELUDE_LIB_NAME).is_file())
 }
 
 pub fn resolve_toolchain(cache_root: &Path) -> Result<ToolchainInfo> {
@@ -326,8 +348,8 @@ pub fn resolve_toolchain(cache_root: &Path) -> Result<ToolchainInfo> {
     }
 
     let mut bundle_err = None;
-    if let Ok(dest) = default_setup_dest() {
-        let current = dest.join("current");
+    // The same root `find_worker_bin` asks for, so toolchain and worker never disagree.
+    if let Some(current) = private_toolchain_root() {
         if current.exists() {
             match load_toolchain_from_root(&current, "private_cache") {
                 Ok(tc) => return Ok(tc),
@@ -384,7 +406,8 @@ fn ensure_prelude_rustc(prelude_dir: &Path) -> Result<Option<String>> {
 fn resolve_system_toolchain(cache_root: &Path) -> Result<ToolchainInfo> {
     let prelude_dir = resolve_repo_prelude_dir()?;
     let pinned = ensure_prelude_rustc(&prelude_dir)?;
-    let sysroot_lib_dir = resolve_system_sysroot_lib_dir(cache_root, pinned.as_deref())?;
+    let sysroot_lib_dir =
+        resolve_system_sysroot_lib_dir(cache_root, pinned.as_deref(), &prelude_dir)?;
     Ok(ToolchainInfo {
         source: "system_rustc".to_string(),
         root_dir: None,
@@ -616,7 +639,23 @@ fn require_glibc(loader: &str, triple: &'static str) -> Result<&'static str> {
     if !Path::new(loader).exists() {
         bail!("`boiler run` needs glibc 2.34 or newer; musl-only systems such as Alpine are not supported yet (no {loader})");
     }
+    // The prelude and worker in the bundle need GLIBC_2.34 symbols; older systems fail at run time.
+    let found = Command::new("getconf").arg("GNU_LIBC_VERSION").output();
+    if let Some(v) = found
+        .ok()
+        .and_then(|o| old_glibc(&String::from_utf8_lossy(&o.stdout)))
+    {
+        bail!("`boiler run` needs glibc 2.34 or newer; this system has glibc {v}");
+    }
     Ok(triple)
+}
+
+/// `getconf GNU_LIBC_VERSION` output (`glibc 2.31`) -> the version, if it is older than 2.34.
+fn old_glibc(getconf_out: &str) -> Option<String> {
+    let ver = getconf_out.split_whitespace().nth(1)?;
+    let (major, minor) = ver.split_once('.')?;
+    let minor = minor.split('.').next()?;
+    ((major.parse::<u32>().ok()?, minor.parse::<u32>().ok()?) < (2, 34)).then(|| ver.to_string())
 }
 
 pub fn host_toolchain_triple() -> Result<&'static str> {
@@ -872,6 +911,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn old_glibc_flags_only_versions_below_2_34() {
+        assert_eq!(old_glibc("glibc 2.31\n").as_deref(), Some("2.31"));
+        assert_eq!(old_glibc("glibc 2.9"), Some("2.9".into()));
+        assert_eq!(old_glibc("glibc 2.34"), None);
+        assert_eq!(old_glibc("glibc 2.39.1"), None);
+        assert_eq!(old_glibc("glibc 3.0"), None);
+        assert_eq!(old_glibc(""), None);
+    }
+
+    #[test]
     fn test_sha256_bytes() {
         assert_eq!(
             sha256_bytes(b"abc"),
@@ -889,10 +938,9 @@ mod tests {
         assert!(load_toolchain_from_root(missing, "test").is_err());
     }
 
-    /// A fake bundle is usable only when its manifest names this CLI's version.
-    #[test]
-    fn test_check_private_bundle_version_gate() {
-        let root = std::env::temp_dir().join(format!("boiler_bundle_gate_{}", std::process::id()));
+    /// A bundle layout without manifest.json; returns (root, libstd dir).
+    fn fake_bundle(tag: &str) -> (PathBuf, PathBuf) {
+        let root = env::temp_dir().join(format!("boiler_bundle_{tag}_{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let libstd = root.join(format!("lib/rustlib/{}-test/lib", env::consts::ARCH));
         fs::create_dir_all(&libstd).unwrap();
@@ -910,7 +958,13 @@ mod tests {
         )
         .unwrap();
         fs::write(root.join("prelude").join(PRELUDE_LIB_NAME), b"").unwrap();
+        (root, libstd)
+    }
 
+    /// A fake bundle is usable only when its manifest names this CLI's version.
+    #[test]
+    fn test_check_private_bundle_version_gate() {
+        let (root, libstd) = fake_bundle("gate");
         let err = check_private_bundle(&root).unwrap_err().to_string();
         assert!(
             err.contains("is for boiler unknown") && err.contains("boiler setup --auto"),
@@ -924,6 +978,27 @@ mod tests {
         let manifest = serde_json::json!({"boiler_version": env!("CARGO_PKG_VERSION")});
         fs::write(root.join("manifest.json"), manifest.to_string()).unwrap();
         assert_eq!(check_private_bundle(&root).unwrap(), libstd);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// The cc probe spawns a shell: a bundle with no fallback linker (every release) never runs it.
+    #[test]
+    fn test_bundle_without_fallback_linker_skips_cc_probe() {
+        let (root, _) = fake_bundle("cc_probe");
+        let manifest =
+            serde_json::json!({"boiler_version": env!("CARGO_PKG_VERSION"), "linker": "system"});
+        fs::write(root.join("manifest.json"), manifest.to_string()).unwrap();
+        let probes = || CC_PROBES.with(|c| c.get());
+        let before = probes();
+        let tc = load_toolchain_from_root(&root, "test").unwrap();
+        assert!(tc.linker_bin.is_none());
+        assert_eq!(probes(), before, "no fallback linker, yet cc was probed");
+
+        let lld = root.join("bin/rust-lld");
+        fs::write(&lld, b"").unwrap();
+        let tc = load_toolchain_from_root(&root, "test").unwrap();
+        assert_eq!(probes(), before + 1, "a fallback linker needs the probe");
+        assert_eq!(tc.linker_bin.is_some(), !system_cc_exists());
         let _ = fs::remove_dir_all(&root);
     }
 

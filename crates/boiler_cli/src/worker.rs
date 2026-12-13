@@ -514,8 +514,8 @@ impl WarmWorker {
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
 
-        let stdout_bytes = crate::runner::truncate_head_tail(raw_stdout.as_bytes(), max_output);
-        let stderr_bytes = crate::runner::truncate_head_tail(raw_stderr.as_bytes(), max_output);
+        let stdout_bytes = crate::runner::truncate_and_save(raw_stdout.as_bytes(), max_output);
+        let stderr_bytes = crate::runner::truncate_and_save(raw_stderr.as_bytes(), max_output);
 
         Ok(WorkerRunResponse {
             exit_code,
@@ -646,7 +646,13 @@ impl WarmWorker {
         let req = Value::Object(obj);
         let resp = self.send_and_recv(&req, 0)?;
         if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) {
-            Ok(resp.get("result").cloned().unwrap_or(Value::Null))
+            let result = resp.get("result").cloned().unwrap_or(Value::Null);
+            // `queries` results come as JSON text: the worker's serde_json would sort their keys,
+            // this binary's keeps them (`preserve_order`).
+            match result.get("__boiler_ordered_json").and_then(Value::as_str) {
+                Some(text) => Ok(serde_json::from_str(text)?),
+                None => Ok(result),
+            }
         } else {
             let err = resp
                 .get("error")

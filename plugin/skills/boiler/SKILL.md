@@ -7,15 +7,15 @@ description: Use `boiler` (`boil` / `bl`) instead of writing python3/node/bash s
 
 ## Stay cheap
 
-- Survey once (`boiler_mem(action="inspect", path=".")` or one `ls`), then write ONE `boiler_run` script or ONE `boiler_mem` call with `queries` + `out`.
+- Look at the data before writing code or SQL: `boiler_mem(action="inspect", path="file")` shows a file's fields, sample rows (long values cut) and per-column types, null/empty and distinct counts, and value counts or min/max (a directory: each data file; past 2 MB, the first rows), and `boiler_mem(action="load", path="file")` returns the table's SQL column names. Never guess column or field names. Then do the work in as few calls as possible: one `boiler_run` script, or one `boiler_mem` call with `queries` + `out`.
 - Relative paths resolve from the session's working directory (the workspace root): `read("config/app.toml")?`, no absolute paths.
 - Everything on this page is in scope; no `boiler_info` lookup needed. For anything else, `boiler_info(query="xlsx")` returns one-line signatures.
 - `boiler` output is authoritative (gzip sizes, hashes, stats): no cross-checks with python, gzip or jq.
-- Fix a failing script with `boiler_run(run_id="rN", patch=[{old, new}])` instead of resending it; every result, compile errors included, ends with its `run_id=rN`.
+- Fix a failing script with `boiler_run(run_id="rN", patch=[{old, new}])` instead of resending it; every result, compile errors included, ends with its `run_id=rN`. Ids are stored per workspace (`.boiler_cache/runs/`, newest 200), so they still work after the MCP server restarts.
 
 ## Rust scripts (`boiler_run` / `boiler`)
 
-Statements only: no `fn main`, `?` and `.await` work, `println!` is the output. Helpers shown with `?` return `Result`: keep the `?` (`read(p)?`, not `read(p)`). Paths may be `&str` or `PathBuf` (`read(&p)?` for a `glob_files` entry). Keep `release: false` (default) unless input is over 50 MB.
+Write statements: `?` and `.await` work, `println!` is the output, and helper `fn`s may be declared among them. `fn main` is optional: a whole program with its own `fn main` gets the same prelude in scope. Helpers shown with `?` return `Result`: keep the `?` (`read(p)?`, not `read(p)`). Paths may be `&str` or `PathBuf` (`read(&p)?` for a `glob_files` entry). Keep `release: false` (default) unless input is over 50 MB.
 
 In scope without paths: `json!`, `Value`, `Regex`, `Result`, `anyhow!`, `bail!`, `ensure!`, `Context`, `Decimal`, `BTreeMap`, `BTreeSet`, `HashMap`, `HashSet`, `IndexMap`, `IndexSet`, `VecDeque`, `Path`, `PathBuf`, `fs`, `Serialize`, `Deserialize`, `Utc`, `DateTime`, `Url`, `Itertools`, rayon (`par_iter`, `par_lines`), `AHashMap`. Every bundled crate by path (`toml_edit::`, `csv::`, `chrono::`, `serde_json::`, `petgraph::`, `bstr::`).
 
@@ -35,7 +35,7 @@ toml_set(&mut doc, "server.port", 8081, None)?;   // keeps comments; new key aft
 write(p, doc.to_string())?;
 csv_records(&text) -> Vec<HashMap<String, String>> | csv_rows(&text) -> Vec<Vec<String>>
 #[derive(Deserialize)] struct Row { .. }   csv::Reader::from_path(p)?.deserialize()
-xlsx_rows(p, "")? -> Vec<Vec<String>> | xlsx_write(p, "Sheet", &rows)? | pdf_text(p)? | docx_text(p)? | pptx_text(p)? / pptx_slides(p)?
+xlsx_rows(p, "")? -> Vec<Vec<String>> | xlsx_write(p, "Sheet", &rows)? | pdf_text(p)? | docx_text(p)? | pptx_text(p)? (slides + speaker notes) / pptx_slides(p)? / pptx_notes(p)?
 fetch_md("https://...")? -> String | html_to_md(&html) -> String | html_tables(&html) -> Vec<Vec<Vec<String>>>
 parse_log_line(&line) -> Value | scan_secrets(p)? | redact_secrets(&s) | redact_pii(&s)
 http_bench(url, reqs, conc)? -> Value | port_open(host, port, ms)? | dns_lookup(host)?
@@ -59,11 +59,13 @@ lines.par_iter() | iter.unique() / .sorted() / .join(",") | format_table(&hdrs, 
 - Loaders: `.jsonl`, `.csv`, `.tsv`, `.json`, `.xlsx@Sheet` or `@*` (all sheets plus `_sheet`), and
   - `fs:<dir|glob>` -> `(path, name, ext, raw_bytes, gzip_bytes, sha256, img_width, img_height)`
   - `text:<dir|glob>` -> `(path, name, ext, bytes, lines, content)`
-  - `pdf:<file|glob>` -> `(path, name, pages, bytes, content)` | `docx:` / `pptx:` -> slides/text | `logs:` -> parsed Nginx/JSON/Syslog | `env:` -> `(path, name, key, value)`
+  - `pdf:<file|glob>` -> `(path, name, pages, bytes, content)` | `pptx:` -> `(path, name, slides, bytes, content, notes)` | `docx:` -> `(path, name, bytes, content)` | `logs:` -> parsed Nginx/JSON/Syslog | `env:` -> `(path, name, key, value)`
   - `filter_regex` pre-filters lines in parallel; `index=["col"]` adds indexes.
 - Functions: `percentile(x, p)`, `percentile_nearest`, `median`, `stddev`, `stddev_pop`, `x REGEXP 'pat'`, `sha256(x)`, `html_select(html, css)`, `html_select_all`, `html_attr(html, css, attr)`, `html_attr_all` (JSON arrays: iterate with `json_each`), `html_count(html, css)`.
-- Reports: `queries={"by_svc": "SELECT ...", "slow": "SELECT ..."}` + `out="report.json"` writes one JSON object keyed by query; 1-column results become arrays and a 1-row 1-column JSON object/array (e.g. `json_group_object`) is emitted parsed. `out` also takes `.jsonl`, `.csv`, or `.svg` (+ `title`) for a 2-column bar chart.
-- Inline rows cap at 200 (`max_rows=0` = all). Errors carry the SQLite reason plus the loaded tables and columns. Tables persist for the session.
+- `sql` may hold several statements: they run in order and the call returns the rows of the last statement that returns rows, or `affected=<n>` when none does (`CREATE TEMP TABLE t AS ...; SELECT * FROM t` returns the SELECT).
+- FTS5 and ATTACH work (bundled SQLite). FTS5: `CREATE VIRTUAL TABLE ft USING fts5(name, content); INSERT INTO ft SELECT name, content FROM docs; SELECT name, snippet(ft,1,'[',']','...',8) FROM ft WHERE ft MATCH 'term' ORDER BY rank`. ATTACH: `ATTACH DATABASE 'ext.db' AS ext` then `JOIN ext.price`; the attachment lasts for the session (MCP, and CLI `boiler mem [--session <name>] sql` calls, which store its absolute path and re-attach); a relative path resolves from the working dir of the ATTACH call; `DETACH ext` forgets it; `'file:ext.db?mode=ro'` attaches read-only.
+- Reports: `queries={"by_svc": "SELECT ...", "slow": "SELECT ..."}` + `out="report.json"` writes one JSON object keyed by query, in the order the queries were given (row columns in `SELECT` order, `json_object` keys as written); 1-column results become arrays, a 1-row 1-column JSON object/array (e.g. `json_group_object`) is emitted parsed, and so is any 1-row 1-column JSON value when the SQL calls a JSON function (`SELECT json(round(AVG(x), 1))` gives `671.6`, not `[671.6]`). A failing query does not stop the others: without `out` the rest return and its error (with the tables and columns) is under `errors`; with `out` nothing is written and the call returns the errors. `out` also takes `.jsonl`, `.csv`, or `.svg` (+ `title`) for a 2-column bar chart. The reply gives the file's `bytes` and a `preview` of it (whole up to 1500 bytes, else the first 1000; none for `.svg`).
+- Inline rows cap at 200 for `sql` and for each inline query (`max_rows=0` = all); a capped result says `truncated` and `total_rows`. A report written with `out` is never capped. Errors carry the SQLite reason plus the loaded tables and columns. Tables persist for the session.
 
 ## Shell only (no MCP)
 
@@ -75,13 +77,13 @@ EOF
 boiler run -e 'println!("{}", read_lines("README.md")?.len())'
 boiler mem sql --load logs/app.jsonl --out out.csv "SELECT level, COUNT(*) AS n FROM app GROUP BY level"
 boiler scripts/audit.rs a b   # re-runnable saved script (same snippet rules); args() == ["a", "b"]
-boiler exec -- cargo test      # compact noisy CLI output when rtk is not installed (if rtk is active, run plain shell cmds)
+boiler exec -- cargo test      # compact noisy CLI output when rtk is not installed (if rtk is active, run plain shell cmds); sees through uv run, python -m, npx, env, git -C
 ```
 
 ## More
 
-- Safety modes: pass `read_only: true`, `dry_run: true`, or `no_net: true` on `boiler_run` (or `--read-only` / `--dry-run` / `--no-net` on `boiler run`).
-- Saved plates & starter bundles (`plate` primary, `tool` alias): `boiler_plate(action="search", query=...)`; `boiler_run(save_as="name")` saves one; `boiler plate install <bundle>` installs `starter`, `repo`, `ops`, `data`, `security`, or `web`.
+- Safety modes: pass `read_only: true`, `dry_run: true`, or `no_net: true` on `boiler_run` (or `--read-only` / `--dry-run` / `--no-net` on `boiler run`). Rust only (refused with Python). OS-sandboxed on macOS and Linux, including child processes; source and helper checks on Windows. A run is refused if the sandbox cannot be applied; `BOILER_RAILS=static` falls back to checks only.
+- Saved plates & starter bundles (`plate` primary, `tool` alias): `boiler_plate(action="search", query=...)`; `boiler_run(save_as="name")` saves one; `boiler plate install <bundle>` installs `starter`, `repo`, `ops`, `data`, `security`, or `web`. A workspace's own plates become `boiler_user_*` tools, and its project upstreams and packs are used, only after a person runs `boiler trust` there; `boiler_plate(action="run")` works either way.
 - Named memory sessions: `boiler mem --session <name> ...` isolates SQLite/KV state across workflows (`boiler mem sessions` lists them).
 - Python only for PyPI/ML: `boiler_run(lang="python", py_packages=["numpy"])` or `boiler --py --with numpy`.
-- Full list (74 crates, 170 helpers), packs, and `mcp_call`: [references/helpers.md](references/helpers.md).
+- Full list (74 crates, 171 helpers), packs, and `mcp_call`: [references/helpers.md](references/helpers.md).

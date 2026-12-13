@@ -141,6 +141,8 @@ pub struct RunResult {
     pub heal_ms: f64,
     pub exec_ms: f64,
     pub total_ms: f64,
+    /// Bytes the run read from files (prelude telemetry), 0 when not tracked.
+    pub input_bytes: usize,
 }
 
 pub fn fnv1a_64(data: &[u8]) -> String {
@@ -162,6 +164,31 @@ pub fn set_executable_permissions(path: &Path) -> Result<()> {
         let _ = path;
     }
     Ok(())
+}
+
+/// A value a repository author cannot know: when and where this machine wrote its prelude
+/// library. Mixed into the names of executables cached in the workspace (`.boiler_cache/`), so a
+/// committed `.boiler_cache/` cannot plant one under a name Boiler would reuse. Kept out of
+/// `prelude_fingerprint`, which pack wheels compare across machines. Empty if unavailable.
+pub fn local_cache_salt(prelude_dir: &Path) -> String {
+    let Ok(m) = fs::metadata(prelude_dir.join(PRELUDE_LIB_NAME)) else {
+        return String::new();
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        format!("{}.{}:{}", m.ctime(), m.ctime_nsec(), m.ino())
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        m.creation_time().to_string()
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = m;
+        String::new()
+    }
 }
 
 pub fn prelude_fingerprint(prelude_dir: &Path) -> String {
@@ -296,8 +323,11 @@ fn rewrite_std_env_args_in_code(code: &str) -> String {
     out
 }
 
+/// `fn main(` in code, not in a string literal or comment.
 fn contains_fn_main(code: &str) -> bool {
-    code.contains("fn main(") || code.contains("fn main (")
+    code_segments(code)
+        .into_iter()
+        .any(|(is_code, t)| is_code && (t.contains("fn main(") || t.contains("fn main (")))
 }
 
 /// Wrap snippet body if no `fn main(` is defined. Returns `(wrapped_code, header_lines)`.
@@ -308,12 +338,24 @@ pub fn wrap_snippet(raw_code: &str) -> (String, usize) {
 /// Wrap snippet body with optional companion packs imported via `use boiler_pack_<name>::*;`.
 pub fn wrap_snippet_with_packs(raw_code: &str, packs: &[ResolvedPack]) -> (String, usize) {
     let clean = strip_shebang(raw_code);
-    if contains_fn_main(&clean) {
-        return (clean, 0);
-    }
     let mut pack_uses = String::new();
     for p in packs {
         pack_uses.push_str(&format!("use {}::*;\n", p.crate_ident));
+    }
+    if contains_fn_main(&clean) {
+        // A whole program gets the same imports, appended: item order does not matter in Rust,
+        // and leading `#![...]` attributes and every line number stay where the user put them.
+        // `#![` on line 1 is an inner attribute, not a shebang (a snippet body keeps dropping it).
+        let clean = if raw_code.starts_with("#![") {
+            raw_code.to_string()
+        } else {
+            clean
+        };
+        let imports = format!("use boiler_prelude::*;\n{pack_uses}")
+            .lines()
+            .map(|u| format!("#[allow(unused_imports)] {u}\n"))
+            .collect::<String>();
+        return (format!("{clean}\n{imports}"), 0);
     }
     if clean.contains(".await") {
         let wrapped = format!(
@@ -475,6 +517,106 @@ pub fn check_safety_policy(code: &str, read_only: bool, no_net: bool, dry_run: b
         }
     }
     Ok(())
+}
+
+/// Seatbelt profile that makes `--read-only` / `--dry-run` / `--no-net` hold for the script and
+/// every process it spawns, whatever the source text looks like. `writable` is the one file the
+/// run itself must still write (telemetry).
+// ponytail: allow-default profile with targeted denies. It stops writes and sockets, and the
+// routes to unsandboxed helpers (Mach services, Apple events, launchd jobs), but it is not a
+// hardened jail. Move to a deny-default profile if rails must hold against a macOS-savvy attacker.
+#[cfg(target_os = "macos")]
+fn seatbelt_profile(deny_write: bool, no_net: bool, writable: Option<&Path>) -> String {
+    let quote = |p: &Path| {
+        p.to_string_lossy()
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+    };
+    // #x80017472 is TIOCSTI: pushing input into the terminal would make the user's shell run
+    // commands outside the sandbox.
+    let mut sb = String::from(
+        "(version 1)\n(allow default)\n(deny appleevent-send)\n(deny job-creation)\n\
+         (deny mach-priv-task-port)\n(deny mach-lookup)\n\
+         (allow mach-lookup (global-name \"com.apple.system.opendirectoryd.libinfo\"))\n\
+         (deny file-ioctl (ioctl-command #x80017472))\n",
+    );
+    if no_net {
+        sb.push_str("(deny network*)\n");
+    } else {
+        // TLS certificate checks go through trustd.
+        sb.push_str(
+            "(allow mach-lookup (global-name \"com.apple.trustd.agent\") \
+             (global-name \"com.apple.trustd\"))\n",
+        );
+    }
+    if deny_write {
+        sb.push_str("(deny file-write*)\n(allow file-write* (subpath \"/dev\"))\n");
+        if let Some(w) = writable {
+            // Seatbelt matches resolved paths, and the file does not exist yet.
+            let resolved = w
+                .parent()
+                .and_then(|d| d.canonicalize().ok())
+                .zip(w.file_name())
+                .map(|(d, f)| d.join(f))
+                .unwrap_or_else(|| w.to_path_buf());
+            sb.push_str(&format!(
+                "(allow file-write* (literal \"{}\"))\n",
+                quote(&resolved)
+            ));
+        }
+    }
+    sb
+}
+
+/// Program and arguments that run `bin` under the OS sandbox for the requested rails, or `None`
+/// when no rail is set. macOS uses Seatbelt, Linux re-execs `boiler __rails-exec` (Landlock and
+/// seccomp, see `rails_linux.rs`). On Windows, or with `BOILER_RAILS=static`, the rails are only
+/// the static scan in `check_safety_policy` plus the prelude's runtime checks.
+fn sandboxed_argv(
+    bin: &Path,
+    args: &[String],
+    deny_write: bool,
+    no_net: bool,
+    writable: Option<&Path>,
+) -> Option<(PathBuf, Vec<String>)> {
+    if (!deny_write && !no_net) || env::var("BOILER_RAILS").as_deref() == Ok("static") {
+        return None;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut argv = vec![
+            "-p".to_string(),
+            seatbelt_profile(deny_write, no_net, writable),
+            bin.to_string_lossy().into_owned(),
+        ];
+        argv.extend_from_slice(args);
+        Some((PathBuf::from("/usr/bin/sandbox-exec"), argv))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let mut argv = vec!["__rails-exec".to_string()];
+        if deny_write {
+            argv.push("--deny-write".to_string());
+            if let Some(w) = writable {
+                argv.push("--writable".to_string());
+                argv.push(w.to_string_lossy().into_owned());
+            }
+        }
+        if no_net {
+            argv.push("--no-net".to_string());
+        }
+        argv.push("--".to_string());
+        argv.push(bin.to_string_lossy().into_owned());
+        argv.extend_from_slice(args);
+        // /proc/self/exe rather than current_exe(): no error path, and it still works when the
+        // binary was replaced on disk under a long-running `boiler mcp`.
+        Some((PathBuf::from("/proc/self/exe"), argv))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (bin, args, writable);
+        None
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -984,12 +1126,23 @@ fn ceil_char_boundary_idx(bytes: &[u8], mut idx: usize) -> usize {
 }
 
 /// Truncate bytes preserving 70% head and 30% tail when exceeding `max_bytes`.
-pub fn truncate_head_tail(data: &[u8], max_bytes: usize) -> Vec<u8> {
+/// `full_log` names a file holding the untruncated bytes; the notice points to it.
+pub fn truncate_head_tail(data: &[u8], max_bytes: usize, full_log: Option<&Path>) -> Vec<u8> {
     if max_bytes == 0 || data.len() <= max_bytes {
         return data.to_vec();
     }
     let dropped = data.len() - max_bytes;
-    let notice = format!("\n... [truncated {dropped} bytes] ...\n");
+    let plain = format!("\n... [truncated {dropped} bytes] ...\n");
+    // The notice naming the log falls back to the plain one when the cap is too small for it.
+    let notice = full_log
+        .map(|p| {
+            format!(
+                "\n... [truncated {dropped} bytes; full output: {}] ...\n",
+                p.display()
+            )
+        })
+        .filter(|n| max_bytes > n.len() + 16)
+        .unwrap_or(plain);
     if max_bytes <= notice.len() + 16 {
         let end = floor_char_boundary_idx(data, max_bytes);
         return data[..end].to_vec();
@@ -1005,6 +1158,41 @@ pub fn truncate_head_tail(data: &[u8], max_bytes: usize) -> Vec<u8> {
     out.extend_from_slice(notice.as_bytes());
     out.extend_from_slice(&data[tail_start..]);
     out
+}
+
+/// `truncate_head_tail`, saving the complete bytes under `.boiler_cache/outputs/` first
+/// so the notice can name them. If the save fails the notice stays the plain one.
+pub fn truncate_and_save(data: &[u8], max_bytes: usize) -> Vec<u8> {
+    let log = (max_bytes > 0 && data.len() > max_bytes)
+        .then(|| crate::compact::save_overflow_log(Path::new(".boiler_cache"), data))
+        .flatten();
+    truncate_head_tail(data, max_bytes, log.as_deref())
+}
+
+/// The log a `truncate_and_save` notice in `text` names, only when `text` is that cut of the
+/// log: the log's size fits the notice's byte count, and the text around the notice is the
+/// log's own head and tail. Output that merely quotes a notice gets `None`.
+pub fn truncation_log_path(text: &str) -> Option<&str> {
+    const OPEN: &str = "\n... [truncated ";
+    const KEY: &str = " bytes; full output: ";
+    const CLOSE: &str = "] ...\n";
+    text.match_indices(OPEN).find_map(|(open, _)| {
+        let rest = &text[open + OPEN.len()..];
+        let (dropped, rest) = rest.split_once(KEY)?;
+        let dropped: u64 = dropped.parse().ok()?;
+        let path = &rest[..rest.find(CLOSE)?];
+        let tail = &rest[path.len() + CLOSE.len()..];
+        // Log size = dropped + cap, and the cut is at most 6 bytes under the cap
+        // (head and tail each stop at a char boundary).
+        let size = fs::metadata(path).ok().filter(|m| m.is_file())?.len();
+        let gap = size.checked_sub(dropped.checked_add(text.len() as u64)?)?;
+        if gap > 6 {
+            return None;
+        }
+        let full = fs::read(path).ok()?;
+        (full.starts_with(&text.as_bytes()[..open]) && full.ends_with(tail.as_bytes()))
+            .then_some(path)
+    })
 }
 
 fn wait_with_timeout(mut child: Child, timeout_secs: u64) -> Result<(i32, bool)> {
@@ -1138,8 +1326,8 @@ pub fn execute_binary_with_env(
     if let Some(h) = t_in {
         let _ = h.join();
     }
-    let out_bytes = truncate_head_tail(&t_out.join().unwrap_or_default(), max_output);
-    let err_bytes = truncate_head_tail(&t_err.join().unwrap_or_default(), max_output);
+    let out_bytes = truncate_and_save(&t_out.join().unwrap_or_default(), max_output);
+    let err_bytes = truncate_and_save(&t_err.join().unwrap_or_default(), max_output);
 
     if capture_output {
         let mut stderr_s = String::from_utf8_lossy(&err_bytes).into_owned();
@@ -1214,26 +1402,34 @@ pub(crate) fn read_and_remove_telemetry(path: &Path) -> (usize, usize) {
     (input_bytes, files_read)
 }
 
+/// Read the bytes the run took from files and record its `run` event. Nothing is compacted here,
+/// so output before and after are the same size; `out_b` is `None` when the output went straight
+/// to the terminal and was not measured. `<mcp>` runs are recorded by the MCP handler once it has
+/// compacted the output. Returns the bytes read.
 fn record_run_gain(
     tel_path: &Option<PathBuf>,
     cache_root: &Path,
     label: &str,
-    out_b: usize,
+    out_b: Option<usize>,
     total_ms: f64,
     cache_hit: bool,
-) {
-    if let Some(tp) = tel_path {
-        let (input_bytes, _) = read_and_remove_telemetry(tp);
+) -> usize {
+    let Some(tp) = tel_path else {
+        return 0;
+    };
+    let (input_bytes, _) = read_and_remove_telemetry(tp);
+    if label != "<mcp>" {
         crate::compact::record_gain_event(
             cache_root,
             "run",
             label,
-            input_bytes.max(out_b),
-            out_b,
+            input_bytes,
+            out_b.map(|b| (b, b)),
             total_ms,
             cache_hit,
         );
     }
+    input_bytes
 }
 
 pub fn run_snippet(opts: RunOptions) -> Result<RunResult> {
@@ -1257,7 +1453,10 @@ pub fn run_snippet(opts: RunOptions) -> Result<RunResult> {
         (false, Backend::Cranelift) => "fast_cranelift",
         (false, Backend::Llvm | Backend::Auto) => "fast",
     };
-    let hash = fnv1a_64(format!("{mode_tag}\n{prelude_fp}\n{packs_fp}\n{wrapped_code}").as_bytes());
+    let salt = local_cache_salt(&tc.prelude_dir);
+    let hash = fnv1a_64(
+        format!("{mode_tag}\n{prelude_fp}\n{salt}\n{packs_fp}\n{wrapped_code}").as_bytes(),
+    );
 
     let src_dir = cache_root.join("src");
     let bin_dir = cache_root.join("bins");
@@ -1361,10 +1560,22 @@ pub fn run_snippet(opts: RunOptions) -> Result<RunResult> {
         }
     }
 
-    let exec_start = Instant::now();
-    let (exit_code, timed_out, stdout, stderr) = execute_binary_with_env(
+    let sandboxed = sandboxed_argv(
         &bin_path,
         &opts.args,
+        opts.read_only || opts.dry_run,
+        opts.no_net,
+        tel_path.as_deref(),
+    );
+    let (exec_path, exec_args): (&Path, &[String]) = match &sandboxed {
+        Some((prog, argv)) => (prog, argv),
+        None => (&bin_path, &opts.args),
+    };
+
+    let exec_start = Instant::now();
+    let (exit_code, timed_out, stdout, stderr) = execute_binary_with_env(
+        exec_path,
+        exec_args,
         opts.timeout_secs,
         opts.max_output,
         opts.stdin_data,
@@ -1374,11 +1585,13 @@ pub fn run_snippet(opts: RunOptions) -> Result<RunResult> {
     let exec_ms = exec_start.elapsed().as_secs_f64() * 1000.0;
     let total_ms = total_start.elapsed().as_secs_f64() * 1000.0;
 
-    record_run_gain(
+    // Without capture the child writes to the terminal itself (so it still sees a TTY and its
+    // stdout/stderr interleave as written): its output size is unknown, not zero.
+    let input_bytes = record_run_gain(
         &tel_path,
         &cache_root,
         &opts.display_name,
-        stdout.len(),
+        opts.capture_output.then_some(stdout.len()),
         total_ms,
         cache_hit,
     );
@@ -1394,6 +1607,7 @@ pub fn run_snippet(opts: RunOptions) -> Result<RunResult> {
         heal_ms,
         exec_ms,
         total_ms,
+        input_bytes,
     })
 }
 
@@ -1438,7 +1652,11 @@ pub fn run_snippet_warm(
         (false, Backend::Llvm | Backend::Auto) => "fast",
     };
     let hash = fnv1a_64(
-        format!("cdylib\n{mode_tag}\n{prelude_fp}\n{packs_fp}\n{wrapped_code}").as_bytes(),
+        format!(
+            "cdylib\n{mode_tag}\n{prelude_fp}\n{}\n{packs_fp}\n{wrapped_code}",
+            local_cache_salt(&tc.prelude_dir)
+        )
+        .as_bytes(),
     );
 
     let src_dir = cache_root.join("src");
@@ -1534,11 +1752,11 @@ pub fn run_snippet_warm(
                 let _ = std::io::stderr().write_all(resp.stderr.as_bytes());
             }
             let total_ms = total_start.elapsed().as_secs_f64() * 1000.0;
-            record_run_gain(
+            let input_bytes = record_run_gain(
                 &tel_path,
                 &cache_root,
                 &opts.display_name,
-                resp.stdout.len(),
+                Some(resp.stdout.len()),
                 total_ms,
                 obj_cache_hit,
             );
@@ -1561,6 +1779,7 @@ pub fn run_snippet_warm(
                 heal_ms: obj_heal_ms,
                 exec_ms: resp.exec_ms,
                 total_ms,
+                input_bytes,
             });
         }
     }
@@ -1616,11 +1835,11 @@ pub fn run_snippet_warm(
         let _ = std::io::stderr().write_all(resp.stderr.as_bytes());
     }
     let total_ms = total_start.elapsed().as_secs_f64() * 1000.0;
-    record_run_gain(
+    let input_bytes = record_run_gain(
         &tel_path,
         &cache_root,
         &opts.display_name,
-        resp.stdout.len(),
+        Some(resp.stdout.len()),
         total_ms,
         cache_hit,
     );
@@ -1644,6 +1863,7 @@ pub fn run_snippet_warm(
         heal_ms,
         exec_ms: resp.exec_ms,
         total_ms,
+        input_bytes,
     })
 }
 
@@ -1727,8 +1947,8 @@ pub fn run_python_snippet(
     if let Some(h) = t_in {
         let _ = h.join();
     }
-    let out_bytes = truncate_head_tail(&t_out.join().unwrap_or_default(), max_output);
-    let err_bytes = truncate_head_tail(&t_err.join().unwrap_or_default(), max_output);
+    let out_bytes = truncate_and_save(&t_out.join().unwrap_or_default(), max_output);
+    let err_bytes = truncate_and_save(&t_err.join().unwrap_or_default(), max_output);
     let exec_ms = exec_start.elapsed().as_secs_f64() * 1000.0;
     let total_ms = total_start.elapsed().as_secs_f64() * 1000.0;
 
@@ -1751,6 +1971,7 @@ pub fn run_python_snippet(
             heal_ms: 0.0,
             exec_ms,
             total_ms,
+            input_bytes: 0,
         });
     }
 
@@ -1770,6 +1991,7 @@ pub fn run_python_snippet(
         heal_ms: 0.0,
         exec_ms,
         total_ms,
+        input_bytes: 0,
     })
 }
 
@@ -1935,7 +2157,16 @@ pub fn state_list() -> Result<Vec<String>> {
 pub fn state_get_in(state_dir: &Path, key: &str) -> Result<String> {
     let k = sanitize_state_key(key)?;
     let path = state_dir.join(format!("{k}.json"));
+    if !path.exists() {
+        bail!("state `{k}` not found; {}", state_keys_note(state_dir));
+    }
     fs::read_to_string(&path).with_context(|| format!("failed to read state `{k}`"))
+}
+
+/// `keys: a, b` (up to 20) for a not-found state error.
+fn state_keys_note(state_dir: &Path) -> String {
+    let keys = state_list_in(state_dir).unwrap_or_default();
+    format!("keys: {}", crate::tools::name_choices(keys))
 }
 
 pub fn state_get(key: &str) -> Result<String> {
@@ -1958,7 +2189,7 @@ pub fn state_delete_in(state_dir: &Path, key: &str) -> Result<String> {
     let k = sanitize_state_key(key)?;
     let path = state_dir.join(format!("{k}.json"));
     if !path.exists() {
-        bail!("state `{k}` not found");
+        bail!("state `{k}` not found; {}", state_keys_note(state_dir));
     }
     fs::remove_file(&path)?;
     Ok(k)
@@ -2021,8 +2252,8 @@ pub fn collect_info_json(cache_root: &Path) -> Result<Value> {
     let rustc_ver = rustc_version_string(&tc.rustc_bin);
     let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let stack = crate::tools::detect_project_stack(&cwd);
-    let relevant_tools: Vec<Value> = crate::tools::search_tools(None, None, &cwd)
-        .unwrap_or_default()
+    // Same plates as the MCP tool list: none from an untrusted workspace.
+    let relevant_tools: Vec<Value> = crate::tools::dynamic_mcp_tools(&cwd)
         .into_iter()
         .take(10)
         .map(|t| t.to_json_value())
@@ -2030,6 +2261,7 @@ pub fn collect_info_json(cache_root: &Path) -> Result<Value> {
     let packs_json: Vec<Value> = crate::packs::list_packs(None)
         .unwrap_or_default()
         .into_iter()
+        .filter(|(p, _)| crate::packs::pack_active(p.scope))
         .map(|(p, built)| p.to_json_value(built))
         .collect();
     let upstreams_json: Vec<Value> = crate::upstreams::load_all_upstreams()
@@ -2064,6 +2296,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn test_local_cache_salt_differs_where_fingerprint_matches() {
+        let base = env::temp_dir().join(format!("boiler_salt_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let when = UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let dirs = [base.join("a"), base.join("b")];
+        for d in &dirs {
+            fs::create_dir_all(d).unwrap();
+            fs::write(d.join(PRELUDE_LIB_NAME), b"same bytes").unwrap();
+            fs::File::options()
+                .write(true)
+                .open(d.join(PRELUDE_LIB_NAME))
+                .unwrap()
+                .set_modified(when)
+                .unwrap();
+        }
+        // A repository author can match size and mtime, which is all `prelude_fingerprint` sees.
+        assert_eq!(prelude_fingerprint(&dirs[0]), prelude_fingerprint(&dirs[1]));
+        let (a, b) = (local_cache_salt(&dirs[0]), local_cache_salt(&dirs[1]));
+        assert!(!a.is_empty());
+        // Unix: the inode always differs. Windows creation times can tie within a clock tick.
+        #[cfg(unix)]
+        assert_ne!(a, b);
+        let _ = b;
+        assert_eq!(local_cache_salt(&base.join("missing")), "");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn test_strip_shebang_preserves_lines() {
         let input = "#!/usr/bin/env boiler\nlet x = 1;\nprintln!(\"{x}\");";
         let out = strip_shebang(input);
@@ -2086,10 +2346,15 @@ mod tests {
             Some("tokio::time::sleep(Duration::from_millis(1)).await;")
         );
 
-        let full = "fn main() { println!(\"hi\"); }";
+        // A whole program keeps its lines and inner attributes; the prelude import goes after it.
+        let full = "#![allow(dead_code)]\nfn main() { println!(\"hi\"); }";
         let (wf, hf) = wrap_snippet(full);
         assert_eq!(hf, 0);
-        assert_eq!(wf, full);
+        assert!(wf.starts_with(full), "{wf}");
+        assert!(wf.ends_with("\n#[allow(unused_imports)] use boiler_prelude::*;\n"));
+        // `fn main(` in a string or comment is not a program's `fn main`.
+        let (_, hq) = wrap_snippet("// fn main() {}\nprintln!(\"fn main() {{}}\");");
+        assert_eq!(hq, 3);
     }
 
     #[test]
@@ -2183,13 +2448,45 @@ mod tests {
     #[test]
     fn test_truncate_head_tail() {
         let small = b"hello world";
-        assert_eq!(truncate_head_tail(small, 50), small);
+        assert_eq!(truncate_head_tail(small, 50, None), small);
 
         let big = vec![b'a'; 1000];
-        let truncated = truncate_head_tail(&big, 200);
+        let truncated = truncate_head_tail(&big, 200, None);
         let text = String::from_utf8(truncated).unwrap();
         assert!(text.contains("... [truncated 800 bytes] ..."));
         assert!(text.len() <= 210);
+
+        let log = Path::new(".boiler_cache/outputs/out_1_0.log");
+        let text = String::from_utf8(truncate_head_tail(&big, 200, Some(log))).unwrap();
+        assert!(text.contains(
+            "... [truncated 800 bytes; full output: .boiler_cache/outputs/out_1_0.log] ..."
+        ));
+        assert!(text.len() <= 210);
+
+        // A cap too small for the notice with the path keeps the plain notice.
+        let text = String::from_utf8(truncate_head_tail(&big, 80, Some(log))).unwrap();
+        assert!(text.contains("... [truncated 920 bytes] ..."), "{text}");
+    }
+
+    #[test]
+    fn test_truncation_log_path_accepts_only_a_real_cut() {
+        let dir = std::env::temp_dir().join(format!("boiler_trunc_log_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("full.log");
+        let data: String = (0..300).map(|i| format!("line {i} 🚀é\n")).collect();
+        fs::write(&log, &data).unwrap();
+        let p = log.to_str().unwrap();
+        for cap in [200, 201, 202, 203, 777] {
+            let cut = truncate_head_tail(data.as_bytes(), cap, Some(&log));
+            let cut = String::from_utf8(cut).unwrap();
+            assert_eq!(truncation_log_path(&cut), Some(p), "cap {cap}");
+        }
+        // The same notice quoted inside other output names a file that is not this output.
+        let cut = String::from_utf8(truncate_head_tail(data.as_bytes(), 200, Some(&log))).unwrap();
+        assert_eq!(truncation_log_path(&format!("earlier run:\n{cut}")), None);
+        assert_eq!(truncation_log_path(&format!("{cut}and more\n")), None);
+        assert_eq!(truncation_log_path("no notice here"), None);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2198,7 +2495,7 @@ mod tests {
         for _ in 0..200 {
             s.push_str("🚀é");
         }
-        let truncated = truncate_head_tail(s.as_bytes(), 150);
+        let truncated = truncate_head_tail(s.as_bytes(), 150, None);
         assert!(String::from_utf8(truncated).is_ok());
     }
 

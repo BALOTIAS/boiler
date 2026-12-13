@@ -4,6 +4,8 @@ mod heal;
 mod hook;
 mod mcp;
 mod packs;
+#[cfg(target_os = "linux")]
+mod rails_linux;
 mod runner;
 mod setup;
 mod tools;
@@ -200,6 +202,9 @@ fn cmd_run(args: &[String]) -> Result<()> {
         || !py_packages.is_empty()
         || snippet_path.as_deref().is_some_and(|p| p.ends_with(".py"));
     if is_py {
+        if read_only || no_net || dry_run {
+            bail!("--read-only, --no-net and --dry-run are not supported for Python runs");
+        }
         let (code_or_file, is_inline, stdin_data) = if let Some(code) = inline_code {
             (code, true, None)
         } else if let Some(ref p) = snippet_path {
@@ -269,6 +274,9 @@ fn cmd_run(args: &[String]) -> Result<()> {
         None
     };
 
+    let saved_scope = save_as
+        .as_ref()
+        .map(|_| save_scope.unwrap_or(ToolScope::Local));
     let res = if let Some(sock_path) = daemon_sock {
         let mut piped_stdin: Option<Vec<u8>> = None;
         // Slurp stdin for the daemon only when the snippet can read it: agent shells hand us a
@@ -360,6 +368,9 @@ fn cmd_run(args: &[String]) -> Result<()> {
             }
         }
     };
+    if let Some(note) = saved_scope.and_then(tools::trust_note) {
+        eprintln!("{note}");
+    }
 
     if timing {
         eprintln!(
@@ -688,6 +699,9 @@ fn cmd_tool(args: &[String]) -> Result<()> {
                     );
                 }
             }
+            if let Some(note) = tools::trust_note(scope) {
+                eprintln!("{note}");
+            }
             Ok(())
         }
         "list" => {
@@ -725,6 +739,11 @@ fn cmd_tool(args: &[String]) -> Result<()> {
             } else {
                 for t in &items {
                     println!("{}", t.name);
+                }
+            }
+            if items.iter().any(|t| t.scope != ToolScope::Global) {
+                if let Some(note) = tools::trust_note(ToolScope::Local) {
+                    eprintln!("{note}");
                 }
             }
             Ok(())
@@ -890,6 +909,9 @@ fn cmd_tool(args: &[String]) -> Result<()> {
             )?;
             println!("saved `{}` in {} scope", saved.name, saved.scope.as_str());
             println!("{}", crate::tools::rerun_hint(&saved.name));
+            if let Some(note) = tools::trust_note(scope) {
+                eprintln!("{note}");
+            }
             Ok(())
         }
         "promote" => {
@@ -943,6 +965,9 @@ fn cmd_tool(args: &[String]) -> Result<()> {
                 promoted.name,
                 promoted.scope.as_str()
             );
+            if let Some(note) = tools::trust_note(to) {
+                eprintln!("{note}");
+            }
             Ok(())
         }
         "rm" => {
@@ -1216,7 +1241,9 @@ fn specs_total_bytes(specs: &[Value]) -> usize {
     specs
         .iter()
         .filter_map(|s| s.get("path").and_then(|p| p.as_str()))
-        .filter_map(|p| fs::metadata(p).ok().map(|m| m.len() as usize))
+        .filter_map(|p| fs::metadata(p).ok())
+        .filter(|m| m.is_file())
+        .map(|m| m.len() as usize)
         .sum()
 }
 
@@ -1372,8 +1399,8 @@ fn cmd_mem(args: &[String]) -> Result<()> {
                         &cache_root,
                         "mem",
                         "mem:tables",
-                        rendered.len(),
-                        rendered.len(),
+                        0,
+                        Some((rendered.len(), rendered.len())),
                         mem_start.elapsed().as_secs_f64() * 1000.0,
                         true,
                     );
@@ -1387,13 +1414,16 @@ fn cmd_mem(args: &[String]) -> Result<()> {
                         dw.call_mem_req_ext("inspect", None, None, None, None, None, Some(&extra))?;
                     let rendered = serde_json::to_string_pretty(&res)?;
                     println!("{rendered}");
-                    let src_b = fs::metadata(path).map(|m| m.len() as usize).unwrap_or(0);
+                    let src_b = fs::metadata(path)
+                        .ok()
+                        .filter(|m| m.is_file())
+                        .map_or(0, |m| m.len() as usize);
                     compact::record_gain_event(
                         &cache_root,
                         "mem",
                         "mem:inspect",
-                        src_b.max(rendered.len()),
-                        rendered.len(),
+                        src_b,
+                        Some((rendered.len(), rendered.len())),
                         mem_start.elapsed().as_secs_f64() * 1000.0,
                         true,
                     );
@@ -1415,8 +1445,8 @@ fn cmd_mem(args: &[String]) -> Result<()> {
                         &cache_root,
                         "mem",
                         "mem:load",
-                        src_b.max(rendered.len()),
-                        rendered.len(),
+                        src_b,
+                        Some((rendered.len(), rendered.len())),
                         mem_start.elapsed().as_secs_f64() * 1000.0,
                         true,
                     );
@@ -1445,8 +1475,8 @@ fn cmd_mem(args: &[String]) -> Result<()> {
                         &cache_root,
                         "mem",
                         "mem:sql",
-                        src_b.max(out_b),
-                        out_b,
+                        src_b,
+                        Some((out_b, out_b)),
                         mem_start.elapsed().as_secs_f64() * 1000.0,
                         true,
                     );
@@ -1593,16 +1623,14 @@ if let Some(out_path) = env_var("BOILER_MEM_OUT").filter(|s| !s.trim().is_empty(
     if !loaded.is_empty() { obj.insert("loaded".to_string(), Value::Array(loaded)); }
     obj.insert("written_path".to_string(), json!(out_path));
     obj.insert("written_rows".to_string(), json!(n));
+    obj.extend(mem_written_info(&out_path));
     println!("{}", serde_json::to_string_pretty(&Value::Object(obj))?);
     return Ok(());
 }
-let lower = q.trim().to_ascii_lowercase();
-if lower.starts_with("select") || lower.starts_with("pragma") || lower.starts_with("with") || lower.starts_with("explain") || lower.starts_with("values") || lower.contains(" returning ") {
-    let rows = mem_sql_query(&q)?;
-    println!("{}", serde_json::to_string_pretty(&rows)?);
-} else {
-    let n = mem_sql_exec(&q)?;
-    println!("affected={n}");
+let res = mem_sql_run(&q)?;
+match res.get("rows") {
+    Some(rows) => println!("{}", serde_json::to_string_pretty(rows)?),
+    None => println!("affected={}", res["affected"]),
 }"#;
             let src_b = specs_total_bytes(&specs);
             let mut extra_env = vec![
@@ -1648,17 +1676,13 @@ if lower.starts_with("select") || lower.starts_with("pragma") || lower.starts_wi
             print!("{}", res.stdout);
             eprint!("{}", res.stderr);
             if res.exit_code == 0 {
-                let db_bytes = fs::metadata(session_dir.join("mem.db"))
-                    .map(|m| m.len() as usize)
-                    .unwrap_or(0);
                 let out_b = res.stdout.len();
-                let raw_b = src_b.max(db_bytes).max(out_b);
                 compact::record_gain_event(
                     &cache_root,
                     "mem",
                     &format!("mem:{sub}"),
-                    raw_b,
-                    out_b,
+                    src_b,
+                    Some((out_b, out_b)),
                     res.total_ms,
                     res.cache_hit,
                 );
@@ -1696,10 +1720,15 @@ fn cmd_pack(args: &[String]) -> Result<()> {
                 i += 1;
             }
             let items = list_packs(scope)?;
+            let any_inactive = items.iter().any(|(m, _)| !packs::pack_active(m.scope));
             if as_json {
                 let vals: Vec<Value> = items
                     .iter()
-                    .map(|(m, built)| m.to_json_value(*built))
+                    .map(|(m, built)| {
+                        let mut v = m.to_json_value(*built);
+                        v["active"] = Value::Bool(packs::pack_active(m.scope));
+                        v
+                    })
                     .collect();
                 println!("{}", serde_json::to_string_pretty(&vals)?);
             } else if items.is_empty() {
@@ -1719,11 +1748,19 @@ fn cmd_pack(args: &[String]) -> Result<()> {
                         format!(" — {}", m.description)
                     };
                     println!(
-                        "{:<20} [{:<7}] [{status:<7}] ({crates_s}){desc}",
+                        "{:<20} [{:<7}] [{status:<7}] ({crates_s}){desc}{}",
                         m.name,
-                        m.scope.as_str()
+                        m.scope.as_str(),
+                        if packs::pack_active(m.scope) {
+                            ""
+                        } else {
+                            "  (not active)"
+                        }
                     );
                 }
+            }
+            if any_inactive {
+                eprintln!("{}", tools::TRUST_NOTE);
             }
             Ok(())
         }
@@ -1889,6 +1926,9 @@ fn cmd_pack(args: &[String]) -> Result<()> {
                 );
             } else {
                 println!("added pack `{}` ({})", meta.name, meta.scope.as_str());
+            }
+            if !packs::pack_active(meta.scope) {
+                eprintln!("{}", tools::TRUST_NOTE);
             }
             Ok(())
         }
@@ -2065,28 +2105,44 @@ fn cmd_upstream(args: &[String]) -> Result<()> {
                 }
                 i += 1;
             }
+            let inactive = upstreams::inactive_project_upstreams();
             let items: Vec<UpstreamConfig> = load_all_upstreams()
                 .into_values()
+                .chain(inactive.iter().cloned())
                 .filter(|c| scope.map(|s| c.scope == s).unwrap_or(true))
                 .collect();
+            let is_inactive = |c: &UpstreamConfig| {
+                c.scope == UpstreamScope::Project && inactive.iter().any(|i| i.name == c.name)
+            };
             if as_json {
-                let vals: Vec<Value> = items.iter().map(UpstreamConfig::to_summary_json).collect();
+                let vals: Vec<Value> = items
+                    .iter()
+                    .map(|c| {
+                        let mut v = c.to_summary_json();
+                        v["active"] = Value::Bool(!is_inactive(c));
+                        v
+                    })
+                    .collect();
                 println!("{}", serde_json::to_string_pretty(&vals)?);
             } else if items.is_empty() {
                 println!(
                     "(no upstreams configured; use `boiler upstream add ...` or `boiler upstream import --auto`)"
                 );
             } else {
-                for c in items {
+                for c in &items {
                     let s = c.to_summary_json();
                     println!(
-                        "{:<18} [{:<7}] [{:<5}] {}",
+                        "{:<18} [{:<7}] [{:<5}] {}{}",
                         c.name,
                         c.scope.as_str(),
                         c.transport_kind(),
-                        s["target"].as_str().unwrap_or("")
+                        s["target"].as_str().unwrap_or(""),
+                        if is_inactive(c) { "  (not active)" } else { "" }
                     );
                 }
+            }
+            if !inactive.is_empty() {
+                eprintln!("{}", tools::TRUST_NOTE);
             }
             Ok(())
         }
@@ -2287,6 +2343,9 @@ fn cmd_upstream(args: &[String]) -> Result<()> {
             };
             save_upstream(cfg)?;
             println!("added upstream `{name}` ({})", scope.as_str());
+            if scope == UpstreamScope::Project && !tools::workspace_trusted(Path::new(".")) {
+                eprintln!("{}", tools::TRUST_NOTE);
+            }
             Ok(())
         }
         "import" => {
@@ -2965,8 +3024,9 @@ fn cmd_doctor(args: &[String]) -> Result<()> {
                     r.compile_ms, r.exec_ms
                 );
                 if cfg!(target_os = "macos") && r.exec_ms > 80.0 {
-                    detail
-                        .push_str(" (macOS cold binary launch; warm boiler_worker runs in <1 ms)");
+                    detail.push_str(
+                        " (macOS cold binary launch; a warm boiler_worker executes in under 1 ms)",
+                    );
                 }
                 checks.push(DoctorCheck {
                     name: "smoke_run",
@@ -3146,46 +3206,79 @@ fn cmd_gain(args: &[String]) -> Result<()> {
         println!("{}", serde_json::to_string_pretty(&summary)?);
         return Ok(());
     }
+    let f = |k: &str| summary[k].as_f64().unwrap_or(0.0);
     println!(
-        "Boiler savings: calls={} (cache_hit={:.1}%, {:.0} ms total) | raw={} B (~{} tok) | returned={} B (~{} tok) | saved={} B (~{} tok, {:.1}%)",
+        "Output compaction: calls={} | raw={} B (~{} tok) | returned={} B (~{} tok) | saved={} B (~{} tok, {:.1}%)",
         summary["calls"],
-        summary["cache_hit_pct"].as_f64().unwrap_or(0.0),
-        summary["total_duration_ms"].as_f64().unwrap_or(0.0),
         summary["raw_bytes"],
         summary["est_raw_tokens"],
         summary["compact_bytes"],
         summary["est_compact_tokens"],
         summary["saved_bytes"],
         summary["est_tokens_saved"],
-        summary["saved_pct"].as_f64().unwrap_or(0.0)
+        f("saved_pct")
     );
-    if let Some(kinds) = summary["by_kind"].as_array() {
-        if !kinds.is_empty() {
-            println!("By workflow:");
-            for k in kinds {
-                println!(
-                    "  {:<10} calls={:<3} raw={} B -> {} B (saved {:.1}%)",
-                    k["kind"].as_str().unwrap_or("?"),
-                    k["calls"],
+    println!(
+        "Local processing (run/mem/plate, not counted as saved): calls={} | read {} B from files, returned {} B | cache_hit={:.1}% | {:.0} ms total",
+        summary["local_calls"],
+        summary["input_bytes"],
+        summary["local_returned_bytes"],
+        f("cache_hit_pct"),
+        f("total_duration_ms")
+    );
+    if let Some(n) = summary["output_unmeasured_calls"]
+        .as_u64()
+        .filter(|n| *n > 0)
+    {
+        println!(
+            "Output not measured: calls={n} (CLI run/plate printed straight to the terminal), left out of the output totals"
+        );
+    }
+    if let Some(kinds) = summary["by_kind"].as_array().filter(|a| !a.is_empty()) {
+        println!("By workflow:");
+        for k in kinds {
+            let calls = k["calls"].as_u64().unwrap_or(0);
+            let unmeasured = k["output_unmeasured_calls"].as_u64().unwrap_or(0);
+            let output = if unmeasured == calls {
+                "output not measured (printed to the terminal)".to_string()
+            } else {
+                let mut s = format!(
+                    "output {} B -> {} B (saved {:.1}%)",
                     k["raw_bytes"],
                     k["compact_bytes"],
                     k["saved_pct"].as_f64().unwrap_or(0.0)
                 );
-            }
+                if unmeasured > 0 {
+                    s.push_str(&format!(", not measured: calls={unmeasured}"));
+                }
+                s
+            };
+            println!(
+                "  {:<10} calls={:<4} read={} B | {output}",
+                k["kind"].as_str().unwrap_or("?"),
+                calls,
+                k["input_bytes"],
+            );
         }
     }
-    if let Some(arr) = summary["by_command"].as_array() {
-        if !arr.is_empty() {
-            println!("Top commands:");
-            for item in arr.iter().take(12) {
-                println!(
-                    "  {:<24} calls={:<3} saved={} B ({:.1}%)",
-                    item["cmd"].as_str().unwrap_or("?"),
-                    item["calls"],
-                    item["saved_bytes"],
-                    item["saved_pct"].as_f64().unwrap_or(0.0)
-                );
-            }
+    let top: Vec<&Value> = summary["by_command"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|c| c["saved_bytes"].as_u64().unwrap_or(0) > 0)
+        .take(12)
+        .collect();
+    if !top.is_empty() {
+        println!("Top commands by bytes saved:");
+        for item in top {
+            println!(
+                "  {:<24} calls={:<4} saved={} B (~{} tok, {:.1}%)",
+                item["cmd"].as_str().unwrap_or("?"),
+                item["calls"].as_u64().unwrap_or(0),
+                item["saved_bytes"],
+                item["est_tokens_saved"],
+                item["saved_pct"].as_f64().unwrap_or(0.0)
+            );
         }
     }
     Ok(())
@@ -3507,6 +3600,40 @@ fn cmd_watch(args: &[String]) -> Result<()> {
     }
 }
 
+fn cmd_trust(args: &[String]) -> Result<()> {
+    let cwd = env::current_dir()?;
+    match args.first().map(String::as_str) {
+        None | Some("--revoke") => {
+            let grant = args.is_empty();
+            let (root, (plates, ups, packs)) = tools::set_workspace_trust(&cwd, grant)?;
+            if grant {
+                println!("trusted {}", root.display());
+                println!("its {plates} plate(s) are listed as MCP tools, and its {ups} project upstream server(s) and {packs} project pack(s) are used");
+            } else {
+                println!("no longer trusted: {}", root.display());
+                println!("its {plates} plate(s) are not listed as MCP tools, and its {ups} project upstream server(s) and {packs} project pack(s) are not used");
+            }
+        }
+        Some("--status") => {
+            let root = worker::resolve_workspace_root(&cwd);
+            let state = if tools::workspace_trusted(&cwd) {
+                "trusted"
+            } else {
+                "not trusted"
+            };
+            let (plates, ups, packs) = tools::workspace_counts(&root);
+            println!("{}: {state}", root.display());
+            println!(
+                "{plates} plate(s), {ups} project upstream server(s), {packs} project pack(s)"
+            );
+        }
+        Some(other) => bail!(
+            "Unknown argument for `boiler trust`: {other}. Expected no args, --revoke or --status"
+        ),
+    }
+    Ok(())
+}
+
 fn print_help() {
     println!(
         "Boiler (boiler / boil / bl {}) — preheated single-file Rust runner & compounding agent toolbelt\n\n\
@@ -3521,12 +3648,13 @@ fn print_help() {
            boiler plate <list | search | show | catalog | install <src> | save | promote | rm | run | name> [args]  (alias: tool)\n\
            boiler pack <list | show | add | build | export | install | rm> [options]\n\
            boiler upstream <list | search | inspect | add | import | rm | test> [options]\n\
+           boiler trust [--revoke | --status]            (use this workspace's plates as MCP tools, its upstream servers and its packs)\n\
            boiler init [--agents | --claude | --cursor | --codex | --antigravity | --gemini] [--dry-run] [--json]\n\
            boiler state <list | get <k> | set <k> <json> | rm <k> | clear>\n\
            boiler mem [--session <name>] <list | get | set | rm | clear | tables | inspect | load | sql | sessions>\n\
            boiler exec [--raw] [--max-output N] [--] <cmd> [args...]   (run shell command with output compaction)\n\
-           boiler gain [--since 24h|7d] [--json | --reset]              (show tokens/bytes saved across run/mem/plate/exec)\n\
-           boiler hook <status | install [--force] | uninstall | rewrite>  (opt-in Claude Code hook, defers to rtk)\n\
+           boiler gain [--since 24h|7d] [--json | --reset]              (show output bytes saved by compaction, and bytes read from files vs returned by run/mem/plate)\n\
+           boiler hook <status | install [--force] | uninstall | rewrite>  (Claude Code Bash hook; init --agents installs it unless rtk is present)\n\
            boiler daemon <status | start | stop>\n\
            boiler cache <status | clear [--all]>\n\
            boiler docs [query]\n\
@@ -3545,6 +3673,11 @@ fn main() -> Result<()> {
     if args.is_empty() {
         print_help();
         return Ok(());
+    }
+    // Internal: the runner's wrapper for rail-flagged runs. Before anything that might write.
+    #[cfg(target_os = "linux")]
+    if args[0] == "__rails-exec" {
+        rails_linux::rails_exec(&args[1..]);
     }
     update::maybe_prompt(&args);
     match args[0].as_str() {
@@ -3565,6 +3698,7 @@ fn main() -> Result<()> {
         "pack" => cmd_pack(&args[1..]),
         "upstream" => cmd_upstream(&args[1..]),
         "init" => cmd_init(&args[1..]),
+        "trust" => cmd_trust(&args[1..]),
         "state" => cmd_state(&args[1..]),
         "mem" => cmd_mem(&args[1..]),
         "exec" => cmd_exec(&args[1..]),

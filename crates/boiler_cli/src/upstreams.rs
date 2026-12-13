@@ -315,11 +315,14 @@ pub fn check_tool_policy(cfg: &UpstreamConfig, tool: &str) -> Result<()> {
 }
 
 fn load_scope_map(scope: UpstreamScope) -> Result<BTreeMap<String, UpstreamConfig>> {
-    let path = scope.file_path()?;
+    load_map_file(&scope.file_path()?, scope)
+}
+
+fn load_map_file(path: &Path, scope: UpstreamScope) -> Result<BTreeMap<String, UpstreamConfig>> {
     if !path.is_file() {
         return Ok(BTreeMap::new());
     }
-    let raw = fs::read_to_string(&path)
+    let raw = fs::read_to_string(path)
         .with_context(|| format!("failed to read upstreams file {}", path.display()))?;
     if raw.trim().is_empty() {
         return Ok(BTreeMap::new());
@@ -354,12 +357,40 @@ fn write_scope_map(scope: UpstreamScope, map: &BTreeMap<String, UpstreamConfig>)
         obj.insert(k.clone(), cfg.to_json_value());
     }
     let body = json!({ "upstreams": Value::Object(obj) });
+    let ws = crate::tools::workspace_dir_of(&path);
+    let first_write = scope == UpstreamScope::Project
+        && !map.is_empty()
+        && crate::tools::workspace_counts(ws) == (0, 0, 0);
     fs::write(&path, serde_json::to_string_pretty(&body)?)?;
+    if first_write {
+        crate::tools::grant_first_write(ws);
+    }
     Ok(())
 }
 
+/// Project upstream servers defined in `dir/.boiler/upstreams.json`.
+pub fn project_upstream_count(dir: &Path) -> usize {
+    load_map_file(&dir.join(".boiler/upstreams.json"), UpstreamScope::Project)
+        .map(|m| m.len())
+        .unwrap_or(0)
+}
+
+/// Project upstreams held back because the workspace is not trusted (they come with the repo).
+pub fn inactive_project_upstreams() -> Vec<UpstreamConfig> {
+    if crate::tools::workspace_trusted(Path::new(".")) {
+        return Vec::new();
+    }
+    load_scope_map(UpstreamScope::Project)
+        .map(|m| m.into_values().collect())
+        .unwrap_or_default()
+}
+
+/// Upstreams to use: project ones (over global) only in a trusted workspace.
 pub fn load_all_upstreams() -> BTreeMap<String, UpstreamConfig> {
     let mut merged = load_scope_map(UpstreamScope::Global).unwrap_or_default();
+    if !crate::tools::workspace_trusted(Path::new(".")) {
+        return merged;
+    }
     if let Ok(proj) = load_scope_map(UpstreamScope::Project) {
         for (k, v) in proj {
             merged.insert(k, v);
@@ -1067,9 +1098,18 @@ impl UpstreamManager {
         if !self.configs.contains_key(server) {
             self.reload_configs();
         }
-        let cfg = self.configs.get(server).ok_or_else(|| {
-            anyhow!("unknown MCP upstream `{server}` (check `boiler upstream list`)")
-        })?;
+        let Some(cfg) = self.configs.get(server) else {
+            if inactive_project_upstreams()
+                .iter()
+                .any(|c| c.name == server)
+            {
+                bail!("upstream `{server}` is defined in this workspace's .boiler/upstreams.json, which is not used because this workspace is not trusted; a person can enable it by running `boiler trust`");
+            }
+            bail!(
+                "unknown MCP upstream `{server}`; configured: {}",
+                crate::tools::name_choices(self.configs.keys().cloned().collect())
+            );
+        };
         if !self.clients.contains_key(server) {
             let client = UpstreamClient::connect(cfg)?;
             self.clients.insert(server.to_string(), client);
@@ -1162,15 +1202,21 @@ impl UpstreamManager {
 
     pub fn inspect_tool(&mut self, server: &str, tool: &str) -> Result<Value> {
         let tools = self.list_tools(server)?;
+        let mut names = Vec::new();
         for t in tools {
-            if t.get("name").and_then(|v| v.as_str()) == Some(tool) {
+            let name = t.get("name").and_then(|v| v.as_str()).unwrap_or_default();
+            if name == tool {
                 return Ok(json!({
                     "server": server,
                     "tool": t,
                 }));
             }
+            names.push(name.to_string());
         }
-        bail!("tool `{tool}` not found (or blocked by policy) on upstream `{server}`")
+        bail!(
+            "tool `{tool}` not found (or blocked by policy) on upstream `{server}`; available: {}",
+            crate::tools::name_choices(names)
+        )
     }
 
     pub fn call_tool(&mut self, server: &str, tool: &str, arguments: Value) -> Result<Value> {
@@ -1305,7 +1351,7 @@ impl Drop for BridgeServer {
 }
 
 fn write_json_http(mut stream: TcpStream, status_line: &str, body: &Value) {
-    let bytes = truncate_head_tail(body.to_string().as_bytes(), MAX_BRIDGE_BODY_BYTES);
+    let bytes = truncate_head_tail(body.to_string().as_bytes(), MAX_BRIDGE_BODY_BYTES, None);
     let hdr = format!(
         "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         bytes.len()

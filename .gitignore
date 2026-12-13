@@ -3,6 +3,10 @@ target/
 .cargo_home/
 bench/fixtures/
 bench/results.json
+bench/compare_results.json
+bench/run_compare.py
+bench/snippets/
+bench/workloads/*.ts
 bench/phase3_results.json
 dist/
 agent_evals/

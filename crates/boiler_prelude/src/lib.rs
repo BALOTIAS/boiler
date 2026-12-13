@@ -1187,9 +1187,19 @@ pub fn xlsx_rows(path: impl AsRef<Path>, sheet: &str) -> Result<Vec<Vec<String>>
     } else {
         sheet.to_string()
     };
-    let range = wb
-        .worksheet_range(&target)
-        .with_context(|| format!("sheet `{target}` not found in {}", p.display()))?;
+    let range = wb.worksheet_range(&target).with_context(|| {
+        let names = wb.sheet_names();
+        format!(
+            "sheet `{target}` not found in {}; sheets: {}",
+            p.display(),
+            names
+                .iter()
+                .take(20)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    })?;
     if let Ok(meta) = fs::metadata(p) {
         __boiler_record_read(meta.len() as usize);
     }
@@ -1524,14 +1534,17 @@ pub fn decode_bytes(bytes: &[u8], label: &str) -> Result<String> {
 
 /// Read a text file with BOM/encoding auto-detection (UTF-8, UTF-16 BOM, or Windows-1252 fallback).
 pub fn read_text_auto(path: impl AsRef<Path>) -> Result<String> {
-    let bytes = read_bytes(path)?;
-    if let Some((enc, bom_len)) = encoding_rs::Encoding::for_bom(&bytes) {
-        return Ok(enc.decode(&bytes[bom_len..]).0.into_owned());
+    Ok(decode_text_auto(&read_bytes(path)?))
+}
+
+fn decode_text_auto(bytes: &[u8]) -> String {
+    if let Some((enc, bom_len)) = encoding_rs::Encoding::for_bom(bytes) {
+        return enc.decode(&bytes[bom_len..]).0.into_owned();
     }
-    if let Ok(s) = std::str::from_utf8(&bytes) {
-        return Ok(s.to_string());
+    if let Ok(s) = std::str::from_utf8(bytes) {
+        return s.to_string();
     }
-    Ok(encoding_rs::WINDOWS_1252.decode(&bytes).0.into_owned())
+    encoding_rs::WINDOWS_1252.decode(bytes).0.into_owned()
 }
 
 /// Count occurrences of multiple literal patterns across `haystack` in one Aho-Corasick pass.
@@ -2471,7 +2484,88 @@ where
         conn.execute_batch(
             "PRAGMA journal_mode=WAL; PRAGMA synchronous=OFF; PRAGMA mmap_size=268435456;",
         )?;
-        f(&mut conn)
+        // Each CLI call opens a new connection, so the session remembers its ATTACHed databases.
+        let attached = dir.join("attached.json");
+        let notes = reattach_session_dbs(&conn, &attached);
+        let res = f(&mut conn);
+        remember_session_dbs(&conn, &attached);
+        if notes.is_empty() {
+            return res;
+        }
+        let notes = notes.join("\n");
+        match res {
+            Ok(v) => {
+                eprintln!("{notes}");
+                Ok(v)
+            }
+            Err(e) => Err(e.context(notes)),
+        }
+    }
+}
+
+/// Re-attach the databases a disk-backed session remembered (`[alias, absolute path, read-only]`).
+/// A file that is gone is not attached (SQLite would create an empty one); the returned notes name
+/// it, and the session forgets it once this call ends.
+fn reattach_session_dbs(conn: &rusqlite::Connection, list: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read(list)
+        .map_err(anyhow::Error::from)
+        .and_then(|b| Ok(serde_json::from_slice::<Vec<(String, String, bool)>>(&b)?))
+    else {
+        return Vec::new();
+    };
+    let mut notes = Vec::new();
+    for (alias, path, read_only) in entries {
+        if !Path::new(&path).is_file() {
+            notes.push(format!(
+                "attached database `{alias}` ({path}) no longer exists: it is not attached and the session forgets it; ATTACH it again once the file is back"
+            ));
+            continue;
+        }
+        let target = if read_only {
+            let p = path.replace('\\', "/");
+            let p = if p.starts_with('/') {
+                p
+            } else {
+                format!("/{p}")
+            };
+            let p = p
+                .replace('%', "%25")
+                .replace('?', "%3f")
+                .replace('#', "%23");
+            format!("file:{p}?mode=ro")
+        } else {
+            path.clone()
+        };
+        if let Err(e) = conn.execute("ATTACH DATABASE ?1 AS ?2", [&target, &alias]) {
+            notes.push(format!(
+                "could not re-attach database `{alias}` ({path}): {e}; the session forgets it"
+            ));
+        }
+    }
+    notes
+}
+
+/// Save the connection's attached databases (`PRAGMA database_list`, which gives absolute paths)
+/// so the next call re-attaches them. In-memory and temporary attachments are not kept.
+fn remember_session_dbs(conn: &rusqlite::Connection, list: &Path) {
+    let dbs: Vec<(String, String, bool)> = conn
+        .prepare("PRAGMA database_list")
+        .and_then(|mut s| {
+            s.query_map([], |r| Ok((r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(name, file)| name != "main" && name != "temp" && !file.is_empty())
+        .map(|(name, file)| {
+            let ro = conn.is_readonly(name.as_str()).unwrap_or(false);
+            (name, file, ro)
+        })
+        .collect();
+    if dbs.is_empty() {
+        let _ = fs::remove_file(list);
+    } else if let Ok(json) = serde_json::to_vec(&dbs) {
+        let _ = fs::write(list, json);
     }
 }
 
@@ -2496,10 +2590,17 @@ pub fn mem_bytes_get(key: &str) -> Result<Vec<u8>> {
         let guard = worker_kv()
             .lock()
             .map_err(|_| anyhow!("session KV lock poisoned"))?;
-        return guard
-            .get(&k)
-            .cloned()
-            .ok_or_else(|| anyhow!("session key `{k}` not found"));
+        return guard.get(&k).cloned().ok_or_else(|| {
+            let mut keys: Vec<&String> = guard.keys().collect();
+            keys.sort();
+            let keys: Vec<&str> = keys.iter().take(20).map(|s| s.as_str()).collect();
+            let keys = if keys.is_empty() {
+                "none".to_string()
+            } else {
+                keys.join(", ")
+            };
+            anyhow!("session key `{k}` not found; keys: {keys}")
+        });
     }
     let path = mem_session_dir().join("kv").join(format!("{k}.bin"));
     read_bytes(path)
@@ -2597,10 +2698,54 @@ pub fn mem_sql_exec(sql: &str) -> Result<usize> {
     with_mem_conn(|conn| {
         let before = conn.total_changes();
         conn.execute_batch(sql)
-            .map_err(|e| sql_error(conn, "mem_sql_exec", e))?;
+            .map_err(|e| sql_error(conn, "mem_sql_exec", sql, e))?;
         let after = conn.total_changes();
         Ok(after.saturating_sub(before) as usize)
     })
+}
+
+/// `boiler mem sql` / MCP `boiler_mem`: run `sql` statement by statement, split by SQLite itself
+/// (a `;` inside a string literal, comment or trigger body stays in its statement). Returns
+/// `{"rows": [...]}` from the last statement that produces a result set, or `{"affected": n}`
+/// (rows changed by the whole batch) when no statement does.
+#[doc(hidden)]
+pub fn mem_sql_run(sql: &str) -> Result<Value> {
+    use rusqlite::fallible_iterator::FallibleIterator;
+    let mut wrote = false;
+    let res = with_mem_conn(|conn| {
+        let conn: &rusqlite::Connection = conn;
+        let err = |e| sql_error(conn, "mem sql", sql, e);
+        let before = conn.total_changes();
+        let mut last_rows = None;
+        let mut batch = rusqlite::Batch::new(conn, sql);
+        while let Some(mut stmt) = batch.next().map_err(err)? {
+            wrote |= !stmt.readonly();
+            if stmt.column_count() == 0 {
+                stmt.execute([]).map_err(err)?;
+                continue;
+            }
+            let cols: Vec<String> = stmt.column_names().map(str::to_string).collect();
+            let mut out = Vec::new();
+            let mut rows = stmt.query([]).map_err(err)?;
+            while let Some(row) = rows.next().map_err(err)? {
+                let mut obj = serde_json::Map::with_capacity(cols.len());
+                for (idx, name) in cols.iter().enumerate() {
+                    obj.insert(name.clone(), sqlite_val_to_json(row.get_ref(idx)?));
+                }
+                out.push(Value::Object(obj));
+            }
+            last_rows = Some(out);
+        }
+        Ok(match last_rows {
+            Some(rows) => serde_json::json!({ "rows": rows }),
+            None => serde_json::json!({ "affected": conn.total_changes().saturating_sub(before) }),
+        })
+    });
+    // A write may replace a table loaded from a file, so the next load re-reads it.
+    if wrote {
+        clear_loaded_file_cache();
+    }
+    res
 }
 
 fn sqlite_val_to_json(v: rusqlite::types::ValueRef<'_>) -> Value {
@@ -2617,10 +2762,28 @@ fn sqlite_val_to_json(v: rusqlite::types::ValueRef<'_>) -> Value {
     }
 }
 
-/// `{what} failed: <SQLite reason>`, plus every table with its columns when a table or column is unknown.
-fn sql_error(conn: &rusqlite::Connection, what: &str, e: rusqlite::Error) -> anyhow::Error {
-    let reason = e.to_string();
+/// `{what} failed: <SQLite reason>`, then the statement (cut at 300 chars), plus every table with
+/// its columns when a table or column is unknown.
+fn sql_error(
+    conn: &rusqlite::Connection,
+    what: &str,
+    sql: &str,
+    e: rusqlite::Error,
+) -> anyhow::Error {
+    // A prepare error names the failing statement itself (one statement of a batch).
+    let (reason, sql) = match &e {
+        rusqlite::Error::SqlInputError {
+            msg, sql, offset, ..
+        } => (format!("{msg} at offset {offset}"), sql.as_str()),
+        _ => (e.to_string(), sql),
+    };
     let mut msg = format!("{what} failed: {reason}");
+    if reason.contains("aggregate functions are not allowed in the GROUP BY")
+        && regex_cached(r"(?i)\bGROUP\s+BY\s+\d").is_ok_and(|re| re.is_match(sql))
+    {
+        msg.push_str(" (`GROUP BY n` means the n-th select column, which here is an aggregate)");
+    }
+    msg.push_str(&format!("\nsql: {}", cut_chars(sql.trim(), 300)));
     if reason.contains("no such table") || reason.contains("no such column") {
         let names: Vec<String> = conn
             .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
@@ -2647,13 +2810,12 @@ fn sql_error(conn: &rusqlite::Connection, what: &str, e: rusqlite::Error) -> any
 /// Run a SQL query against the live session SQLite database and return rows as JSON objects.
 pub fn mem_sql_query(sql: &str) -> Result<Vec<Value>> {
     with_mem_conn(|conn| {
-        let mut stmt = conn
-            .prepare(sql)
-            .map_err(|e| sql_error(conn, "mem_sql_query prepare", e))?;
+        let err = |e| sql_error(conn, "mem_sql_query", sql, e);
+        let mut stmt = conn.prepare(sql).map_err(err)?;
         let col_names: Vec<String> = stmt.column_names().map(str::to_string).collect();
         let mut rows_out = Vec::new();
-        let mut rows = stmt.query([]).context("mem_sql_query execution failed")?;
-        while let Some(row) = rows.next()? {
+        let mut rows = stmt.query([]).map_err(err)?;
+        while let Some(row) = rows.next().map_err(err)? {
             let mut obj = serde_json::Map::with_capacity(col_names.len());
             for (idx, name) in col_names.iter().enumerate() {
                 let val_ref = row.get_ref(idx)?;
@@ -2792,21 +2954,7 @@ fn mem_sql_load_csv_filtered(
         .extension()
         .and_then(|s| s.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("tsv"));
-    let rows: Vec<Vec<String>> = if is_tsv {
-        let mut rdr = csv::ReaderBuilder::new()
-            .delimiter(b'\t')
-            .has_headers(false)
-            .flexible(true)
-            .from_reader(text.as_bytes());
-        let mut out = Vec::new();
-        for rec in rdr.records() {
-            let rec = rec.context("invalid TSV row")?;
-            out.push(rec.iter().map(str::to_string).collect());
-        }
-        out
-    } else {
-        csv_rows(&text)
-    };
+    let rows = parse_delimited(&text, is_tsv)?;
     if rows.is_empty() {
         bail!("CSV/TSV file is empty");
     }
@@ -2822,6 +2970,24 @@ fn mem_sql_load_csv_filtered(
     } else {
         insert_tabular_rows(table, &cols, &rows[1..])
     }
+}
+
+/// CSV (`csv_rows`) or TSV rows, header included, as the SQL loader reads them.
+fn parse_delimited(text: &str, is_tsv: bool) -> Result<Vec<Vec<String>>> {
+    if !is_tsv {
+        return Ok(csv_rows(text));
+    }
+    let mut rdr = csv::ReaderBuilder::new()
+        .delimiter(b'\t')
+        .has_headers(false)
+        .flexible(true)
+        .from_reader(text.as_bytes());
+    let mut out = Vec::new();
+    for rec in rdr.records() {
+        let rec = rec.context("invalid TSV row")?;
+        out.push(rec.iter().map(str::to_string).collect());
+    }
+    Ok(out)
 }
 
 fn json_to_rusqlite_value(v: &Value) -> rusqlite::types::Value {
@@ -3332,12 +3498,14 @@ fn mem_sql_load_pptx(table: &str, spec: &str) -> Result<usize> {
     let rows: Result<Vec<Vec<rusqlite::types::Value>>> = files
         .par_iter()
         .map(|p| {
-            let slides_vec = pptx_slides(p)?;
+            let slides_vec = pptx_read(p, true)?;
             let slide_count = slides_vec.len() as i64;
-            let content = slides_vec
+            let content = pptx_format(&slides_vec, false);
+            let notes = slides_vec
                 .iter()
                 .enumerate()
-                .map(|(i, s)| format!("--- Slide {} ---\n{}", i + 1, s))
+                .filter(|(_, (_, n))| !n.is_empty())
+                .map(|(i, (_, n))| format!("--- Slide {} notes ---\n{}", i + 1, n))
                 .collect::<Vec<_>>()
                 .join("\n\n");
             let bytes = fs::metadata(p)
@@ -3354,13 +3522,14 @@ fn mem_sql_load_pptx(table: &str, spec: &str) -> Result<usize> {
                 rusqlite::types::Value::Integer(slide_count),
                 rusqlite::types::Value::Integer(bytes),
                 rusqlite::types::Value::Text(content),
+                rusqlite::types::Value::Text(notes),
             ])
         })
         .collect();
     let rows = rows?;
     bulk_insert_sqlite_rows(
         table,
-        &["path", "name", "slides", "bytes", "content"],
+        &["path", "name", "slides", "bytes", "content", "notes"],
         &rows,
     )
 }
@@ -3513,11 +3682,16 @@ fn load_file_with_opts(
             insert_json_objects(table, &maps)
         }
         other => bail!(
-            "unsupported SQL load extension `.{other}` for `{}` (expected jsonl, ndjson, csv, tsv, xlsx, xls, ods, json, fs:, or text:)",
+            "unsupported SQL load extension `.{other}` for `{}` (expected one of: {SQL_LOAD_SOURCES})",
             path.display()
         ),
     }
 }
+
+/// Every extension `load_file_with_opts` matches and every prefix `mem_sql_load_file` strips;
+/// `test_sql_load_sources_listed` fails when one is missing.
+const SQL_LOAD_SOURCES: &str =
+    "jsonl, ndjson, csv, tsv, xlsx, xls, ods, json, fs:, text:, pdf:, docx:, pptx:, logs:, env:";
 
 fn load_file_with_sheet(table: &str, path: &Path, sheet: Option<&str>) -> Result<usize> {
     load_file_with_opts(table, path, sheet, None)
@@ -3799,13 +3973,10 @@ pub fn mem_sql_write_query_opts(
         .unwrap_or_default();
 
     with_mem_conn(|conn| {
-        let mut stmt = conn
-            .prepare(sql)
-            .map_err(|e| sql_error(conn, "mem_sql_write_query prepare", e))?;
+        let err = |e| sql_error(conn, "mem_sql_write_query", sql, e);
+        let mut stmt = conn.prepare(sql).map_err(err)?;
         let col_names: Vec<String> = stmt.column_names().map(str::to_string).collect();
-        let mut rows = stmt
-            .query([])
-            .context("mem_sql_write_query execution failed")?;
+        let mut rows = stmt.query([]).map_err(err)?;
 
         let mut count = 0usize;
         match ext.as_str() {
@@ -3814,7 +3985,7 @@ pub fn mem_sql_write_query_opts(
                     bail!("SVG bar chart query must return at least 2 columns (label, value)");
                 }
                 let mut items = Vec::new();
-                while let Some(row) = rows.next()? {
+                while let Some(row) = rows.next().map_err(err)? {
                     let label = sqlite_val_to_csv_cell(row.get_ref(0)?);
                     let val = sqlite_val_to_f64(row.get_ref(1)?).unwrap_or(0.0);
                     items.push((label, val));
@@ -3832,7 +4003,7 @@ pub fn mem_sql_write_query_opts(
                 let file = fs::File::create(out)
                     .with_context(|| format!("failed to create {}", out.display()))?;
                 let mut w = BufWriter::new(file);
-                while let Some(row) = rows.next()? {
+                while let Some(row) = rows.next().map_err(err)? {
                     let mut obj = serde_json::Map::with_capacity(col_names.len());
                     for (idx, name) in col_names.iter().enumerate() {
                         obj.insert(name.clone(), sqlite_val_to_json(row.get_ref(idx)?));
@@ -3849,7 +4020,7 @@ pub fn mem_sql_write_query_opts(
                 let mut wtr = csv::Writer::from_writer(BufWriter::new(file));
                 wtr.write_record(&col_names)?;
                 let mut cells = Vec::with_capacity(col_names.len());
-                while let Some(row) = rows.next()? {
+                while let Some(row) = rows.next().map_err(err)? {
                     cells.clear();
                     for idx in 0..col_names.len() {
                         cells.push(sqlite_val_to_csv_cell(row.get_ref(idx)?));
@@ -3861,7 +4032,7 @@ pub fn mem_sql_write_query_opts(
             }
             _ => {
                 let mut rows_out = Vec::new();
-                while let Some(row) = rows.next()? {
+                while let Some(row) = rows.next().map_err(err)? {
                     let mut obj = serde_json::Map::with_capacity(col_names.len());
                     for (idx, name) in col_names.iter().enumerate() {
                         obj.insert(name.clone(), sqlite_val_to_json(row.get_ref(idx)?));
@@ -3881,71 +4052,417 @@ pub fn mem_sql_write_query_opts(
     })
 }
 
+/// JSON that keeps object key order: the prelude's `Value` sorts keys, and a `queries` report
+/// keeps the order the queries, the selected columns and `json_object(...)` keys were written in.
+// ponytail: separate from `Value` because serde_json's `preserve_order` made JSON-heavy snippets
+// 8 to 19% slower; switch to `Value` if that feature ever gets cheap.
+enum OrderedJson {
+    Leaf(Value),
+    Arr(Vec<OrderedJson>),
+    Obj(Vec<(String, OrderedJson)>),
+}
+
+impl Serialize for OrderedJson {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::{SerializeMap, SerializeSeq};
+        match self {
+            OrderedJson::Leaf(v) => v.serialize(s),
+            OrderedJson::Arr(items) => {
+                let mut seq = s.serialize_seq(Some(items.len()))?;
+                for it in items {
+                    seq.serialize_element(it)?;
+                }
+                seq.end()
+            }
+            OrderedJson::Obj(pairs) => {
+                let mut map = s.serialize_map(Some(pairs.len()))?;
+                for (k, v) in pairs {
+                    map.serialize_entry(k, v)?;
+                }
+                map.end()
+            }
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for OrderedJson {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = OrderedJson;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("JSON")
+            }
+            fn visit_bool<E>(self, b: bool) -> std::result::Result<OrderedJson, E> {
+                Ok(OrderedJson::Leaf(Value::Bool(b)))
+            }
+            fn visit_i64<E>(self, n: i64) -> std::result::Result<OrderedJson, E> {
+                Ok(OrderedJson::Leaf(n.into()))
+            }
+            fn visit_u64<E>(self, n: u64) -> std::result::Result<OrderedJson, E> {
+                Ok(OrderedJson::Leaf(n.into()))
+            }
+            fn visit_f64<E>(self, n: f64) -> std::result::Result<OrderedJson, E> {
+                Ok(OrderedJson::Leaf(n.into()))
+            }
+            fn visit_str<E>(self, s: &str) -> std::result::Result<OrderedJson, E> {
+                Ok(OrderedJson::Leaf(Value::String(s.to_string())))
+            }
+            fn visit_unit<E>(self) -> std::result::Result<OrderedJson, E> {
+                Ok(OrderedJson::Leaf(Value::Null))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut a: A,
+            ) -> std::result::Result<OrderedJson, A::Error> {
+                let mut items = Vec::new();
+                while let Some(it) = a.next_element()? {
+                    items.push(it);
+                }
+                Ok(OrderedJson::Arr(items))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut a: A,
+            ) -> std::result::Result<OrderedJson, A::Error> {
+                let mut pairs = Vec::new();
+                while let Some(kv) = a.next_entry()? {
+                    pairs.push(kv);
+                }
+                Ok(OrderedJson::Obj(pairs))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+/// Run named queries in the given order. Each query fails on its own: the others still run, and
+/// its error is reported under `errors`. Errors only when every query failed, or when `out_path`
+/// is set and any query failed (no report with holes is written). `max_rows > 0` caps each
+/// query's rows (`truncated` plus `total_rows` per capped query); a written report is never capped.
+/// Returns compact JSON text, so the order survives the trip back through `Value`-based callers.
 #[doc(hidden)]
 pub fn mem_sql_run_queries(
-    queries: &BTreeMap<String, String>,
+    queries: &[(String, String)],
     flatten_single_col: bool,
     out_path: Option<&Path>,
-) -> Result<Value> {
-    let (assembled, counts) = with_mem_conn(|conn| {
-        let mut assembled = serde_json::Map::with_capacity(queries.len());
-        let mut counts = serde_json::Map::with_capacity(queries.len());
+    max_rows: usize,
+) -> Result<String> {
+    use OrderedJson::{Arr, Leaf};
+    let max_rows = if out_path.is_some() { 0 } else { max_rows };
+    let (assembled, counts, errors, capped) = with_mem_conn(|conn| {
+        let (mut assembled, mut counts, mut errors, mut capped) = (vec![], vec![], vec![], vec![]);
         for (key, sql) in queries {
-            let mut stmt = conn
-                .prepare(sql)
-                .map_err(|e| sql_error(conn, &format!("query `{key}` prepare"), e))?;
-            let col_names: Vec<String> = stmt.column_names().map(str::to_string).collect();
-            let mut rows = stmt
-                .query([])
-                .with_context(|| format!("query `{key}` execution failed"))?;
-            let mut arr = Vec::new();
-            if flatten_single_col && col_names.len() == 1 {
-                while let Some(row) = rows.next()? {
-                    arr.push(sqlite_val_to_json(row.get_ref(0)?));
-                }
-            } else {
-                while let Some(row) = rows.next()? {
-                    let mut obj = serde_json::Map::with_capacity(col_names.len());
-                    for (idx, name) in col_names.iter().enumerate() {
-                        obj.insert(name.clone(), sqlite_val_to_json(row.get_ref(idx)?));
+            let run = || -> Result<(OrderedJson, usize)> {
+                let err = |e| sql_error(conn, &format!("query `{key}`"), sql, e);
+                let mut stmt = conn.prepare(sql).map_err(err)?;
+                let col_names: Vec<String> = stmt.column_names().map(str::to_string).collect();
+                let one_col = flatten_single_col && col_names.len() == 1;
+                let mut rows = stmt.query([]).map_err(err)?;
+                let mut arr = Vec::new();
+                while let Some(row) = rows.next().map_err(err)? {
+                    if one_col {
+                        arr.push(Leaf(sqlite_val_to_json(row.get_ref(0)?)));
+                    } else {
+                        let mut obj = Vec::with_capacity(col_names.len());
+                        for (idx, name) in col_names.iter().enumerate() {
+                            obj.push((name.clone(), Leaf(sqlite_val_to_json(row.get_ref(idx)?))));
+                        }
+                        arr.push(OrderedJson::Obj(obj));
                     }
-                    arr.push(Value::Object(obj));
                 }
-            }
-            counts.insert(key.clone(), serde_json::json!(arr.len()));
-            // One row, one column holding JSON object/array text (e.g. json_group_object): emit it parsed.
-            let parsed = match arr.as_slice() {
-                [Value::String(s)] if flatten_single_col && col_names.len() == 1 => {
-                    serde_json::from_str::<Value>(s)
-                        .ok()
-                        .filter(|v| v.is_object() || v.is_array())
-                }
-                _ => None,
+                let n = arr.len();
+                // One row, one TEXT column: JSON object/array text (json_group_object) comes back
+                // parsed, and so does any JSON value when the SQL calls a JSON function
+                // (`json(round(x, 1))`, `json_quote(name)`). A plain `SELECT 123` stays `[123]`.
+                let parsed = match arr.as_slice() {
+                    [Leaf(Value::String(s))] if one_col => {
+                        serde_json::from_str::<OrderedJson>(s).ok().filter(|v| {
+                            !matches!(v, Leaf(_)) || sql.to_ascii_lowercase().contains("json")
+                        })
+                    }
+                    _ => None,
+                };
+                Ok((parsed.unwrap_or(Arr(arr)), n))
             };
-            assembled.insert(key.clone(), parsed.unwrap_or(Value::Array(arr)));
+            match run() {
+                Ok((mut val, n)) => {
+                    if let Arr(rows) = &mut val {
+                        if max_rows > 0 && rows.len() > max_rows {
+                            rows.truncate(max_rows);
+                            capped.push((key.clone(), Leaf(n.into())));
+                        }
+                    }
+                    counts.push((key.clone(), Leaf(n.into())));
+                    assembled.push((key.clone(), val));
+                }
+                Err(e) => errors.push((key.clone(), format!("{e:#}"))),
+            }
         }
-        Ok((assembled, counts))
+        Ok((assembled, counts, errors, capped))
     })?;
 
-    if let Some(out) = out_path {
+    if !errors.is_empty() && (assembled.is_empty() || out_path.is_some()) {
+        let mut msg = match out_path {
+            Some(out) => format!(
+                "{} not written: {} of {} queries failed",
+                out.display(),
+                errors.len(),
+                queries.len()
+            ),
+            None => format!("all {} queries failed", queries.len()),
+        };
+        for (_, e) in &errors {
+            msg.push_str(&format!("\n- {e}"));
+        }
+        bail!(msg);
+    }
+
+    let res = if let Some(out) = out_path {
         if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
             fs::create_dir_all(parent)?;
         }
         let file =
             fs::File::create(out).with_context(|| format!("failed to create {}", out.display()))?;
         let mut w = BufWriter::new(file);
-        serde_json::to_writer_pretty(&mut w, &Value::Object(assembled))?;
+        serde_json::to_writer_pretty(&mut w, &OrderedJson::Obj(assembled))?;
         w.write_all(b"\n")?;
         w.flush()?;
-        Ok(serde_json::json!({
-            "written_path": out.to_string_lossy(),
-            "counts": Value::Object(counts),
-        }))
+        let mut res = vec![
+            ("written_path".into(), Leaf(out.to_string_lossy().into())),
+            ("counts".into(), OrderedJson::Obj(counts)),
+        ];
+        res.extend(mem_written_info(out).into_iter().map(|(k, v)| (k, Leaf(v))));
+        OrderedJson::Obj(res)
     } else {
-        Ok(serde_json::json!({
-            "results": Value::Object(assembled),
-        }))
+        let mut res = Vec::new();
+        if !errors.is_empty() {
+            let errs = errors
+                .into_iter()
+                .map(|(k, e)| (k, Leaf(e.into())))
+                .collect();
+            res.push(("errors".into(), OrderedJson::Obj(errs)));
+        }
+        res.push(("results".into(), OrderedJson::Obj(assembled)));
+        if !capped.is_empty() {
+            res.push(("truncated".into(), Leaf(true.into())));
+            res.push(("total_rows".into(), OrderedJson::Obj(capped)));
+        }
+        OrderedJson::Obj(res)
+    };
+    Ok(serde_json::to_string(&res)?)
+}
+
+/// `bytes` of a file `out=` just wrote and, unless it is SVG or binary, a `preview`: the whole
+/// text up to 1500 bytes, else the first ~1000 bytes and the total size.
+#[doc(hidden)]
+pub fn mem_written_info(path: impl AsRef<Path>) -> serde_json::Map<String, Value> {
+    let p = path.as_ref();
+    let mut info = serde_json::Map::new();
+    let Ok(bytes) = fs::metadata(p).map(|m| m.len()) else {
+        return info;
+    };
+    info.insert("bytes".into(), json!(bytes));
+    let whole = bytes <= 1500;
+    let svg = p.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg"));
+    let mut head = Vec::new();
+    let read = fs::File::open(p).and_then(|f| {
+        f.take(if whole { 1500 } else { 1000 })
+            .read_to_end(&mut head)
+    });
+    if svg || read.is_err() {
+        return info;
     }
+    let text = match std::str::from_utf8(&head) {
+        Ok(s) => s,
+        // The cut split a char: keep what comes before it.
+        Err(e) if !whole && e.error_len().is_none() => {
+            std::str::from_utf8(&head[..e.valid_up_to()]).unwrap_or_default()
+        }
+        Err(_) => return info,
+    };
+    if text.contains('\0') {
+        return info;
+    }
+    let preview = if whole {
+        text.to_string()
+    } else {
+        format!("{text}...[first {} of {bytes} bytes]", text.len())
+    };
+    info.insert("preview".into(), json!(preview));
+    info
+}
+
+// ponytail: a file past this size is profiled on its first rows only (`whole_file: false`).
+const PROFILE_MAX_BYTES: usize = 2 << 20;
+const PROFILE_MAX_COLS: usize = 40;
+const PROFILE_MAX_VALUES: usize = 12;
+const PROFILE_VALUE_CHARS: usize = 40;
+const SAMPLE_VALUE_CHARS: usize = 200;
+
+/// `s` cut to `max` chars, with a marker naming how many chars were dropped.
+fn cut_chars(s: &str, max: usize) -> String {
+    match s.char_indices().nth(max) {
+        Some((i, _)) => format!("{}...[+{} chars]", &s[..i], s[i..].chars().count()),
+        None => s.to_string(),
+    }
+}
+
+/// A sample row with each long cell cut; a long nested cell becomes its cut JSON text.
+fn cap_sample(row: Value) -> Value {
+    let cell = |v: Value| match v {
+        Value::String(s) => Value::String(cut_chars(&s, SAMPLE_VALUE_CHARS)),
+        Value::Array(_) | Value::Object(_) => {
+            let text = v.to_string();
+            if text.chars().count() > SAMPLE_VALUE_CHARS {
+                Value::String(cut_chars(&text, SAMPLE_VALUE_CHARS))
+            } else {
+                v
+            }
+        }
+        other => other,
+    };
+    match row {
+        Value::Object(m) => Value::Object(m.into_iter().map(|(k, v)| (k, cell(v))).collect()),
+        Value::Array(a) => Value::Array(a.into_iter().map(cell).collect()),
+        other => cell(other),
+    }
+}
+
+/// A loaded SQLite value as a profile key (SQLite counts 2 and 2.0 as one distinct value).
+#[derive(PartialEq, Eq, Hash)]
+enum ProfKey {
+    Int(i64),
+    Real(u64),
+    Text(String),
+}
+
+impl ProfKey {
+    fn num(&self) -> f64 {
+        match self {
+            ProfKey::Int(i) => *i as f64,
+            ProfKey::Real(b) => f64::from_bits(*b),
+            ProfKey::Text(_) => f64::NAN,
+        }
+    }
+    fn to_json(&self) -> Value {
+        match self {
+            ProfKey::Int(i) => json!(i),
+            ProfKey::Real(b) => json!(f64::from_bits(*b)),
+            ProfKey::Text(s) => json!(cut_chars(s, PROFILE_VALUE_CHARS)),
+        }
+    }
+}
+
+/// SQLite's order for `min()`/`max()`: numbers before text, text by bytes.
+fn sql_order(a: &ProfKey, b: &ProfKey) -> std::cmp::Ordering {
+    use std::cmp::Ordering::{Greater, Less};
+    match (a, b) {
+        (ProfKey::Text(x), ProfKey::Text(y)) => x.cmp(y),
+        (ProfKey::Text(_), _) => Greater,
+        (_, ProfKey::Text(_)) => Less,
+        _ => a.num().total_cmp(&b.num()),
+    }
+}
+
+#[derive(Default)]
+struct ColStats {
+    types: BTreeMap<&'static str, usize>,
+    empty: usize,
+    counts: HashMap<ProfKey, usize>,
+}
+
+impl ColStats {
+    fn add(&mut self, v: rusqlite::types::Value) {
+        use rusqlite::types::Value as S;
+        let (ty, key) = match v {
+            S::Integer(i) => ("integer", ProfKey::Int(i)),
+            S::Real(f) if f.fract() == 0.0 && f.abs() < 9e15 => ("real", ProfKey::Int(f as i64)),
+            S::Real(f) => ("real", ProfKey::Real(f.to_bits())),
+            S::Text(s) => ("text", ProfKey::Text(s)),
+            S::Null | S::Blob(_) => return, // nulls are counted from the row count; loaders store no blobs
+        };
+        *self.types.entry(ty).or_default() += 1;
+        self.empty += usize::from(matches!(&key, ProfKey::Text(s) if s.is_empty()));
+        *self.counts.entry(key).or_default() += 1;
+    }
+}
+
+/// Per-column profile of `rows` rows: the types `typeof()` gives after a load, null or empty
+/// count, distinct count, and each value with its count when few, else min and max.
+fn column_profile(names: &[String], stats: Vec<ColStats>, rows: usize, whole_file: bool) -> Value {
+    let mut cols = serde_json::Map::new();
+    let left_out = names.len() - stats.len();
+    for (name, st) in names.iter().zip(stats) {
+        let typed: usize = st.types.values().sum();
+        let mut c = json!({
+            "types": st.types,
+            "null_or_empty": rows - typed + st.empty,
+            "distinct": st.counts.len(),
+        });
+        let mut vals: Vec<(ProfKey, usize)> = st.counts.into_iter().collect();
+        if vals.len() <= PROFILE_MAX_VALUES {
+            vals.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| sql_order(&a.0, &b.0)));
+            c["values"] = vals.iter().map(|(k, n)| json!([k.to_json(), n])).collect();
+        } else {
+            let keys = || vals.iter().map(|v| &v.0);
+            c["min"] = keys()
+                .min_by(|a, b| sql_order(a, b))
+                .map(ProfKey::to_json)
+                .into();
+            c["max"] = keys()
+                .max_by(|a, b| sql_order(a, b))
+                .map(ProfKey::to_json)
+                .into();
+        }
+        cols.insert(name.clone(), c);
+    }
+    let mut out = json!({ "rows": rows, "whole_file": whole_file, "columns": cols });
+    if left_out > 0 {
+        out["columns_left_out"] = json!(left_out);
+    }
+    out
+}
+
+/// Profile of header + data rows as `insert_tabular_rows` stores them (CSV, TSV, sheets).
+fn tabular_profile(rows: &[Vec<String>], whole_file: bool) -> Option<Value> {
+    let (header, data) = rows.split_first()?;
+    let names = sanitize_sql_columns(header);
+    let mut stats: Vec<ColStats> = (0..names.len().min(PROFILE_MAX_COLS))
+        .map(|_| ColStats::default())
+        .collect();
+    for row in data {
+        for (i, st) in stats.iter_mut().enumerate() {
+            st.add(parse_csv_cell_value(row.get(i).map_or("", String::as_str)));
+        }
+    }
+    Some(column_profile(&names, stats, data.len(), whole_file))
+}
+
+/// Profile of JSON objects as `insert_json_objects` stores them (a column per key, sorted).
+fn objects_profile(maps: &[&serde_json::Map<String, Value>], whole_file: bool) -> Value {
+    let names: Vec<String> = maps
+        .iter()
+        .flat_map(|m| m.keys())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .cloned()
+        .collect();
+    let idx: HashMap<&str, usize> = names
+        .iter()
+        .take(PROFILE_MAX_COLS)
+        .enumerate()
+        .map(|(i, n)| (n.as_str(), i))
+        .collect();
+    let mut stats: Vec<ColStats> = (0..idx.len()).map(|_| ColStats::default()).collect();
+    for m in maps {
+        for (k, v) in m.iter() {
+            if let Some(&i) = idx.get(k.as_str()) {
+                stats[i].add(json_to_rusqlite_value(v));
+            }
+        }
+    }
+    column_profile(&names, stats, maps.len(), whole_file)
 }
 
 fn inspect_single_file(p: &Path) -> Value {
@@ -3976,10 +4493,30 @@ fn inspect_single_file(p: &Path) -> Value {
                             let keys: Vec<String> = obj.keys().cloned().collect();
                             info.insert("keys".to_string(), serde_json::json!(keys));
                         }
-                        sample.push(v);
+                        sample.push(cap_sample(v));
                     }
                 }
                 info.insert("sample".to_string(), Value::Array(sample));
+                let mut budget = 0;
+                let head = lines
+                    .iter()
+                    .take_while(|l| {
+                        budget += l.len() + 1;
+                        budget <= PROFILE_MAX_BYTES
+                    })
+                    .count();
+                let maps: Vec<serde_json::Map<String, Value>> = lines[..head]
+                    .par_iter()
+                    .filter_map(|l| match serde_json::from_slice(l) {
+                        Ok(Value::Object(m)) => Some(m),
+                        _ => None,
+                    })
+                    .collect();
+                let refs: Vec<&serde_json::Map<String, Value>> = maps.iter().collect();
+                info.insert(
+                    "profile".to_string(),
+                    objects_profile(&refs, head == lines.len()),
+                );
             }
         }
         "csv" | "tsv" => {
@@ -3998,10 +4535,11 @@ fn inspect_single_file(p: &Path) -> Value {
                     let delim = if ext == "tsv" { '\t' } else { ',' };
                     let cols: Vec<String> = lines_buf[0].split(delim).map(str::to_string).collect();
                     info.insert("columns".to_string(), serde_json::json!(cols));
-                    info.insert(
-                        "sample_lines".to_string(),
-                        serde_json::json!(&lines_buf[1..]),
-                    );
+                    let samples: Vec<String> = lines_buf[1..]
+                        .iter()
+                        .map(|l| cut_chars(l, 2 * SAMPLE_VALUE_CHARS))
+                        .collect();
+                    info.insert("sample_lines".to_string(), serde_json::json!(samples));
                 }
                 if let Ok(mm) = mmap_file(p) {
                     let line_count = mm[..].iter().filter(|&&b| b == b'\n').count();
@@ -4009,6 +4547,21 @@ fn inspect_single_file(p: &Path) -> Value {
                         "approx_rows".to_string(),
                         serde_json::json!(line_count.saturating_sub(1)),
                     );
+                    let whole = mm.len() <= PROFILE_MAX_BYTES;
+                    let head = if whole {
+                        &mm[..]
+                    } else {
+                        let cut = mm[..PROFILE_MAX_BYTES].iter().rposition(|&b| b == b'\n');
+                        &mm[..cut.map_or(0, |i| i + 1)]
+                    };
+                    if let Ok(mut rows) = parse_delimited(&decode_text_auto(head), ext == "tsv") {
+                        if !whole && rows.len() > 1 {
+                            rows.pop(); // the cut may split the last row
+                        }
+                        if let Some(profile) = tabular_profile(&rows, whole) {
+                            info.insert("profile".to_string(), profile);
+                        }
+                    }
                 }
             }
         }
@@ -4026,7 +4579,11 @@ fn inspect_single_file(p: &Path) -> Value {
                         }
                         if rows.len() > 1 {
                             let end = rows.len().min(3);
-                            info.insert("sample".to_string(), serde_json::json!(&rows[1..end]));
+                            let sample = rows[1..end].iter().map(|r| cap_sample(json!(r)));
+                            info.insert("sample".to_string(), sample.collect());
+                        }
+                        if let Some(profile) = tabular_profile(&rows, true) {
+                            info.insert("profile".to_string(), profile);
                         }
                     }
                 }
@@ -4044,6 +4601,10 @@ fn inspect_single_file(p: &Path) -> Value {
                         if let Some(Value::Object(map)) = arr.first() {
                             let keys: Vec<String> = map.keys().cloned().collect();
                             info.insert("item_keys".to_string(), serde_json::json!(keys));
+                        }
+                        let maps: Option<Vec<_>> = arr.iter().map(Value::as_object).collect();
+                        if let Some(maps) = maps.filter(|m| !m.is_empty()) {
+                            info.insert("profile".to_string(), objects_profile(&maps, true));
                         }
                     }
                     _ => {}
@@ -5179,56 +5740,196 @@ fn extract_xml_runs_text(xml: &str, err_ctx: &str) -> Result<String> {
     Ok(out)
 }
 
-/// Extract slide-by-slide plain text from a PowerPoint `.pptx` file via bundled `zip` + `quick_xml`.
-pub fn pptx_slides(path: impl AsRef<Path>) -> Result<Vec<String>> {
-    let p = path.as_ref();
+/// Resolve an OPC relationship target against the folder of its source part (`ppt/slides` +
+/// `../notesSlides/notesSlide2.xml` -> `ppt/notesSlides/notesSlide2.xml`); `/`-rooted targets are absolute.
+fn opc_resolve(base_dir: &str, target: &str) -> String {
+    let mut parts: Vec<&str> = match target.strip_prefix('/') {
+        Some(_) => Vec::new(),
+        None => base_dir.split('/').filter(|s| !s.is_empty()).collect(),
+    };
+    for seg in target.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            s => parts.push(s),
+        }
+    }
+    parts.join("/")
+}
+
+fn zip_entry_string<R: Read + io::Seek>(
+    archive: &mut zip::ZipArchive<R>,
+    name: &str,
+) -> Option<String> {
+    let mut entry = archive.by_name(name).ok()?;
+    let mut s = String::new();
+    entry.read_to_string(&mut s).ok()?;
+    Some(s)
+}
+
+/// `(Id, Type, resolved target)` of each internal relationship in an OPC `.rels` part.
+fn opc_rels(rels_xml: &str, base_dir: &str) -> Vec<(String, String, String)> {
+    let Ok(doc) = roxmltree::Document::parse(rels_xml) else {
+        return Vec::new();
+    };
+    doc.descendants()
+        .filter(|n| n.tag_name().name() == "Relationship")
+        .filter(|n| n.attribute("TargetMode") != Some("External"))
+        .filter_map(|n| {
+            Some((
+                n.attribute("Id")?.to_string(),
+                n.attribute("Type").unwrap_or("").to_string(),
+                opc_resolve(base_dir, n.attribute("Target")?),
+            ))
+        })
+        .collect()
+}
+
+/// Slide part names in presentation order (`ppt/presentation.xml` `sldIdLst`), or `None` when the deck has no usable
+/// presentation part (hand-built archives), in which case callers fall back to `slideN.xml` number order.
+fn pptx_slide_order<R: Read + io::Seek>(archive: &mut zip::ZipArchive<R>) -> Option<Vec<String>> {
+    let pres = zip_entry_string(archive, "ppt/presentation.xml")?;
+    let rels = opc_rels(
+        &zip_entry_string(archive, "ppt/_rels/presentation.xml.rels")?,
+        "ppt",
+    );
+    let doc = roxmltree::Document::parse(&pres).ok()?;
+    let r_ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let order: Vec<String> = doc
+        .descendants()
+        .filter(|n| n.tag_name().name() == "sldId")
+        .filter_map(|n| {
+            let rid = n.attribute((r_ns, "id"))?;
+            rels.iter()
+                .find(|(id, _, _)| id == rid)
+                .map(|(_, _, t)| t.clone())
+        })
+        // A dangling `sldId` (no such part) is skipped, as the old file-name scan never saw it.
+        .filter(|t| archive.index_for_name(t).is_some())
+        .collect();
+    (!order.is_empty()).then_some(order)
+}
+
+/// Text of the body placeholder(s) of a notes slide: skips the slide image and the slide number / date / footer fields.
+fn pptx_notes_body_text(xml: &str) -> Result<String> {
+    let doc = roxmltree::Document::parse(xml).context("failed to parse notes slide XML")?;
+    let mut out = Vec::new();
+    for sp in doc.descendants().filter(|n| n.tag_name().name() == "sp") {
+        let is_body = sp
+            .descendants()
+            .any(|n| n.tag_name().name() == "ph" && n.attribute("type") == Some("body"));
+        let body = sp.children().find(|n| n.tag_name().name() == "txBody");
+        if let (true, Some(body)) = (is_body, body) {
+            let text = extract_xml_runs_text(&xml[body.range()], "failed to parse notes text")?;
+            let text = text.trim();
+            if !text.is_empty() {
+                out.push(text.to_string());
+            }
+        }
+    }
+    Ok(out.join("\n"))
+}
+
+/// `(slide text, speaker notes)` per slide in presentation order; notes are read only when `with_notes`.
+fn pptx_read(p: &Path, with_notes: bool) -> Result<Vec<(String, String)>> {
     let file = fs::File::open(p).with_context(|| format!("failed to open {}", p.display()))?;
     let mut archive = zip::ZipArchive::new(file)
         .with_context(|| format!("invalid zip archive {}", p.display()))?;
 
-    let mut slide_entries: Vec<(usize, String)> = Vec::new();
-    for i in 0..archive.len() {
-        if let Ok(entry) = archive.by_index(i) {
-            if let Ok(name_cow) = entry.name() {
-                let name = name_cow.into_owned();
-                if let Some(rest) = name.strip_prefix("ppt/slides/slide") {
-                    if let Some(num_str) = rest.strip_suffix(".xml") {
-                        if let Ok(num) = num_str.parse::<usize>() {
-                            slide_entries.push((num, name));
-                        }
-                    }
-                }
-            }
+    let slide_names = match pptx_slide_order(&mut archive) {
+        Some(order) => order,
+        None => {
+            let mut numbered: Vec<(usize, String)> = archive
+                .file_names()
+                .filter_map(|name| {
+                    let name = name.ok()?;
+                    let num = name
+                        .strip_prefix("ppt/slides/slide")?
+                        .strip_suffix(".xml")?
+                        .parse::<usize>()
+                        .ok()?;
+                    Some((num, name.into_owned()))
+                })
+                .collect();
+            numbered.sort_by_key(|(n, _)| *n);
+            numbered.into_iter().map(|(_, name)| name).collect()
         }
-    }
-    slide_entries.sort_by_key(|(n, _)| *n);
+    };
 
     let mut total_bytes = 0usize;
-    let mut out = Vec::with_capacity(slide_entries.len());
-    for (_, name) in slide_entries {
-        let mut entry = archive.by_name(&name)?;
-        let mut xml = String::new();
-        entry.read_to_string(&mut xml)?;
+    let mut out = Vec::with_capacity(slide_names.len());
+    for name in slide_names {
+        let xml = {
+            let mut entry = archive
+                .by_name(&name)
+                .with_context(|| format!("missing slide part {name} in {}", p.display()))?;
+            let mut xml = String::new();
+            entry.read_to_string(&mut xml)?;
+            xml
+        };
         total_bytes += xml.len();
-        out.push(
-            extract_xml_runs_text(&xml, "failed to parse slide XML")?
-                .trim()
-                .to_string(),
-        );
+        let text = extract_xml_runs_text(&xml, "failed to parse slide XML")?
+            .trim()
+            .to_string();
+
+        let mut notes = String::new();
+        if with_notes {
+            let (dir, file_name) = name.rsplit_once('/').unwrap_or(("", name.as_str()));
+            let rels_xml = zip_entry_string(&mut archive, &format!("{dir}/_rels/{file_name}.rels"));
+            let notes_part = rels_xml.and_then(|r| {
+                opc_rels(&r, dir)
+                    .into_iter()
+                    .find(|(_, ty, _)| ty.ends_with("/notesSlide"))
+                    .map(|(_, _, target)| target)
+            });
+            if let Some(notes_xml) = notes_part.and_then(|t| zip_entry_string(&mut archive, &t)) {
+                total_bytes += notes_xml.len();
+                notes = pptx_notes_body_text(&notes_xml)?;
+            }
+        }
+        out.push((text, notes));
     }
     __boiler_record_read(total_bytes);
     Ok(out)
 }
 
-/// Extract all slides from a PowerPoint `.pptx` file as formatted plain text.
-pub fn pptx_text(path: impl AsRef<Path>) -> Result<String> {
-    let slides = pptx_slides(path)?;
-    Ok(slides
+/// Extract slide-by-slide plain text from a PowerPoint `.pptx` file via bundled `zip` + `quick_xml`, in presentation order.
+pub fn pptx_slides(path: impl AsRef<Path>) -> Result<Vec<String>> {
+    Ok(pptx_read(path.as_ref(), false)?
         .into_iter()
+        .map(|(text, _)| text)
+        .collect())
+}
+
+/// Extract the speaker notes of each slide of a `.pptx` (aligned with `pptx_slides`, `""` for a slide without notes).
+pub fn pptx_notes(path: impl AsRef<Path>) -> Result<Vec<String>> {
+    Ok(pptx_read(path.as_ref(), true)?
+        .into_iter()
+        .map(|(_, notes)| notes)
+        .collect())
+}
+
+/// `--- Slide N ---` blocks; with `with_notes`, a `--- Slide N notes ---` block follows each slide that has notes.
+fn pptx_format(slides: &[(String, String)], with_notes: bool) -> String {
+    slides
+        .iter()
         .enumerate()
-        .map(|(i, s)| format!("--- Slide {} ---\n{}", i + 1, s))
+        .map(|(i, (text, notes))| {
+            let mut block = format!("--- Slide {} ---\n{}", i + 1, text);
+            if with_notes && !notes.is_empty() {
+                block.push_str(&format!("\n--- Slide {} notes ---\n{}", i + 1, notes));
+            }
+            block
+        })
         .collect::<Vec<_>>()
-        .join("\n\n"))
+        .join("\n\n")
+}
+
+/// Extract all slides from a PowerPoint `.pptx` file as formatted plain text, each followed by its speaker notes when it has any.
+pub fn pptx_text(path: impl AsRef<Path>) -> Result<String> {
+    Ok(pptx_format(&pptx_read(path.as_ref(), true)?, true))
 }
 
 /// Extract all `<table>` elements in HTML as a `Vec` of tables, each a `Vec<Vec<String>>` of trimmed cell texts.
@@ -5843,6 +6544,141 @@ pub fn x509_inspect_pem(pem_str: &str) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_inspect_profile_and_sample_cap() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<String>>();
+        let long = "x".repeat(60);
+        let mut rows = vec![s(&["id", "status", "dur", "note"])];
+        for i in 0..20 {
+            let status = if i < 15 { "pass" } else { "fail" };
+            let dur = ["1", "2.5", "n/a", ""][i % 4];
+            rows.push(s(&[
+                &i.to_string(),
+                status,
+                dur,
+                if i == 0 { &long } else { "" },
+            ]));
+        }
+        let p = tabular_profile(&rows, true).unwrap();
+        assert_eq!(
+            (p["rows"].clone(), p["whole_file"].clone()),
+            (json!(20), json!(true))
+        );
+        let c = &p["columns"];
+        // Many distinct: min and max, no value list.
+        assert_eq!(c["id"]["distinct"], 20);
+        assert_eq!(
+            (c["id"]["min"].clone(), c["id"]["max"].clone()),
+            (json!(0), json!(19))
+        );
+        assert!(c["id"].get("values").is_none());
+        // Few distinct: each value with its count, most frequent first.
+        assert_eq!(c["status"]["values"], json!([["pass", 15], ["fail", 5]]));
+        // Mixed types as typeof() gives them after a load; an empty CSV cell loads as NULL.
+        assert_eq!(
+            c["dur"]["types"],
+            json!({"integer": 5, "real": 5, "text": 5})
+        );
+        assert_eq!(c["dur"]["null_or_empty"], 5);
+        assert_eq!(c["dur"]["values"], json!([[1, 5], [2.5, 5], ["n/a", 5]]));
+        // Long values are cut visibly.
+        assert_eq!(c["note"]["null_or_empty"], 19);
+        let cut = format!("{}...[+20 chars]", "x".repeat(40));
+        assert_eq!(c["note"]["values"], json!([[cut, 1]]));
+
+        // Column cap.
+        let wide: Vec<String> = (0..45).map(|i| format!("c{i}")).collect();
+        let p = tabular_profile(&[wide.clone(), wide], true).unwrap();
+        assert_eq!(p["columns"].as_object().unwrap().len(), 40);
+        assert_eq!(p["columns_left_out"], 5);
+
+        // JSON objects: a missing key and null count as null, "" as empty, nested as one text value.
+        let objs = [
+            json!({"a": 1, "b": "", "n": {"k": [1, 2]}}),
+            json!({"a": 2.0, "b": null}),
+            json!({"a": true}),
+        ];
+        let maps: Vec<_> = objs.iter().map(|v| v.as_object().unwrap()).collect();
+        let p = objects_profile(&maps, false);
+        assert_eq!(p["whole_file"], false);
+        let c = &p["columns"];
+        assert_eq!(c["a"]["types"], json!({"integer": 2, "real": 1}));
+        assert_eq!(c["a"]["values"], json!([[1, 2], [2, 1]]));
+        assert_eq!(c["b"]["null_or_empty"], 3);
+        assert_eq!(c["n"]["types"], json!({"text": 1}));
+        assert_eq!(c["n"]["values"], json!([["{\"k\":[1,2]}", 1]]));
+
+        // Sample cap: long strings and long nested values cut with the dropped count.
+        let row =
+            cap_sample(json!({"t": "y".repeat(250), "n": {"z": "w".repeat(300)}, "s": {"k": 1}}));
+        assert_eq!(row["t"], format!("{}...[+50 chars]", "y".repeat(200)));
+        assert!(row["n"].as_str().unwrap().ends_with("...[+108 chars]"));
+        assert_eq!(row["s"], json!({"k": 1}));
+
+        // Written file info: small text whole, large text cut at a char boundary, SVG without preview.
+        let dir =
+            std::env::temp_dir().join(format!("boiler_prelude_written_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        write(dir.join("small.json"), "{\"a\":1}\n").unwrap();
+        let info = mem_written_info(dir.join("small.json"));
+        assert_eq!(info["bytes"], 8);
+        assert_eq!(info["preview"], "{\"a\":1}\n");
+        write(dir.join("big.csv"), format!("a{}", "é".repeat(1000))).unwrap();
+        let info = mem_written_info(dir.join("big.csv"));
+        assert_eq!(info["bytes"], 2001);
+        let pre = info["preview"].as_str().unwrap();
+        assert!(pre.ends_with("...[first 999 of 2001 bytes]"), "{pre}");
+        write(dir.join("c.svg"), "<svg/>").unwrap();
+        let info = mem_written_info(dir.join("c.svg"));
+        assert!(info.get("preview").is_none() && info["bytes"] == 6);
+        // CSV sample lines are cut at 400 chars.
+        write(
+            dir.join("wide.csv"),
+            format!("a,b\n1,{}\n2,short\n", "z".repeat(450)),
+        )
+        .unwrap();
+        let info = inspect_single_file(&dir.join("wide.csv"));
+        assert_eq!(
+            info["sample_lines"],
+            json!([format!("1,{}...[+52 chars]", "z".repeat(398)), "2,short"])
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_sql_load_sources_listed() {
+        // Every prefix `mem_sql_load_file` strips and every extension `load_file_with_opts`
+        // matches must be named by the unsupported-source error.
+        let src = include_str!("lib.rs");
+        let listed: Vec<&str> = SQL_LOAD_SOURCES.split(", ").collect();
+        let load_file = src.split("pub fn mem_sql_load_file(").nth(1).unwrap();
+        let load_file = load_file.split("\n}\n").next().unwrap();
+        let prefix_re = Regex::new(r#"strip_prefix\("([a-z]+:)"\)"#).unwrap();
+        let prefixes: Vec<&str> = prefix_re
+            .captures_iter(load_file)
+            .map(|c| c.get(1).unwrap().as_str())
+            .collect();
+        assert!(prefixes.len() >= 7, "{prefixes:?}");
+        let opts = src.split("fn load_file_with_opts(").nth(1).unwrap();
+        let opts = opts.split("other => bail!").next().unwrap();
+        let arm_re = Regex::new(r#"(?m)^\s+"[a-z]+"(?:\s*\|\s*"[a-z]+")*\s*=>"#).unwrap();
+        let ext_re = Regex::new(r#""([a-z]+)""#).unwrap();
+        let exts: Vec<&str> = arm_re
+            .find_iter(opts)
+            .flat_map(|m| ext_re.captures_iter(m.as_str()))
+            .map(|c| c.get(1).unwrap().as_str())
+            .collect();
+        assert!(exts.len() >= 8, "{exts:?}");
+        for s in prefixes.iter().chain(&exts) {
+            assert!(listed.contains(s), "`{s}` missing from SQL_LOAD_SOURCES");
+        }
+        let err = format!(
+            "{:#}",
+            mem_sql_load_file("t_unsupported", "notes.md").unwrap_err()
+        );
+        assert!(err.contains(SQL_LOAD_SOURCES), "{err}");
+    }
 
     #[test]
     fn test_jsonl_file_parallel_with_line_numbers() {
@@ -6866,33 +7702,122 @@ mod tests {
         let svg_txt = read(&chart_svg).unwrap();
         assert!(svg_txt.contains("<svg ") && svg_txt.contains("Events by Service"));
 
-        let mut qmap = BTreeMap::new();
-        qmap.insert(
-            "all_svcs".to_string(),
-            "SELECT DISTINCT svc FROM events ORDER BY svc".to_string(),
-        );
-        qmap.insert(
-            "co_rows".to_string(),
-            "SELECT id, svc FROM events WHERE svc='checkout' ORDER BY id".to_string(),
-        );
+        let q = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+            pairs
+                .iter()
+                .map(|(k, s)| (k.to_string(), s.to_string()))
+                .collect()
+        };
+        let qmap = q(&[
+            ("all_svcs", "SELECT DISTINCT svc FROM events ORDER BY svc"),
+            (
+                "co_rows",
+                "SELECT id, svc FROM events WHERE svc='checkout' ORDER BY id",
+            ),
+        ]);
         let report_json = dir.join("report.json");
-        let mq = mem_sql_run_queries(&qmap, true, Some(&report_json)).unwrap();
+        let mq: Value =
+            serde_json::from_str(&mem_sql_run_queries(&qmap, true, Some(&report_json), 1).unwrap())
+                .unwrap();
         assert_eq!(mq["counts"]["all_svcs"], 2);
         assert_eq!(mq["counts"]["co_rows"], 2);
         let rep = json_file(&report_json).unwrap();
         assert_eq!(rep["all_svcs"], json!(["checkout", "search"]));
         assert_eq!(rep["co_rows"][0]["id"], 1);
 
-        // 1 row x 1 col of JSON object/array text is emitted parsed; scalar text stays an array.
-        let mut jmap = BTreeMap::new();
-        jmap.insert("by_svc".to_string(), "SELECT json_group_object(svc, n) FROM (SELECT svc, COUNT(*) AS n FROM events GROUP BY svc)".to_string());
-        jmap.insert(
-            "one_text".to_string(),
-            "SELECT svc FROM events WHERE id = 1".to_string(),
-        );
-        let jq = mem_sql_run_queries(&jmap, true, None).unwrap();
+        // 1 row x 1 col of JSON object/array text is emitted parsed; any JSON text is parsed when
+        // the SQL calls a JSON function; other scalar text stays an array.
+        let jmap = q(&[
+            ("by_svc", "SELECT json_group_object(svc, n) FROM (SELECT svc, COUNT(*) AS n FROM events GROUP BY svc)"),
+            ("one_text", "SELECT svc FROM events WHERE id = 1"),
+            ("num_text", "SELECT '123'"),
+            ("num", "SELECT 671.6"),
+            ("json_num", "SELECT JSON(round(671.62, 1))"),
+            ("json_str", "SELECT json_quote(svc) FROM events WHERE id = 1"),
+        ]);
+        let jq: Value =
+            serde_json::from_str(&mem_sql_run_queries(&jmap, true, None, 0).unwrap()).unwrap();
         assert_eq!(jq["results"]["by_svc"], json!({"checkout": 2, "search": 1}));
         assert_eq!(jq["results"]["one_text"], json!(["checkout"]));
+        assert_eq!(jq["results"]["num_text"], json!(["123"]));
+        assert_eq!(jq["results"]["num"], json!([671.6]));
+        assert_eq!(jq["results"]["json_num"], json!(671.6));
+        assert_eq!(jq["results"]["json_str"], json!("checkout"));
+        assert!(jq.get("errors").is_none());
+        // Query order, selected-column order and json_object key order are kept.
+        let ordered = q(&[
+            ("zeta", "SELECT json_object('b', 1, 'a', 2)"),
+            ("alpha", "SELECT svc, id FROM events WHERE id = 1"),
+        ]);
+        assert_eq!(
+            mem_sql_run_queries(&ordered, true, None, 0).unwrap(),
+            r#"{"results":{"zeta":{"b":1,"a":2},"alpha":[{"svc":"checkout","id":1}]}}"#
+        );
+
+        // One bad query: the others still return, its error names the columns; `out` writes nothing.
+        let bad = q(&[
+            ("ok", "SELECT id FROM events ORDER BY id"),
+            ("bad", "SELECT nope FROM events"),
+        ]);
+        // A query failing while stepping through rows fails alone too, named, with its statement.
+        let rowtime = q(&[
+            ("ok", "SELECT id FROM events ORDER BY id"),
+            ("rowtime", "SELECT json_extract(tag, '$.x') FROM events"),
+        ]);
+        let rt: Value =
+            serde_json::from_str(&mem_sql_run_queries(&rowtime, true, None, 0).unwrap()).unwrap();
+        assert_eq!(rt["results"]["ok"], json!([1, 2, 3]));
+        assert_eq!(
+            rt["errors"]["rowtime"],
+            "query `rowtime` failed: malformed JSON\nsql: SELECT json_extract(tag, '$.x') FROM events"
+        );
+        // Positional GROUP BY on an aggregate column gets one clause; long statements are cut.
+        let agg = q(&[(
+            "types",
+            "SELECT count(*), svc FROM events GROUP BY 1 /* xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx */",
+        )]);
+        let agg_err = format!(
+            "{:#}",
+            mem_sql_run_queries(&agg, true, None, 0).unwrap_err()
+        );
+        assert!(
+            agg_err.contains("query `types` failed: aggregate functions are not allowed in the GROUP BY clause (`GROUP BY n` means the n-th select column, which here is an aggregate)\nsql: SELECT count(*), svc FROM events GROUP BY 1 /* xxx")
+                && agg_err.ends_with("...[+8 chars]"),
+            "{agg_err}"
+        );
+        let range = format!(
+            "{:#}",
+            mem_sql_query("SELECT svc FROM events GROUP BY 1, 2").unwrap_err()
+        );
+        assert!(
+            range.contains("mem_sql_query failed: 2nd GROUP BY term out of range")
+                && range.contains("\nsql: SELECT svc FROM events GROUP BY 1, 2")
+                && !range.contains("aggregate"),
+            "{range}"
+        );
+        let partial: Value =
+            serde_json::from_str(&mem_sql_run_queries(&bad, true, None, 2).unwrap()).unwrap();
+        assert_eq!(partial["results"]["ok"], json!([1, 2]));
+        assert_eq!(partial["truncated"], true);
+        assert_eq!(partial["total_rows"]["ok"], 3);
+        let bad_err = partial["errors"]["bad"].as_str().unwrap();
+        assert!(
+            bad_err.contains("no such column: nope")
+                && bad_err.contains("events(id, ok, svc, tag)"),
+            "{bad_err}"
+        );
+        let holes = dir.join("holes.json");
+        let werr = format!(
+            "{:#}",
+            mem_sql_run_queries(&bad, true, Some(&holes), 0).unwrap_err()
+        );
+        assert!(
+            werr.contains("not written: 1 of 2 queries failed"),
+            "{werr}"
+        );
+        assert!(!holes.exists());
+        let all_bad = q(&[("bad", "SELECT nope FROM events")]);
+        assert!(mem_sql_run_queries(&all_bad, true, None, 0).is_err());
 
         // SQL errors carry the SQLite reason and the loaded tables with their columns.
         let err = format!("{}", mem_sql_query("SELECT nope FROM events").unwrap_err());
@@ -7275,8 +8200,157 @@ mod tests {
             mem_sql_load_file("deck", format!("pptx:{}", pptx_path.display())).unwrap(),
             1
         );
-        let deck_q = mem_sql_query("SELECT slides, content FROM deck").unwrap();
+        let deck_q = mem_sql_query("SELECT slides, content, notes FROM deck").unwrap();
         assert_eq!(deck_q[0]["slides"], 2);
+        assert_eq!(deck_q[0]["notes"], "");
+
+        // Speaker notes + presentation order: presented order is slide3.xml, slide1.xml, slide2.xml
+        // (a reordered deck), and the notes part number differs from the slide number.
+        let notes_path = dir.join("notes.pptx");
+        {
+            use zip::write::SimpleFileOptions;
+            const NS: &str = r#"xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships""#;
+            const RELS: &str = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#;
+            const LAYOUT: &str = r#"<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>"#;
+            let slide = |t: &str| {
+                format!(
+                    r#"<p:sld {NS}><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>{t}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>"#
+                )
+            };
+            let notes_rel = |n: u32| {
+                format!(
+                    r#"{RELS}{LAYOUT}<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide{n}.xml"/></Relationships>"#
+                )
+            };
+            let ph = |id: u32, ty: &str, body: &str| {
+                format!(
+                    r#"<p:sp><p:nvSpPr><p:cNvPr id="{id}" name="{ty}"/><p:cNvSpPr/><p:nvPr><p:ph type="{ty}"/></p:nvPr></p:nvSpPr><p:spPr/>{body}</p:sp>"#
+                )
+            };
+            let notes = |paras: &[&str], num: u32| {
+                let ps: String = paras
+                    .iter()
+                    .map(|t| format!("<a:p><a:r><a:t>{t}</a:t></a:r></a:p>"))
+                    .collect();
+                format!(
+                    r#"<p:notes {NS}><p:cSld><p:spTree>{}{}{}</p:spTree></p:cSld></p:notes>"#,
+                    ph(2, "sldImg", ""),
+                    ph(3, "body", &format!("<p:txBody><a:bodyPr/>{ps}</p:txBody>")),
+                    ph(
+                        4,
+                        "sldNum",
+                        &format!(
+                            r#"<p:txBody><a:bodyPr/><a:p><a:fld id="{{B1}}" type="slidenum"><a:t>{num}</a:t></a:fld></a:p></p:txBody>"#
+                        )
+                    ),
+                )
+            };
+            let parts: Vec<(&str, String)> = vec![
+                (
+                    "ppt/presentation.xml",
+                    format!(
+                        r#"<p:presentation {NS}><p:sldIdLst><p:sldId id="256" r:id="rId9"/><p:sldId id="257" r:id="rId7"/><p:sldId id="258" r:id="rId8"/></p:sldIdLst></p:presentation>"#
+                    ),
+                ),
+                (
+                    "ppt/_rels/presentation.xml.rels",
+                    format!(
+                        r#"{RELS}<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="slideMasters/slideMaster1.xml"/><Relationship Id="rId7" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/><Relationship Id="rId8" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="/ppt/slides/slide2.xml"/><Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide3.xml"/></Relationships>"#
+                    ),
+                ),
+                ("ppt/slides/slide1.xml", slide("Middle")),
+                ("ppt/slides/slide2.xml", slide("Close")),
+                ("ppt/slides/slide3.xml", slide("Intro")),
+                (
+                    "ppt/slides/_rels/slide1.xml.rels",
+                    format!("{RELS}{LAYOUT}</Relationships>"),
+                ),
+                ("ppt/slides/_rels/slide2.xml.rels", notes_rel(1)),
+                ("ppt/slides/_rels/slide3.xml.rels", notes_rel(2)),
+                (
+                    "ppt/notesSlides/notesSlide1.xml",
+                    notes(&["First point", "Second point"], 3),
+                ),
+                (
+                    "ppt/notesSlides/notesSlide2.xml",
+                    notes(&["Say hello &amp; welcome"], 1),
+                ),
+            ];
+            let mut z = zip::ZipWriter::new(fs::File::create(&notes_path).unwrap());
+            for (name, body) in parts {
+                z.start_file(name, SimpleFileOptions::default()).unwrap();
+                z.write_all(body.as_bytes()).unwrap();
+            }
+            z.finish().unwrap();
+        }
+        assert_eq!(
+            pptx_slides(&notes_path).unwrap(),
+            vec!["Intro", "Middle", "Close"]
+        );
+        assert_eq!(
+            pptx_notes(&notes_path).unwrap(),
+            vec!["Say hello & welcome", "", "First point\nSecond point"]
+        );
+        assert_eq!(
+            pptx_text(&notes_path).unwrap(),
+            "--- Slide 1 ---\nIntro\n--- Slide 1 notes ---\nSay hello & welcome\n\n\
+             --- Slide 2 ---\nMiddle\n\n\
+             --- Slide 3 ---\nClose\n--- Slide 3 notes ---\nFirst point\nSecond point"
+        );
+        // A deck without notes parts gives one empty string per slide.
+        assert_eq!(pptx_notes(&pptx_path).unwrap(), vec!["", ""]);
+        mem_sql_load_file("notes_deck", format!("pptx:{}", notes_path.display())).unwrap();
+        let nq = mem_sql_query("SELECT slides, content, notes FROM notes_deck").unwrap();
+        assert_eq!(nq[0]["slides"], 3);
+        assert_eq!(
+            nq[0]["content"],
+            "--- Slide 1 ---\nIntro\n\n--- Slide 2 ---\nMiddle\n\n--- Slide 3 ---\nClose"
+        );
+        assert_eq!(
+            nq[0]["notes"],
+            "--- Slide 1 notes ---\nSay hello & welcome\n\n--- Slide 3 notes ---\nFirst point\nSecond point"
+        );
+
+        // `mem_sql_run`: SQLite splits the batch, so `;` in a literal or comment stays put; the
+        // last statement with a result set gives the rows, a batch without one gives `affected`.
+        let batch = mem_sql_run(
+            "CREATE TABLE semi(t TEXT); INSERT INTO semi VALUES ('a;b'); -- c;d\n\
+             CREATE TEMP TABLE tt AS SELECT t || ';' AS t FROM semi; SELECT t FROM tt",
+        )
+        .unwrap();
+        assert_eq!(batch, serde_json::json!({"rows": [{"t": "a;b;"}]}));
+        let writes = mem_sql_run("INSERT INTO semi VALUES ('x'); DELETE FROM semi").unwrap();
+        assert_eq!(writes, serde_json::json!({"affected": 3}));
+
+        // A disk session re-attaches what was ATTACHed on an earlier connection, read-only kept.
+        let ext = dir.join("ext;1.db");
+        let c = rusqlite::Connection::open(&ext).unwrap();
+        c.execute_batch("CREATE TABLE p(v INT); INSERT INTO p VALUES (7);")
+            .unwrap();
+        drop(c);
+        let uri = format!(
+            "file:{}?mode=ro",
+            ext.display().to_string().replace('?', "%3f")
+        );
+        mem_sql_run(&format!("ATTACH '{}' AS ext", ext.display())).unwrap();
+        mem_sql_run(&format!("ATTACH '{uri}' AS ro")).unwrap();
+        assert_eq!(
+            mem_sql_run("SELECT v FROM ext.p").unwrap(),
+            serde_json::json!({"rows": [{"v": 7}]})
+        );
+        let ro_err = mem_sql_run("INSERT INTO ro.p VALUES (1)").unwrap_err();
+        assert!(format!("{ro_err:#}").contains("readonly"), "{ro_err:#}");
+        mem_sql_run("DETACH ext").unwrap();
+        assert!(mem_sql_run("SELECT v FROM ext.p").is_err());
+        fs::remove_file(&ext).unwrap();
+        let miss = mem_sql_run("SELECT v FROM ro.p").unwrap_err();
+        let miss = format!("{miss:#}");
+        assert!(
+            miss.contains("attached database `ro`") && miss.contains("ext;1.db"),
+            "{miss}"
+        );
+        assert!(!ext.exists());
+        assert!(!sess_dir.join("attached.json").exists());
         TEST_WORKER_MODE_OVERRIDE.with(|c| c.set(None));
         TEST_SESSION_DIR_OVERRIDE.with(|c| *c.borrow_mut() = None);
 

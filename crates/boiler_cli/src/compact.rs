@@ -1,4 +1,4 @@
-use crate::runner::truncate_head_tail;
+use crate::runner::{truncate_head_tail, truncation_log_path};
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -202,7 +202,7 @@ fn collapse_repeats_and_blanks(text: &str) -> String {
     joined
 }
 
-fn save_overflow_log(cache_root: &Path, raw: &str) -> Option<PathBuf> {
+pub(crate) fn save_overflow_log(cache_root: &Path, raw: &[u8]) -> Option<PathBuf> {
     let dir = cache_root.join("outputs");
     fs::create_dir_all(&dir).ok()?;
     let now_ms = SystemTime::now()
@@ -211,7 +211,7 @@ fn save_overflow_log(cache_root: &Path, raw: &str) -> Option<PathBuf> {
         .as_millis();
     let seq = LOG_SEQ.fetch_add(1, Ordering::Relaxed);
     let path = dir.join(format!("out_{now_ms}_{seq}.log"));
-    fs::write(&path, raw.as_bytes()).ok()?;
+    fs::write(&path, raw).ok()?;
 
     // Prune oldest archived logs past MAX_ARCHIVED_LOGS
     if let Ok(entries) = fs::read_dir(&dir) {
@@ -237,39 +237,45 @@ fn finalize_outcome(
     max_bytes: usize,
     cache_root: Option<&Path>,
     label: &str,
-    force_record: bool,
+    record: bool,
+    prior_log: Option<&str>,
 ) -> CompactOutcome {
     let raw_bytes = raw.len();
     let truncated = max_bytes > 0 && compact.len() > max_bytes;
+    // `prior_log` holds the complete bytes of a capture the runner already cut; naming it
+    // instead of saving `raw` keeps the named log the full output, not the cut capture.
+    let saved_log = cache_root
+        .filter(|_| truncated || raw_bytes.saturating_sub(compact.len()) >= 512)
+        .and_then(|root| {
+            prior_log
+                .map(PathBuf::from)
+                .or_else(|| save_overflow_log(root, raw.as_bytes()))
+        });
     if truncated {
-        let trunc_bytes = truncate_head_tail(compact.as_bytes(), max_bytes);
+        let trunc_bytes = truncate_head_tail(compact.as_bytes(), max_bytes, saved_log.as_deref());
         compact = String::from_utf8_lossy(&trunc_bytes).into_owned();
     }
 
     let saved_bytes = raw_bytes.saturating_sub(compact.len());
-    let mut saved_log = None;
-    if let Some(root) = cache_root {
-        if truncated || saved_bytes >= 512 {
-            if let Some(path) = save_overflow_log(root, raw) {
-                let pct = if raw_bytes > 0 {
-                    (saved_bytes as f64 / raw_bytes as f64) * 100.0
-                } else {
-                    0.0
-                };
-                if !compact.is_empty() && !compact.ends_with('\n') {
-                    compact.push('\n');
-                }
-                compact.push_str(&format!(
-                    "[compacted: {}B -> {}B (-{:.0}%), full log: {}]",
-                    raw_bytes,
-                    compact.len(),
-                    pct,
-                    path.display()
-                ));
-                saved_log = Some(path);
-            }
+    if let Some(path) = &saved_log {
+        let pct = if raw_bytes > 0 {
+            (saved_bytes as f64 / raw_bytes as f64) * 100.0
+        } else {
+            0.0
+        };
+        if !compact.is_empty() && !compact.ends_with('\n') {
+            compact.push('\n');
         }
-        if force_record || truncated || saved_bytes > 0 {
+        compact.push_str(&format!(
+            "[compacted: {}B -> {}B (-{:.0}%), full log: {}]",
+            raw_bytes,
+            compact.len(),
+            pct,
+            path.display()
+        ));
+    }
+    if let Some(root) = cache_root {
+        if record {
             record_gain(root, label, raw_bytes, compact.len());
         }
     }
@@ -286,6 +292,7 @@ fn finalize_outcome(
 }
 
 /// Compact generic command/script output while leaving clean short text byte-identical.
+/// Records no gain event: the caller records one `run`/`plate` event with the sizes before and after.
 pub fn compact_generic_output(
     raw: &str,
     max_bytes: usize,
@@ -303,7 +310,12 @@ pub fn compact_generic_output(
     }
     let stripped = strip_ansi_and_cr(raw);
     let collapsed = collapse_repeats_and_blanks(&stripped);
-    finalize_outcome(raw, collapsed, max_bytes, cache_root, label, false)
+    // Script output may be a capture the runner cut in this run and saved in full;
+    // `truncation_log_path` checks the log against the text, so a quoted notice is not reused.
+    let prior_log = truncation_log_path(raw);
+    finalize_outcome(
+        raw, collapsed, max_bytes, cache_root, label, false, prior_log,
+    )
 }
 
 fn compact_cargo_output(text: &str, is_test: bool) -> String {
@@ -385,33 +397,95 @@ fn compact_git_status(text: &str) -> String {
     joined
 }
 
+/// Keep every file header, hunk header and changed line; trim unchanged context to one line on each
+/// side of a change (interior runs of more than 3 lines get a `... (+N unchanged lines)` marker), drop
+/// `index` lines and fold a file's rename, copy or mode lines into one summary line.
 fn compact_git_diff(text: &str) -> String {
-    let mut out = Vec::new();
-    let mut ctx_buf: Vec<&str> = Vec::new();
+    let mut out: Vec<String> = Vec::new();
+    let mut ctx: Vec<&str> = Vec::new();
+    // Header lines of the current file that are folded into one line when the file header ends.
+    let mut meta: Vec<String> = Vec::new();
+    let mut in_hunk = false;
+    // Whether the context run in `ctx` follows a change in the same hunk.
+    let mut after_change = false;
 
-    let flush_ctx = |out: &mut Vec<String>, ctx: &mut Vec<&str>| {
-        if ctx.len() > 3 {
-            out.push(ctx[0].to_string());
-            out.push(format!("  ... (+{} unchanged lines)", ctx.len() - 2));
-            out.push(ctx[ctx.len() - 1].to_string());
-        } else {
-            for c in ctx.iter() {
-                out.push((*c).to_string());
+    let flush_ctx = |out: &mut Vec<String>, ctx: &mut Vec<&str>, after: bool, before: bool| {
+        let n = ctx.len();
+        match (after, before) {
+            (true, true) if n > 3 => {
+                out.push(ctx[0].to_string());
+                out.push(format!("  ... (+{} unchanged lines)", n - 2));
+                out.push(ctx[n - 1].to_string());
             }
+            (true, true) => out.extend(ctx.iter().map(|c| (*c).to_string())),
+            (true, false) => out.extend(ctx.first().map(|c| (*c).to_string())),
+            (false, true) => out.extend(ctx.last().map(|c| (*c).to_string())),
+            (false, false) => {}
         }
         ctx.clear();
     };
+    let flush_meta = |out: &mut Vec<String>, meta: &mut Vec<String>| {
+        if !meta.is_empty() {
+            out.push(meta.join(" "));
+            meta.clear();
+        }
+    };
 
     for line in text.lines() {
-        let is_ctx = line.starts_with(' ') && !line.starts_with("  ... (+");
-        if is_ctx {
-            ctx_buf.push(line);
+        if in_hunk && line.starts_with(' ') {
+            ctx.push(line);
+            continue;
+        }
+        let is_change = in_hunk && (line.starts_with('+') || line.starts_with('-'));
+        let is_no_newline = in_hunk && line.starts_with('\\');
+        flush_ctx(&mut out, &mut ctx, after_change, is_change || is_no_newline);
+        if is_change || is_no_newline {
+            after_change = true;
+            out.push(line.to_string());
+            continue;
+        }
+        after_change = false;
+        // `@@@` (combined diff of a merge) has two prefix columns: it is kept verbatim.
+        if line.starts_with("@@ ") {
+            flush_meta(&mut out, &mut meta);
+            in_hunk = true;
+            out.push(line.to_string());
+            continue;
+        }
+        in_hunk = false;
+        if line.starts_with("diff --git ") {
+            flush_meta(&mut out, &mut meta);
+            out.push(line.to_string());
+        } else if line.starts_with("index ") {
+            // Blob ids: dropped.
+        } else if let Some(v) = line.strip_prefix("similarity index ") {
+            meta.push(format!("similarity {v}"));
+        } else if let Some(p) = line
+            .strip_prefix("rename from ")
+            .or_else(|| line.strip_prefix("copy from "))
+        {
+            let verb = if line.starts_with("rename") {
+                "renamed"
+            } else {
+                "copied"
+            };
+            meta.push(format!("{verb} {p}"));
+        } else if let Some(p) = line
+            .strip_prefix("rename to ")
+            .or_else(|| line.strip_prefix("copy to "))
+        {
+            meta.push(format!("-> {p}"));
+        } else if let Some(m) = line.strip_prefix("old mode ") {
+            meta.push(format!("mode {m}"));
+        } else if let Some(m) = line.strip_prefix("new mode ") {
+            meta.push(format!("-> {m}"));
         } else {
-            flush_ctx(&mut out, &mut ctx_buf);
+            flush_meta(&mut out, &mut meta);
             out.push(line.to_string());
         }
     }
-    flush_ctx(&mut out, &mut ctx_buf);
+    flush_ctx(&mut out, &mut ctx, after_change, false);
+    flush_meta(&mut out, &mut meta);
     let mut joined = out.join("\n");
     if text.ends_with('\n') && !joined.is_empty() {
         joined.push('\n');
@@ -522,6 +596,110 @@ fn compact_ls(text: &str) -> String {
     joined
 }
 
+/// Programs with a dedicated filter in `compact_command_output`.
+const FILTERED_PROGRAMS: &[&str] = &[
+    "cargo", "git", "pytest", "vitest", "jest", "npm", "pnpm", "ls",
+];
+
+pub fn basename(prog: &str) -> &str {
+    Path::new(prog)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(prog)
+}
+
+/// Look through launchers that only start another program (`uv run`, `uvx`, `python -m`, `poetry run`,
+/// `pipenv run`, `npx`, `pnpm exec`, `yarn`, `bun x`, `bunx`, `env VAR=value`) to the program whose
+/// output this is, and return the argv from that program on. Not a shell parser: when the launcher's
+/// options are not recognised or the inner program has no filter, `argv` comes back unchanged.
+pub fn filter_argv(argv: &[String]) -> &[String] {
+    let mut rest = argv;
+    while let Some(first) = rest.first() {
+        let next = rest.get(1).map(String::as_str);
+        let b = basename(first);
+        // Words naming the launcher, and its options that take a separate value.
+        let (words, value_opts): (usize, &[&str]) = match b {
+            "uv" if next == Some("run") => (
+                2,
+                &[
+                    "--with",
+                    "--with-editable",
+                    "--with-requirements",
+                    "--python",
+                    "-p",
+                    "--package",
+                    "--extra",
+                    "--group",
+                    "--directory",
+                    "--project",
+                    "--env-file",
+                    "--index",
+                    "--index-url",
+                    "--extra-index-url",
+                ],
+            ),
+            "uvx" => (
+                1,
+                &[
+                    "--with",
+                    "--from",
+                    "--python",
+                    "-p",
+                    "--index",
+                    "--index-url",
+                ],
+            ),
+            "poetry" | "pipenv" if next == Some("run") => (2, &[]),
+            "npx" => (1, &["--package", "-p"]),
+            "bunx" => (1, &[]),
+            "bun" if next == Some("x") => (2, &[]),
+            "pnpm" if next == Some("exec") => (2, &[]),
+            "yarn" if matches!(next, Some("run" | "exec")) => (2, &[]),
+            "yarn" => (1, &[]),
+            "env" => (1, &["-u", "--unset", "-C", "--chdir"]),
+            _ if b.starts_with("python") && next == Some("-m") => (2, &[]),
+            _ => break,
+        };
+        let mut i = words;
+        while let Some(a) = rest.get(i) {
+            if value_opts.contains(&a.as_str()) {
+                i += 2;
+            } else if a.starts_with('-') || (b == "env" && a.contains('=')) {
+                i += 1;
+            } else {
+                break;
+            }
+        }
+        if i >= rest.len() {
+            return argv;
+        }
+        rest = &rest[i..];
+    }
+    match rest.first() {
+        Some(p) if FILTERED_PROGRAMS.contains(&basename(p)) => rest,
+        _ => argv,
+    }
+}
+
+/// First argument naming a subcommand: skips flags, `cargo +toolchain` and git's global options
+/// (`-C <dir>`, `-c k=v`, `--git-dir <dir>`, ...).
+pub fn subcommand<'a>(base: &str, args: &'a [String]) -> &'a str {
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if base == "git"
+            && matches!(
+                a.as_str(),
+                "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" | "--config-env"
+            )
+        {
+            it.next();
+        } else if !(a.starts_with('-') || (base == "cargo" && a.starts_with('+'))) {
+            return a;
+        }
+    }
+    ""
+}
+
 /// Apply pure-Rust command-aware compaction over stdout/stderr for `boiler exec` and hooks.
 pub fn compact_command_output(
     prog: &str,
@@ -531,15 +709,12 @@ pub fn compact_command_output(
     max_bytes: usize,
     cache_root: Option<&Path>,
 ) -> CompactOutcome {
-    let base = Path::new(prog)
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or(prog);
-    let sub = args
-        .iter()
-        .find(|a| !a.starts_with('-'))
-        .map(String::as_str)
-        .unwrap_or("");
+    let argv: Vec<String> = std::iter::once(prog.to_string())
+        .chain(args.iter().cloned())
+        .collect();
+    let inner = filter_argv(&argv);
+    let (base, args) = (basename(&inner[0]), &inner[1..]);
+    let sub = subcommand(base, args);
     let label = if sub.is_empty() || matches!(base, "sh" | "bash" | "zsh") {
         base.to_string()
     } else {
@@ -556,7 +731,13 @@ pub fn compact_command_output(
         "git" => match sub {
             "status" => compact_git_status(&stripped),
             "diff" => {
-                if args.iter().any(|a| a == "--stat" || a == "--name-only") {
+                // Word diffs have no +/- column, so their changed lines cannot be told from context.
+                if args.iter().any(|a| {
+                    a == "--stat"
+                        || a == "--name-only"
+                        || a.starts_with("--word-diff")
+                        || a.starts_with("--color-words")
+                }) {
                     stripped
                 } else {
                     compact_git_diff(&stripped)
@@ -581,30 +762,34 @@ pub fn compact_command_output(
         _ => stripped,
     };
     let collapsed = collapse_repeats_and_blanks(&specialized);
-    finalize_outcome(raw, collapsed, max_bytes, cache_root, &label, true)
+    finalize_outcome(raw, collapsed, max_bytes, cache_root, &label, true, None)
 }
 
-/// Append a best-effort JSONL telemetry record to `<cache_root>/gain.jsonl`.
+/// Append a best-effort JSONL telemetry record for one `boiler exec` compaction.
 pub fn record_gain(cache_root: &Path, label: &str, raw_bytes: usize, compact_bytes: usize) {
     record_gain_event(
         cache_root,
         "exec",
         label,
-        raw_bytes,
-        compact_bytes,
+        0,
+        Some((raw_bytes, compact_bytes)),
         0.0,
         false,
     );
 }
 
-/// Append a rich JSONL telemetry event (`kind`: `exec` | `run` | `mem` | `tool`) to `<cache_root>/gain.jsonl`.
-/// No-op when `BOILER_NO_GAIN=1`.
+/// Append a telemetry event (`kind`: `exec` | `run` | `mem` | `plate`) to `<cache_root>/gain.jsonl`.
+/// `output` is `(raw_bytes, compact_bytes)`: the output before compaction and the output returned,
+/// so their difference is a real saving. `None` means the output went straight to the terminal and
+/// was not measured: it is written as `null` and left out of the output totals. `input_bytes` is
+/// what the call read from files: reported as local processing, never as saved. No-op when
+/// `BOILER_NO_GAIN=1`.
 pub fn record_gain_event(
     cache_root: &Path,
     kind: &str,
     label: &str,
-    raw_bytes: usize,
-    compact_bytes: usize,
+    input_bytes: usize,
+    output: Option<(usize, usize)>,
     duration_ms: f64,
     cache_hit: bool,
 ) {
@@ -621,8 +806,9 @@ pub fn record_gain_event(
         "ts": ts,
         "kind": kind,
         "cmd": label,
-        "raw_bytes": raw_bytes,
-        "compact_bytes": compact_bytes,
+        "input_bytes": input_bytes,
+        "raw_bytes": output.map(|o| o.0),
+        "compact_bytes": output.map(|o| o.1),
         "duration_ms": (duration_ms * 100.0).round() / 100.0,
         "cache_hit": cache_hit,
     });
@@ -662,6 +848,14 @@ pub fn read_gain_summary(cache_root: &Path) -> Result<Value> {
 }
 
 /// Summarize recorded telemetry from `<cache_root>/gain.jsonl`, optionally filtered to events within `since_secs`.
+///
+/// Two separate measures: output compaction (`raw_bytes` before compaction vs `compact_bytes`
+/// returned; only their difference counts as saved) and local processing (`input_bytes` read from
+/// files by run/mem/plate calls, never counted as saved). Records written before `input_bytes`
+/// existed stored that disk input in `raw_bytes` for `run`/`mem`/`tool`: read it back as input.
+/// Kind `tool` and labels `tool:<name>` are reported as `plate`. Events whose output was not
+/// measured (`null` sizes) count as calls and input but are left out of the output totals and
+/// counted in `output_unmeasured_calls`.
 pub fn read_gain_summary_since(cache_root: &Path, since_secs: Option<u64>) -> Result<Value> {
     let gain_path = cache_root.join("gain.jsonl");
     let now_secs = SystemTime::now()
@@ -670,144 +864,123 @@ pub fn read_gain_summary_since(cache_root: &Path, since_secs: Option<u64>) -> Re
         .as_secs();
     let cutoff = since_secs.map(|s| now_secs.saturating_sub(s));
 
-    let mut calls = 0u64;
-    let mut raw_total = 0u64;
-    let mut compact_total = 0u64;
+    // (calls, input, raw, compact, output not measured)
+    type Acc = (u64, u64, u64, u64, u64);
+    let mut total: Acc = Default::default();
+    let mut local_calls = 0u64;
+    let mut local_returned = 0u64;
     let mut cache_hits = 0u64;
     let mut total_duration_ms = 0.0f64;
-    let mut by_cmd: BTreeMap<String, (u64, u64, u64)> = BTreeMap::new();
-    let mut by_kind: BTreeMap<String, (u64, u64, u64)> = BTreeMap::new();
+    let mut by_cmd: BTreeMap<String, Acc> = BTreeMap::new();
+    let mut by_kind: BTreeMap<String, Acc> = BTreeMap::new();
 
     if gain_path.is_file() {
         let content = fs::read_to_string(&gain_path)
             .with_context(|| format!("failed to read {}", gain_path.display()))?;
         for line in content.lines() {
-            let t = line.trim();
-            if t.is_empty() {
+            let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
                 continue;
-            }
-            if let Ok(v) = serde_json::from_str::<Value>(t) {
-                if let Some(min_ts) = cutoff {
-                    let ts = v.get("ts").and_then(|n| n.as_u64()).unwrap_or(0);
-                    if ts < min_ts {
-                        continue;
-                    }
+            };
+            if let Some(min_ts) = cutoff {
+                if v.get("ts").and_then(|n| n.as_u64()).unwrap_or(0) < min_ts {
+                    continue;
                 }
-                let kind = v
-                    .get("kind")
-                    .and_then(|c| c.as_str())
-                    .unwrap_or("exec")
-                    .to_string();
-                let cmd = v
-                    .get("cmd")
-                    .and_then(|c| c.as_str())
-                    .unwrap_or("unknown")
-                    .to_string();
-                let raw_b = v.get("raw_bytes").and_then(|n| n.as_u64()).unwrap_or(0);
-                let cmp_b = v.get("compact_bytes").and_then(|n| n.as_u64()).unwrap_or(0);
-                let dur_ms = v.get("duration_ms").and_then(|n| n.as_f64()).unwrap_or(0.0);
-                let is_hit = v
-                    .get("cache_hit")
-                    .and_then(|b| b.as_bool())
-                    .unwrap_or(false);
+            }
+            let kind = match v.get("kind").and_then(|c| c.as_str()).unwrap_or("exec") {
+                "tool" => "plate",
+                k => k,
+            }
+            .to_string();
+            let cmd = v.get("cmd").and_then(|c| c.as_str()).unwrap_or("unknown");
+            let cmd = match cmd.strip_prefix("tool:") {
+                Some(name) => format!("plate:{name}"),
+                None => cmd.to_string(),
+            };
+            let num = |k: &str| v.get(k).and_then(|n| n.as_u64()).unwrap_or(0);
+            let (input_b, raw_b, cmp_b) = match v.get("input_bytes") {
+                Some(n) => (
+                    n.as_u64().unwrap_or(0),
+                    num("raw_bytes"),
+                    num("compact_bytes"),
+                ),
+                None if kind != "exec" => {
+                    (num("raw_bytes"), num("compact_bytes"), num("compact_bytes"))
+                }
+                None => (0, num("raw_bytes"), num("compact_bytes")),
+            };
+            let unmeasured = v.get("compact_bytes").is_some_and(Value::is_null) as u64;
 
-                calls += 1;
-                raw_total += raw_b;
-                compact_total += cmp_b;
-                if is_hit {
+            total_duration_ms += v.get("duration_ms").and_then(|n| n.as_f64()).unwrap_or(0.0);
+            if kind != "exec" {
+                local_calls += 1;
+                local_returned += cmp_b;
+                if v.get("cache_hit").and_then(|b| b.as_bool()) == Some(true) {
                     cache_hits += 1;
                 }
-                total_duration_ms += dur_ms;
-
-                let entry = by_cmd.entry(cmd).or_insert((0, 0, 0));
-                entry.0 += 1;
-                entry.1 += raw_b;
-                entry.2 += cmp_b;
-
-                let k_entry = by_kind.entry(kind).or_insert((0, 0, 0));
-                k_entry.0 += 1;
-                k_entry.1 += raw_b;
-                k_entry.2 += cmp_b;
+            }
+            for acc in [
+                &mut total,
+                by_cmd.entry(cmd).or_default(),
+                by_kind.entry(kind).or_default(),
+            ] {
+                acc.0 += 1;
+                acc.1 += input_b;
+                acc.2 += raw_b;
+                acc.3 += cmp_b;
+                acc.4 += unmeasured;
             }
         }
     }
 
-    let saved_bytes = raw_total.saturating_sub(compact_total);
-    let saved_pct = if raw_total > 0 {
-        (saved_bytes as f64 / raw_total as f64) * 100.0
-    } else {
-        0.0
+    let pct = |part: u64, whole: u64| {
+        if whole > 0 {
+            (part as f64 / whole as f64 * 1000.0).round() / 10.0
+        } else {
+            0.0
+        }
     };
-    let cache_hit_pct = if calls > 0 {
-        (cache_hits as f64 / calls as f64) * 100.0
-    } else {
-        0.0
+    let row = |key: &str, name: String, (c, ib, rb, cb, un): Acc| {
+        let sb = rb.saturating_sub(cb);
+        json!({
+            key: name,
+            "calls": c,
+            "input_bytes": ib,
+            "raw_bytes": rb,
+            "compact_bytes": cb,
+            "saved_bytes": sb,
+            "est_tokens_saved": sb / 4,
+            "saved_pct": pct(sb, rb),
+            "output_unmeasured_calls": un,
+        })
     };
     let mut top: Vec<Value> = by_cmd
         .into_iter()
-        .map(|(cmd, (c, rb, cb))| {
-            let sb = rb.saturating_sub(cb);
-            let pct = if rb > 0 {
-                (sb as f64 / rb as f64) * 100.0
-            } else {
-                0.0
-            };
-            json!({
-                "cmd": cmd,
-                "calls": c,
-                "raw_bytes": rb,
-                "compact_bytes": cb,
-                "saved_bytes": sb,
-                "est_tokens_saved": sb / 4,
-                "saved_pct": (pct * 10.0).round() / 10.0,
-            })
-        })
+        .map(|(cmd, t)| row("cmd", cmd, t))
         .collect();
-    top.sort_by(|a, b| {
-        b["saved_bytes"]
-            .as_u64()
-            .unwrap_or(0)
-            .cmp(&a["saved_bytes"].as_u64().unwrap_or(0))
-    });
-
+    top.sort_by_key(|r| std::cmp::Reverse(r["saved_bytes"].as_u64().unwrap_or(0)));
     let mut kinds: Vec<Value> = by_kind
         .into_iter()
-        .map(|(kind, (c, rb, cb))| {
-            let sb = rb.saturating_sub(cb);
-            let pct = if rb > 0 {
-                (sb as f64 / rb as f64) * 100.0
-            } else {
-                0.0
-            };
-            json!({
-                "kind": kind,
-                "calls": c,
-                "raw_bytes": rb,
-                "compact_bytes": cb,
-                "saved_bytes": sb,
-                "est_tokens_saved": sb / 4,
-                "saved_pct": (pct * 10.0).round() / 10.0,
-            })
-        })
+        .map(|(kind, t)| row("kind", kind, t))
         .collect();
-    kinds.sort_by(|a, b| {
-        b["calls"]
-            .as_u64()
-            .unwrap_or(0)
-            .cmp(&a["calls"].as_u64().unwrap_or(0))
-    });
+    kinds.sort_by_key(|r| std::cmp::Reverse(r["calls"].as_u64().unwrap_or(0)));
 
+    let (calls, input_total, raw_total, compact_total, unmeasured_total) = total;
+    let saved_bytes = raw_total.saturating_sub(compact_total);
     Ok(json!({
         "calls": calls,
+        "output_unmeasured_calls": unmeasured_total,
         "raw_bytes": raw_total,
         "compact_bytes": compact_total,
         "saved_bytes": saved_bytes,
         "est_raw_tokens": raw_total / 4,
         "est_compact_tokens": compact_total / 4,
         "est_tokens_saved": saved_bytes / 4,
-        "saved_pct": (saved_pct * 10.0).round() / 10.0,
+        "saved_pct": pct(saved_bytes, raw_total),
+        "local_calls": local_calls,
+        "input_bytes": input_total,
+        "local_returned_bytes": local_returned,
         "cache_hits": cache_hits,
-        "cache_hit_pct": (cache_hit_pct * 10.0).round() / 10.0,
+        "cache_hit_pct": pct(cache_hits, local_calls),
         "total_duration_ms": (total_duration_ms * 100.0).round() / 100.0,
         "by_kind": kinds,
         "by_command": top,
@@ -855,9 +1028,36 @@ mod tests {
         assert!(out.changed);
         assert!(out.text.contains("[... repeated 39 more times]"));
         assert!(out.saved_log.as_ref().is_some_and(|p| p.is_file()));
-        let summary = read_gain_summary(&dir).unwrap();
-        assert_eq!(summary["calls"], 1);
-        assert!(summary["saved_bytes"].as_u64().unwrap() > 512);
+        assert!(out.raw_bytes - out.compact_bytes > 512);
+        // The caller records one run/plate event with these sizes, so nothing is recorded here.
+        assert!(!dir.join("gain.jsonl").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reuses_the_full_log_of_a_capture_the_runner_cut() {
+        let dir = PathBuf::from(format!("/tmp/boiler_compact_prior_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let full = dir.join("full_capture.log");
+        let data: String = (0..500).map(|i| format!("row {i}\n")).collect();
+        fs::write(&full, &data).unwrap();
+        let cut = crate::runner::truncate_head_tail(data.as_bytes(), 2000, Some(&full));
+        let cut = String::from_utf8(cut).unwrap();
+        let out = compact_generic_output(&cut, 500, Some(&dir), "t");
+        assert_eq!(out.saved_log.as_deref(), Some(full.as_path()));
+        let shown = full.display().to_string();
+        assert!(out.text.contains(&format!("full output: {shown}] ...")));
+        assert!(out.text.contains(&format!("full log: {shown}]")));
+        assert!(!dir.join("outputs").exists());
+
+        // Output that only quotes that notice gets its own raw output saved and named.
+        let quoted = format!("transcript of an earlier run:\n{cut}");
+        let out = compact_generic_output(&quoted, 500, Some(&dir), "t");
+        let own = out.saved_log.expect("own log saved");
+        assert_ne!(own, full);
+        assert_eq!(fs::read_to_string(&own).unwrap(), quoted);
+        assert!(out.text.contains(&format!("full log: {}]", own.display())));
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -887,7 +1087,7 @@ test result: FAILED. 2 passed; 1 failed; 0 ignored
 
         let diff_raw = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,9 +1,9 @@\n ctx1\n ctx2\n ctx3\n ctx4\n ctx5\n-old\n+new\n";
         let d_out = compact_command_output("git", &["diff".into()], diff_raw, 0, 65_536, None);
-        assert!(d_out.text.contains("(+3 unchanged lines)"));
+        assert!(!d_out.text.contains("ctx4") && d_out.text.contains(" ctx5\n-old"));
         assert!(d_out.text.contains("-old") && d_out.text.contains("+new"));
 
         let log_raw = "\
@@ -927,6 +1127,175 @@ Date:   Sun Dec 6 12:00:00 2026 +0100
         assert!(p_out.text.contains("AssertionError: boom"));
     }
 
+    fn argv(s: &str) -> Vec<String> {
+        s.split_whitespace().map(String::from).collect()
+    }
+
+    #[test]
+    fn launchers_resolve_to_the_program_that_picks_the_filter() {
+        let inner = |s: &str| filter_argv(&argv(s)).join(" ");
+        assert_eq!(inner("uv run --with pytest pytest -v"), "pytest -v");
+        assert_eq!(
+            inner("uv run --offline --no-project --with=pytest -p 3.12 pytest"),
+            "pytest"
+        );
+        assert_eq!(inner("python3 -m pytest -q"), "pytest -q");
+        assert_eq!(inner("uv run python -m pytest -x"), "pytest -x");
+        assert_eq!(inner("poetry run pytest"), "pytest");
+        assert_eq!(inner("pipenv run pytest"), "pytest");
+        assert_eq!(inner("uvx pytest"), "pytest");
+        assert_eq!(inner("npx --yes jest --ci"), "jest --ci");
+        assert_eq!(inner("pnpm exec vitest run"), "vitest run");
+        assert_eq!(inner("yarn jest"), "jest");
+        assert_eq!(inner("bun x vitest"), "vitest");
+        assert_eq!(inner("bunx jest"), "jest");
+        assert_eq!(inner("env RUST_LOG=debug -u FOO cargo test"), "cargo test");
+        // Unknown launchers, launchers of unfiltered programs and bare launchers stay as they are.
+        assert_eq!(inner("time pytest"), "time pytest");
+        assert_eq!(inner("uv run python script.py"), "uv run python script.py");
+        assert_eq!(inner("yarn test"), "yarn test");
+        assert_eq!(inner("uv run"), "uv run");
+        assert_eq!(inner("env"), "env");
+
+        assert_eq!(
+            subcommand("git", &argv("-C ../repo -c a=b --no-pager log -n 5")),
+            "log"
+        );
+        assert_eq!(subcommand("git", &argv("--git-dir=.git diff")), "diff");
+        assert_eq!(subcommand("cargo", &argv("+nightly test -p x")), "test");
+        assert_eq!(subcommand("ls", &argv("-la src")), "src");
+    }
+
+    #[test]
+    fn wrapped_commands_get_the_filter_and_label_of_the_real_program() {
+        let dir = PathBuf::from(format!("/tmp/boiler_wrapped_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut pytest_raw = String::new();
+        for i in 0..40 {
+            pytest_raw.push_str(&format!(
+                "tests/test_app.py::test_{i} PASSED      [ {i}%]\n"
+            ));
+        }
+        pytest_raw.push_str("tests/test_app.py::test_fail FAILED\nE   AssertionError: boom\n");
+        for cmd in [
+            "uv run --with pytest pytest -v",
+            "python -m pytest -v",
+            "poetry run pytest -v",
+        ] {
+            let a = argv(cmd);
+            let out = compact_command_output(&a[0], &a[1..], &pytest_raw, 1, 65_536, Some(&dir));
+            assert!(
+                out.text.contains("[tests: 40 passed lines omitted]"),
+                "{cmd}"
+            );
+            assert!(out.text.contains("test_fail FAILED") && out.text.contains("boom"));
+        }
+
+        let log_raw = "commit abcdef1234567890\nAuthor: Alice <a@example.com>\nDate:   Mon Dec 7 09:00:00 2026 +0100\n\n    Fix widget\n";
+        let a = argv("git -C /some/repo --no-pager log -n 1");
+        let out = compact_command_output(&a[0], &a[1..], log_raw, 0, 65_536, Some(&dir));
+        assert_eq!(out.text, "abcdef12 Mon Dec 7 09:00:00 Alice: Fix widget\n");
+
+        let s = read_gain_summary(&dir).unwrap();
+        let cmds: Vec<&str> = s["by_command"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["cmd"].as_str().unwrap())
+            .collect();
+        assert!(
+            cmds.contains(&"pytest") && cmds.contains(&"git log"),
+            "{cmds:?}"
+        );
+        assert!(!cmds
+            .iter()
+            .any(|c| c.starts_with("uv") || c.starts_with("python")));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn git_diff_keeps_every_change_and_header_and_drops_context_and_index() {
+        let raw = "\
+diff --git a/src/a.rs b/src/a.rs
+index 1111111..2222222 100644
+--- a/src/a.rs
++++ b/src/a.rs
+@@ -10,12 +10,12 @@ fn main() {
+ c1
+ c2
+ c3
+-old one
++new one
+ m1
+ m2
+ m3
+ m4
+ m5
+ m6
+-old two
++new two
+ t1
+ t2
+ t3
+\\ No newline at end of file
+diff --git a/old.rs b/new.rs
+similarity index 100%
+rename from old.rs
+rename to new.rs
+diff --git a/run.sh b/run.sh
+old mode 100644
+new mode 100755
+diff --git a/logo.png b/logo.png
+index 3333333..4444444 100644
+Binary files a/logo.png and b/logo.png differ
+diff --git a/added.txt b/added.txt
+new file mode 100644
+index 0000000..5555555
+--- /dev/null
++++ b/added.txt
+@@ -0,0 +1 @@
++ hello
+";
+        let out = compact_git_diff(raw);
+        assert_eq!(
+            out,
+            "\
+diff --git a/src/a.rs b/src/a.rs
+--- a/src/a.rs
++++ b/src/a.rs
+@@ -10,12 +10,12 @@ fn main() {
+ c3
+-old one
++new one
+ m1
+  ... (+4 unchanged lines)
+ m6
+-old two
++new two
+ t1
+ t2
+ t3
+\\ No newline at end of file
+diff --git a/old.rs b/new.rs
+similarity 100% renamed old.rs -> new.rs
+diff --git a/run.sh b/run.sh
+mode 100644 -> 100755
+diff --git a/logo.png b/logo.png
+Binary files a/logo.png and b/logo.png differ
+diff --git a/added.txt b/added.txt
+new file mode 100644
+--- /dev/null
++++ b/added.txt
+@@ -0,0 +1 @@
++ hello
+"
+        );
+        // A word diff has no +/- column, so it is left alone.
+        let word = "@@ -1 +1 @@\n    a [-b-]{+B+} c\n";
+        let w = compact_command_output("git", &argv("diff --word-diff"), word, 0, 65_536, None);
+        assert_eq!(w.text, word);
+    }
+
     #[test]
     fn summarizes_multi_kind_gain_and_since_filter() {
         let dir = PathBuf::from(format!(
@@ -945,18 +1314,71 @@ Date:   Sun Dec 6 12:00:00 2026 +0100
             format!("{{\"ts\":{old_ts},\"kind\":\"exec\",\"cmd\":\"old\",\"raw_bytes\":1000,\"compact_bytes\":100}}\n"),
         )
         .unwrap();
-        record_gain_event(&dir, "run", "<eval>", 5000, 200, 12.5, true);
-        record_gain_event(&dir, "mem", "sql", 8000, 400, 3.0, false);
+        // A run that read 5000 B and printed 200 B, a mem query that read 8000 B and returned 400 B
+        // after truncating 900 B of output: only the 500 B cut from the mem output is a saving.
+        record_gain_event(&dir, "run", "<eval>", 5000, Some((200, 200)), 12.5, true);
+        record_gain_event(&dir, "mem", "sql", 8000, Some((900, 400)), 3.0, false);
+        // A CLI plate whose output went straight to the terminal: read 700 B, output not measured.
+        record_gain_event(&dir, "plate", "plate:x", 700, None, 1.0, true);
 
         assert_eq!(parse_since_duration_secs("7d").unwrap(), 7 * 86400);
         let all = read_gain_summary(&dir).unwrap();
-        assert_eq!(all["calls"], 3);
-        assert_eq!(all["cache_hits"], 1);
+        assert_eq!(all["calls"], 4);
+        assert_eq!(all["local_calls"], 3);
+        assert_eq!(all["cache_hits"], 2);
+        assert_eq!(all["saved_bytes"], 900 + 500);
         let recent = read_gain_summary_since(&dir, Some(24 * 3600)).unwrap();
-        assert_eq!(recent["calls"], 2);
-        assert_eq!(recent["raw_bytes"], 13000);
+        assert_eq!(recent["calls"], 3);
+        assert_eq!(recent["input_bytes"], 13700);
+        assert_eq!(recent["raw_bytes"], 1100);
+        assert_eq!(recent["compact_bytes"], 600);
+        assert_eq!(recent["saved_bytes"], 500);
+        assert_eq!(recent["local_returned_bytes"], 600);
+        assert_eq!(recent["output_unmeasured_calls"], 1);
         let kinds = recent["by_kind"].as_array().unwrap();
-        assert_eq!(kinds.len(), 2);
+        assert_eq!(kinds.len(), 3);
+        let plate = kinds.iter().find(|k| k["kind"] == "plate").unwrap();
+        assert_eq!(plate["output_unmeasured_calls"], 1);
+        assert_eq!(plate["input_bytes"], 700);
+        assert_eq!(plate["raw_bytes"], 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_records_count_disk_input_as_read_not_saved_and_tool_reads_as_plate() {
+        let dir = PathBuf::from(format!(
+            "/tmp/boiler_gain_legacy_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        // Old format: no `input_bytes`; for run/mem/tool `raw_bytes` was the bytes read from disk.
+        fs::write(
+            dir.join("gain.jsonl"),
+            concat!(
+                "{\"ts\":1,\"kind\":\"run\",\"cmd\":\"<eval>\",\"raw_bytes\":300000000,\"compact_bytes\":12,\"duration_ms\":5.0,\"cache_hit\":true}\n",
+                "{\"ts\":1,\"kind\":\"tool\",\"cmd\":\"tool:bundle-landing\",\"raw_bytes\":124886,\"compact_bytes\":0,\"cache_hit\":true}\n",
+                "{\"ts\":1,\"kind\":\"exec\",\"cmd\":\"git log\",\"raw_bytes\":1000,\"compact_bytes\":100}\n",
+                "not json\n",
+            ),
+        )
+        .unwrap();
+        let s = read_gain_summary(&dir).unwrap();
+        assert_eq!(s["calls"], 3);
+        assert_eq!(s["input_bytes"], 300_000_000 + 124_886);
+        assert_eq!(
+            s["saved_bytes"], 900,
+            "only the exec compaction is saved: {s}"
+        );
+        assert_eq!(s["raw_bytes"], 12 + 1000);
+        let kinds = s["by_kind"].as_array().unwrap();
+        let plate = kinds.iter().find(|k| k["kind"] == "plate").unwrap();
+        assert_eq!(plate["input_bytes"], 124_886);
+        assert_eq!(plate["saved_bytes"], 0);
+        assert!(!kinds.iter().any(|k| k["kind"] == "tool"));
+        let cmds = s["by_command"].as_array().unwrap();
+        assert_eq!(cmds[0]["cmd"], "git log");
+        assert!(cmds.iter().any(|c| c["cmd"] == "plate:bundle-landing"));
         let _ = fs::remove_dir_all(&dir);
     }
 }

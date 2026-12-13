@@ -1,4 +1,4 @@
-use crate::runner::truncate_head_tail;
+use crate::runner::{truncate_head_tail, truncation_log_path};
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -202,7 +202,7 @@ fn collapse_repeats_and_blanks(text: &str) -> String {
     joined
 }
 
-fn save_overflow_log(cache_root: &Path, raw: &str) -> Option<PathBuf> {
+pub(crate) fn save_overflow_log(cache_root: &Path, raw: &[u8]) -> Option<PathBuf> {
     let dir = cache_root.join("outputs");
     fs::create_dir_all(&dir).ok()?;
     let now_ms = SystemTime::now()
@@ -211,7 +211,7 @@ fn save_overflow_log(cache_root: &Path, raw: &str) -> Option<PathBuf> {
         .as_millis();
     let seq = LOG_SEQ.fetch_add(1, Ordering::Relaxed);
     let path = dir.join(format!("out_{now_ms}_{seq}.log"));
-    fs::write(&path, raw.as_bytes()).ok()?;
+    fs::write(&path, raw).ok()?;
 
     // Prune oldest archived logs past MAX_ARCHIVED_LOGS
     if let Ok(entries) = fs::read_dir(&dir) {
@@ -238,37 +238,43 @@ fn finalize_outcome(
     cache_root: Option<&Path>,
     label: &str,
     record: bool,
+    prior_log: Option<&str>,
 ) -> CompactOutcome {
     let raw_bytes = raw.len();
     let truncated = max_bytes > 0 && compact.len() > max_bytes;
+    // `prior_log` holds the complete bytes of a capture the runner already cut; naming it
+    // instead of saving `raw` keeps the named log the full output, not the cut capture.
+    let saved_log = cache_root
+        .filter(|_| truncated || raw_bytes.saturating_sub(compact.len()) >= 512)
+        .and_then(|root| {
+            prior_log
+                .map(PathBuf::from)
+                .or_else(|| save_overflow_log(root, raw.as_bytes()))
+        });
     if truncated {
-        let trunc_bytes = truncate_head_tail(compact.as_bytes(), max_bytes);
+        let trunc_bytes = truncate_head_tail(compact.as_bytes(), max_bytes, saved_log.as_deref());
         compact = String::from_utf8_lossy(&trunc_bytes).into_owned();
     }
 
     let saved_bytes = raw_bytes.saturating_sub(compact.len());
-    let mut saved_log = None;
-    if let Some(root) = cache_root {
-        if truncated || saved_bytes >= 512 {
-            if let Some(path) = save_overflow_log(root, raw) {
-                let pct = if raw_bytes > 0 {
-                    (saved_bytes as f64 / raw_bytes as f64) * 100.0
-                } else {
-                    0.0
-                };
-                if !compact.is_empty() && !compact.ends_with('\n') {
-                    compact.push('\n');
-                }
-                compact.push_str(&format!(
-                    "[compacted: {}B -> {}B (-{:.0}%), full log: {}]",
-                    raw_bytes,
-                    compact.len(),
-                    pct,
-                    path.display()
-                ));
-                saved_log = Some(path);
-            }
+    if let Some(path) = &saved_log {
+        let pct = if raw_bytes > 0 {
+            (saved_bytes as f64 / raw_bytes as f64) * 100.0
+        } else {
+            0.0
+        };
+        if !compact.is_empty() && !compact.ends_with('\n') {
+            compact.push('\n');
         }
+        compact.push_str(&format!(
+            "[compacted: {}B -> {}B (-{:.0}%), full log: {}]",
+            raw_bytes,
+            compact.len(),
+            pct,
+            path.display()
+        ));
+    }
+    if let Some(root) = cache_root {
         if record {
             record_gain(root, label, raw_bytes, compact.len());
         }
@@ -304,7 +310,12 @@ pub fn compact_generic_output(
     }
     let stripped = strip_ansi_and_cr(raw);
     let collapsed = collapse_repeats_and_blanks(&stripped);
-    finalize_outcome(raw, collapsed, max_bytes, cache_root, label, false)
+    // Script output may be a capture the runner cut in this run and saved in full;
+    // `truncation_log_path` checks the log against the text, so a quoted notice is not reused.
+    let prior_log = truncation_log_path(raw);
+    finalize_outcome(
+        raw, collapsed, max_bytes, cache_root, label, false, prior_log,
+    )
 }
 
 fn compact_cargo_output(text: &str, is_test: bool) -> String {
@@ -751,7 +762,7 @@ pub fn compact_command_output(
         _ => stripped,
     };
     let collapsed = collapse_repeats_and_blanks(&specialized);
-    finalize_outcome(raw, collapsed, max_bytes, cache_root, &label, true)
+    finalize_outcome(raw, collapsed, max_bytes, cache_root, &label, true, None)
 }
 
 /// Append a best-effort JSONL telemetry record for one `boiler exec` compaction.
@@ -1020,6 +1031,33 @@ mod tests {
         assert!(out.raw_bytes - out.compact_bytes > 512);
         // The caller records one run/plate event with these sizes, so nothing is recorded here.
         assert!(!dir.join("gain.jsonl").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reuses_the_full_log_of_a_capture_the_runner_cut() {
+        let dir = PathBuf::from(format!("/tmp/boiler_compact_prior_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let full = dir.join("full_capture.log");
+        let data: String = (0..500).map(|i| format!("row {i}\n")).collect();
+        fs::write(&full, &data).unwrap();
+        let cut = crate::runner::truncate_head_tail(data.as_bytes(), 2000, Some(&full));
+        let cut = String::from_utf8(cut).unwrap();
+        let out = compact_generic_output(&cut, 500, Some(&dir), "t");
+        assert_eq!(out.saved_log.as_deref(), Some(full.as_path()));
+        let shown = full.display().to_string();
+        assert!(out.text.contains(&format!("full output: {shown}] ...")));
+        assert!(out.text.contains(&format!("full log: {shown}]")));
+        assert!(!dir.join("outputs").exists());
+
+        // Output that only quotes that notice gets its own raw output saved and named.
+        let quoted = format!("transcript of an earlier run:\n{cut}");
+        let out = compact_generic_output(&quoted, 500, Some(&dir), "t");
+        let own = out.saved_log.expect("own log saved");
+        assert_ne!(own, full);
+        assert_eq!(fs::read_to_string(&own).unwrap(), quoted);
+        assert!(out.text.contains(&format!("full log: {}]", own.display())));
         let _ = fs::remove_dir_all(&dir);
     }
 

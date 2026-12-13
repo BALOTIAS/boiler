@@ -11,8 +11,8 @@ Turn repetitive scratchpad scripts into fast, self-documenting, cross-session as
 
 | Primitive | Storage | When to Build It | How Agents Invoke It |
 | :--- | :--- | :--- | :--- |
-| **Plate** | `.boiler/plates/` (project) or global | One runnable CLI/audit/transform you will call again | `boiler plate <name>` (`tool` alias), `boiler_plate(action="run")`, or dynamic `boiler_user_<name>` MCP tool |
-| **Pack** | `.boiler/packs/` (project) or global | Shared Rust helper functions or extra Cargo crates used across plates/scripts | `--pack <name>`, `packs: [...]`, or `// boiler:pack <name>` |
+| **Plate** | `.boiler/plates/` (project) or global | One runnable CLI/audit/transform you will call again | `boiler plate <name>` (`tool` alias), `boiler_plate(action="run")`, or dynamic `boiler_user_<name>` MCP tool (once the workspace is trusted, `boiler trust`) |
+| **Pack** | `.boiler/packs/` (project) or global | Shared Rust helper functions or extra Cargo crates used across plates/scripts | `--pack <name>`, `packs: [...]`, or `// boiler:pack <name>` (project packs: once the workspace is trusted, `boiler trust`) |
 | **Skill** | `SKILL.md` + optional scripts/plates | Domain instructions teaching agents *when* and *how* to orchestrate plates/workflows | Agent reads `SKILL.md` on trigger |
 
 If unsure: start with a **Plate** (`--scope project`); extract a **Pack** only when two or more scripts share helper code or need a crate outside the 74 bundled in `boiler_prelude`.

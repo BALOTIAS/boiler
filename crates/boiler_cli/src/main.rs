@@ -274,6 +274,9 @@ fn cmd_run(args: &[String]) -> Result<()> {
         None
     };
 
+    let saved_scope = save_as
+        .as_ref()
+        .map(|_| save_scope.unwrap_or(ToolScope::Local));
     let res = if let Some(sock_path) = daemon_sock {
         let mut piped_stdin: Option<Vec<u8>> = None;
         // Slurp stdin for the daemon only when the snippet can read it: agent shells hand us a
@@ -365,6 +368,9 @@ fn cmd_run(args: &[String]) -> Result<()> {
             }
         }
     };
+    if let Some(note) = saved_scope.and_then(tools::trust_note) {
+        eprintln!("{note}");
+    }
 
     if timing {
         eprintln!(
@@ -693,6 +699,9 @@ fn cmd_tool(args: &[String]) -> Result<()> {
                     );
                 }
             }
+            if let Some(note) = tools::trust_note(scope) {
+                eprintln!("{note}");
+            }
             Ok(())
         }
         "list" => {
@@ -730,6 +739,11 @@ fn cmd_tool(args: &[String]) -> Result<()> {
             } else {
                 for t in &items {
                     println!("{}", t.name);
+                }
+            }
+            if items.iter().any(|t| t.scope != ToolScope::Global) {
+                if let Some(note) = tools::trust_note(ToolScope::Local) {
+                    eprintln!("{note}");
                 }
             }
             Ok(())
@@ -895,6 +909,9 @@ fn cmd_tool(args: &[String]) -> Result<()> {
             )?;
             println!("saved `{}` in {} scope", saved.name, saved.scope.as_str());
             println!("{}", crate::tools::rerun_hint(&saved.name));
+            if let Some(note) = tools::trust_note(scope) {
+                eprintln!("{note}");
+            }
             Ok(())
         }
         "promote" => {
@@ -948,6 +965,9 @@ fn cmd_tool(args: &[String]) -> Result<()> {
                 promoted.name,
                 promoted.scope.as_str()
             );
+            if let Some(note) = tools::trust_note(to) {
+                eprintln!("{note}");
+            }
             Ok(())
         }
         "rm" => {
@@ -1603,6 +1623,7 @@ if let Some(out_path) = env_var("BOILER_MEM_OUT").filter(|s| !s.trim().is_empty(
     if !loaded.is_empty() { obj.insert("loaded".to_string(), Value::Array(loaded)); }
     obj.insert("written_path".to_string(), json!(out_path));
     obj.insert("written_rows".to_string(), json!(n));
+    obj.extend(mem_written_info(&out_path));
     println!("{}", serde_json::to_string_pretty(&Value::Object(obj))?);
     return Ok(());
 }
@@ -1699,10 +1720,15 @@ fn cmd_pack(args: &[String]) -> Result<()> {
                 i += 1;
             }
             let items = list_packs(scope)?;
+            let any_inactive = items.iter().any(|(m, _)| !packs::pack_active(m.scope));
             if as_json {
                 let vals: Vec<Value> = items
                     .iter()
-                    .map(|(m, built)| m.to_json_value(*built))
+                    .map(|(m, built)| {
+                        let mut v = m.to_json_value(*built);
+                        v["active"] = Value::Bool(packs::pack_active(m.scope));
+                        v
+                    })
                     .collect();
                 println!("{}", serde_json::to_string_pretty(&vals)?);
             } else if items.is_empty() {
@@ -1722,11 +1748,19 @@ fn cmd_pack(args: &[String]) -> Result<()> {
                         format!(" — {}", m.description)
                     };
                     println!(
-                        "{:<20} [{:<7}] [{status:<7}] ({crates_s}){desc}",
+                        "{:<20} [{:<7}] [{status:<7}] ({crates_s}){desc}{}",
                         m.name,
-                        m.scope.as_str()
+                        m.scope.as_str(),
+                        if packs::pack_active(m.scope) {
+                            ""
+                        } else {
+                            "  (not active)"
+                        }
                     );
                 }
+            }
+            if any_inactive {
+                eprintln!("{}", tools::TRUST_NOTE);
             }
             Ok(())
         }
@@ -1892,6 +1926,9 @@ fn cmd_pack(args: &[String]) -> Result<()> {
                 );
             } else {
                 println!("added pack `{}` ({})", meta.name, meta.scope.as_str());
+            }
+            if !packs::pack_active(meta.scope) {
+                eprintln!("{}", tools::TRUST_NOTE);
             }
             Ok(())
         }
@@ -2068,28 +2105,44 @@ fn cmd_upstream(args: &[String]) -> Result<()> {
                 }
                 i += 1;
             }
+            let inactive = upstreams::inactive_project_upstreams();
             let items: Vec<UpstreamConfig> = load_all_upstreams()
                 .into_values()
+                .chain(inactive.iter().cloned())
                 .filter(|c| scope.map(|s| c.scope == s).unwrap_or(true))
                 .collect();
+            let is_inactive = |c: &UpstreamConfig| {
+                c.scope == UpstreamScope::Project && inactive.iter().any(|i| i.name == c.name)
+            };
             if as_json {
-                let vals: Vec<Value> = items.iter().map(UpstreamConfig::to_summary_json).collect();
+                let vals: Vec<Value> = items
+                    .iter()
+                    .map(|c| {
+                        let mut v = c.to_summary_json();
+                        v["active"] = Value::Bool(!is_inactive(c));
+                        v
+                    })
+                    .collect();
                 println!("{}", serde_json::to_string_pretty(&vals)?);
             } else if items.is_empty() {
                 println!(
                     "(no upstreams configured; use `boiler upstream add ...` or `boiler upstream import --auto`)"
                 );
             } else {
-                for c in items {
+                for c in &items {
                     let s = c.to_summary_json();
                     println!(
-                        "{:<18} [{:<7}] [{:<5}] {}",
+                        "{:<18} [{:<7}] [{:<5}] {}{}",
                         c.name,
                         c.scope.as_str(),
                         c.transport_kind(),
-                        s["target"].as_str().unwrap_or("")
+                        s["target"].as_str().unwrap_or(""),
+                        if is_inactive(c) { "  (not active)" } else { "" }
                     );
                 }
+            }
+            if !inactive.is_empty() {
+                eprintln!("{}", tools::TRUST_NOTE);
             }
             Ok(())
         }
@@ -2290,6 +2343,9 @@ fn cmd_upstream(args: &[String]) -> Result<()> {
             };
             save_upstream(cfg)?;
             println!("added upstream `{name}` ({})", scope.as_str());
+            if scope == UpstreamScope::Project && !tools::workspace_trusted(Path::new(".")) {
+                eprintln!("{}", tools::TRUST_NOTE);
+            }
             Ok(())
         }
         "import" => {
@@ -3544,6 +3600,40 @@ fn cmd_watch(args: &[String]) -> Result<()> {
     }
 }
 
+fn cmd_trust(args: &[String]) -> Result<()> {
+    let cwd = env::current_dir()?;
+    match args.first().map(String::as_str) {
+        None | Some("--revoke") => {
+            let grant = args.is_empty();
+            let (root, (plates, ups, packs)) = tools::set_workspace_trust(&cwd, grant)?;
+            if grant {
+                println!("trusted {}", root.display());
+                println!("its {plates} plate(s) are listed as MCP tools, and its {ups} project upstream server(s) and {packs} project pack(s) are used");
+            } else {
+                println!("no longer trusted: {}", root.display());
+                println!("its {plates} plate(s) are not listed as MCP tools, and its {ups} project upstream server(s) and {packs} project pack(s) are not used");
+            }
+        }
+        Some("--status") => {
+            let root = worker::resolve_workspace_root(&cwd);
+            let state = if tools::workspace_trusted(&cwd) {
+                "trusted"
+            } else {
+                "not trusted"
+            };
+            let (plates, ups, packs) = tools::workspace_counts(&root);
+            println!("{}: {state}", root.display());
+            println!(
+                "{plates} plate(s), {ups} project upstream server(s), {packs} project pack(s)"
+            );
+        }
+        Some(other) => bail!(
+            "Unknown argument for `boiler trust`: {other}. Expected no args, --revoke or --status"
+        ),
+    }
+    Ok(())
+}
+
 fn print_help() {
     println!(
         "Boiler (boiler / boil / bl {}) — preheated single-file Rust runner & compounding agent toolbelt\n\n\
@@ -3558,6 +3648,7 @@ fn print_help() {
            boiler plate <list | search | show | catalog | install <src> | save | promote | rm | run | name> [args]  (alias: tool)\n\
            boiler pack <list | show | add | build | export | install | rm> [options]\n\
            boiler upstream <list | search | inspect | add | import | rm | test> [options]\n\
+           boiler trust [--revoke | --status]            (use this workspace's plates as MCP tools, its upstream servers and its packs)\n\
            boiler init [--agents | --claude | --cursor | --codex | --antigravity | --gemini] [--dry-run] [--json]\n\
            boiler state <list | get <k> | set <k> <json> | rm <k> | clear>\n\
            boiler mem [--session <name>] <list | get | set | rm | clear | tables | inspect | load | sql | sessions>\n\
@@ -3607,6 +3698,7 @@ fn main() -> Result<()> {
         "pack" => cmd_pack(&args[1..]),
         "upstream" => cmd_upstream(&args[1..]),
         "init" => cmd_init(&args[1..]),
+        "trust" => cmd_trust(&args[1..]),
         "state" => cmd_state(&args[1..]),
         "mem" => cmd_mem(&args[1..]),
         "exec" => cmd_exec(&args[1..]),

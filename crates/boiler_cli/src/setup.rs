@@ -250,6 +250,7 @@ fn is_arch_compatible_sysroot_libdir(dir: &Path) -> bool {
 fn resolve_system_sysroot_lib_dir(
     cache_root: &Path,
     rustc_version: Option<&str>,
+    prelude_dir: &Path,
 ) -> Result<PathBuf> {
     if let Ok(p) = env::var("BOILER_SYSROOT_LIB_DIR") {
         let pb = strip_windows_verbatim(PathBuf::from(p));
@@ -257,9 +258,12 @@ fn resolve_system_sysroot_lib_dir(
             return Ok(pb);
         }
     }
+    // The salt keeps a committed `.boiler_cache/` from pointing the runtime library path at its
+    // own directory.
+    let salt = crate::runner::fnv1a_64(crate::runner::local_cache_salt(prelude_dir).as_bytes());
     let cache_file = cache_root.join(match rustc_version {
-        Some(v) => format!("sysroot_lib_dir-{v}"),
-        None => "sysroot_lib_dir".to_string(),
+        Some(v) => format!("sysroot_lib_dir-{v}-{salt}"),
+        None => format!("sysroot_lib_dir-{salt}"),
     });
     if let Ok(cached) = fs::read_to_string(&cache_file) {
         let pb = strip_windows_verbatim(PathBuf::from(cached.trim()));
@@ -316,12 +320,24 @@ fn resolve_system_sysroot_lib_dir(
 }
 
 /// Root of the private toolchain bundle `resolve_toolchain` tries first: `BOILER_TOOLCHAIN_DIR`,
-/// else `<setup dest>/current`. The path may not exist.
+/// else `<setup dest>/current`, else none for a build tree. The path may not exist.
 pub fn private_toolchain_root() -> Option<PathBuf> {
     match env::var("BOILER_TOOLCHAIN_DIR") {
         Ok(dir) if !dir.trim().is_empty() => Some(PathBuf::from(dir)),
+        // A build tree has the same version as the installed release, so the version check
+        // cannot tell them apart: it uses its own prelude and worker, never an installed bundle.
+        _ if env::current_exe().is_ok_and(|exe| is_build_tree(&exe)) => None,
         _ => default_setup_dest().ok().map(|d| d.join("current")),
     }
+}
+
+/// `exe` sits in the layout `scripts/build.sh` makes: `target/release/boiler` next to
+/// `target/prelude/release/libboiler_prelude.*`.
+fn is_build_tree(exe: &Path) -> bool {
+    let exe = fs::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf());
+    exe.parent()
+        .and_then(Path::parent)
+        .is_some_and(|t| t.join("prelude/release").join(PRELUDE_LIB_NAME).is_file())
 }
 
 pub fn resolve_toolchain(cache_root: &Path) -> Result<ToolchainInfo> {
@@ -332,8 +348,8 @@ pub fn resolve_toolchain(cache_root: &Path) -> Result<ToolchainInfo> {
     }
 
     let mut bundle_err = None;
-    if let Ok(dest) = default_setup_dest() {
-        let current = dest.join("current");
+    // The same root `find_worker_bin` asks for, so toolchain and worker never disagree.
+    if let Some(current) = private_toolchain_root() {
         if current.exists() {
             match load_toolchain_from_root(&current, "private_cache") {
                 Ok(tc) => return Ok(tc),
@@ -390,7 +406,8 @@ fn ensure_prelude_rustc(prelude_dir: &Path) -> Result<Option<String>> {
 fn resolve_system_toolchain(cache_root: &Path) -> Result<ToolchainInfo> {
     let prelude_dir = resolve_repo_prelude_dir()?;
     let pinned = ensure_prelude_rustc(&prelude_dir)?;
-    let sysroot_lib_dir = resolve_system_sysroot_lib_dir(cache_root, pinned.as_deref())?;
+    let sysroot_lib_dir =
+        resolve_system_sysroot_lib_dir(cache_root, pinned.as_deref(), &prelude_dir)?;
     Ok(ToolchainInfo {
         source: "system_rustc".to_string(),
         root_dir: None,

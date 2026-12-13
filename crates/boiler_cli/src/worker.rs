@@ -514,8 +514,8 @@ impl WarmWorker {
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
 
-        let stdout_bytes = crate::runner::truncate_head_tail(raw_stdout.as_bytes(), max_output);
-        let stderr_bytes = crate::runner::truncate_head_tail(raw_stderr.as_bytes(), max_output);
+        let stdout_bytes = crate::runner::truncate_and_save(raw_stdout.as_bytes(), max_output);
+        let stderr_bytes = crate::runner::truncate_and_save(raw_stderr.as_bytes(), max_output);
 
         Ok(WorkerRunResponse {
             exit_code,

@@ -336,6 +336,7 @@ mod unix_worker {
                         .map_err(|e| format!("{e:#}"))?;
                     out_obj.insert("written_path".to_string(), json!(out_file));
                     out_obj.insert("written_rows".to_string(), json!(n));
+                    out_obj.extend(boiler_prelude::mem_written_info(out_file));
                 } else {
                     let res = boiler_prelude::mem_sql_run(sql).map_err(|e| format!("{e:#}"))?;
                     if let Some(Value::Array(mut rows)) = res.get("rows").cloned() {

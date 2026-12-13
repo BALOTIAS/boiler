@@ -166,6 +166,31 @@ pub fn set_executable_permissions(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// A value a repository author cannot know: when and where this machine wrote its prelude
+/// library. Mixed into the names of executables cached in the workspace (`.boiler_cache/`), so a
+/// committed `.boiler_cache/` cannot plant one under a name Boiler would reuse. Kept out of
+/// `prelude_fingerprint`, which pack wheels compare across machines. Empty if unavailable.
+pub fn local_cache_salt(prelude_dir: &Path) -> String {
+    let Ok(m) = fs::metadata(prelude_dir.join(PRELUDE_LIB_NAME)) else {
+        return String::new();
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        format!("{}.{}:{}", m.ctime(), m.ctime_nsec(), m.ino())
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        m.creation_time().to_string()
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = m;
+        String::new()
+    }
+}
+
 pub fn prelude_fingerprint(prelude_dir: &Path) -> String {
     let lib_path = prelude_dir.join(PRELUDE_LIB_NAME);
     if let Ok(meta) = fs::metadata(&lib_path) {
@@ -1101,12 +1126,23 @@ fn ceil_char_boundary_idx(bytes: &[u8], mut idx: usize) -> usize {
 }
 
 /// Truncate bytes preserving 70% head and 30% tail when exceeding `max_bytes`.
-pub fn truncate_head_tail(data: &[u8], max_bytes: usize) -> Vec<u8> {
+/// `full_log` names a file holding the untruncated bytes; the notice points to it.
+pub fn truncate_head_tail(data: &[u8], max_bytes: usize, full_log: Option<&Path>) -> Vec<u8> {
     if max_bytes == 0 || data.len() <= max_bytes {
         return data.to_vec();
     }
     let dropped = data.len() - max_bytes;
-    let notice = format!("\n... [truncated {dropped} bytes] ...\n");
+    let plain = format!("\n... [truncated {dropped} bytes] ...\n");
+    // The notice naming the log falls back to the plain one when the cap is too small for it.
+    let notice = full_log
+        .map(|p| {
+            format!(
+                "\n... [truncated {dropped} bytes; full output: {}] ...\n",
+                p.display()
+            )
+        })
+        .filter(|n| max_bytes > n.len() + 16)
+        .unwrap_or(plain);
     if max_bytes <= notice.len() + 16 {
         let end = floor_char_boundary_idx(data, max_bytes);
         return data[..end].to_vec();
@@ -1122,6 +1158,41 @@ pub fn truncate_head_tail(data: &[u8], max_bytes: usize) -> Vec<u8> {
     out.extend_from_slice(notice.as_bytes());
     out.extend_from_slice(&data[tail_start..]);
     out
+}
+
+/// `truncate_head_tail`, saving the complete bytes under `.boiler_cache/outputs/` first
+/// so the notice can name them. If the save fails the notice stays the plain one.
+pub fn truncate_and_save(data: &[u8], max_bytes: usize) -> Vec<u8> {
+    let log = (max_bytes > 0 && data.len() > max_bytes)
+        .then(|| crate::compact::save_overflow_log(Path::new(".boiler_cache"), data))
+        .flatten();
+    truncate_head_tail(data, max_bytes, log.as_deref())
+}
+
+/// The log a `truncate_and_save` notice in `text` names, only when `text` is that cut of the
+/// log: the log's size fits the notice's byte count, and the text around the notice is the
+/// log's own head and tail. Output that merely quotes a notice gets `None`.
+pub fn truncation_log_path(text: &str) -> Option<&str> {
+    const OPEN: &str = "\n... [truncated ";
+    const KEY: &str = " bytes; full output: ";
+    const CLOSE: &str = "] ...\n";
+    text.match_indices(OPEN).find_map(|(open, _)| {
+        let rest = &text[open + OPEN.len()..];
+        let (dropped, rest) = rest.split_once(KEY)?;
+        let dropped: u64 = dropped.parse().ok()?;
+        let path = &rest[..rest.find(CLOSE)?];
+        let tail = &rest[path.len() + CLOSE.len()..];
+        // Log size = dropped + cap, and the cut is at most 6 bytes under the cap
+        // (head and tail each stop at a char boundary).
+        let size = fs::metadata(path).ok().filter(|m| m.is_file())?.len();
+        let gap = size.checked_sub(dropped.checked_add(text.len() as u64)?)?;
+        if gap > 6 {
+            return None;
+        }
+        let full = fs::read(path).ok()?;
+        (full.starts_with(&text.as_bytes()[..open]) && full.ends_with(tail.as_bytes()))
+            .then_some(path)
+    })
 }
 
 fn wait_with_timeout(mut child: Child, timeout_secs: u64) -> Result<(i32, bool)> {
@@ -1255,8 +1326,8 @@ pub fn execute_binary_with_env(
     if let Some(h) = t_in {
         let _ = h.join();
     }
-    let out_bytes = truncate_head_tail(&t_out.join().unwrap_or_default(), max_output);
-    let err_bytes = truncate_head_tail(&t_err.join().unwrap_or_default(), max_output);
+    let out_bytes = truncate_and_save(&t_out.join().unwrap_or_default(), max_output);
+    let err_bytes = truncate_and_save(&t_err.join().unwrap_or_default(), max_output);
 
     if capture_output {
         let mut stderr_s = String::from_utf8_lossy(&err_bytes).into_owned();
@@ -1382,7 +1453,10 @@ pub fn run_snippet(opts: RunOptions) -> Result<RunResult> {
         (false, Backend::Cranelift) => "fast_cranelift",
         (false, Backend::Llvm | Backend::Auto) => "fast",
     };
-    let hash = fnv1a_64(format!("{mode_tag}\n{prelude_fp}\n{packs_fp}\n{wrapped_code}").as_bytes());
+    let salt = local_cache_salt(&tc.prelude_dir);
+    let hash = fnv1a_64(
+        format!("{mode_tag}\n{prelude_fp}\n{salt}\n{packs_fp}\n{wrapped_code}").as_bytes(),
+    );
 
     let src_dir = cache_root.join("src");
     let bin_dir = cache_root.join("bins");
@@ -1578,7 +1652,11 @@ pub fn run_snippet_warm(
         (false, Backend::Llvm | Backend::Auto) => "fast",
     };
     let hash = fnv1a_64(
-        format!("cdylib\n{mode_tag}\n{prelude_fp}\n{packs_fp}\n{wrapped_code}").as_bytes(),
+        format!(
+            "cdylib\n{mode_tag}\n{prelude_fp}\n{}\n{packs_fp}\n{wrapped_code}",
+            local_cache_salt(&tc.prelude_dir)
+        )
+        .as_bytes(),
     );
 
     let src_dir = cache_root.join("src");
@@ -1869,8 +1947,8 @@ pub fn run_python_snippet(
     if let Some(h) = t_in {
         let _ = h.join();
     }
-    let out_bytes = truncate_head_tail(&t_out.join().unwrap_or_default(), max_output);
-    let err_bytes = truncate_head_tail(&t_err.join().unwrap_or_default(), max_output);
+    let out_bytes = truncate_and_save(&t_out.join().unwrap_or_default(), max_output);
+    let err_bytes = truncate_and_save(&t_err.join().unwrap_or_default(), max_output);
     let exec_ms = exec_start.elapsed().as_secs_f64() * 1000.0;
     let total_ms = total_start.elapsed().as_secs_f64() * 1000.0;
 
@@ -2079,7 +2157,16 @@ pub fn state_list() -> Result<Vec<String>> {
 pub fn state_get_in(state_dir: &Path, key: &str) -> Result<String> {
     let k = sanitize_state_key(key)?;
     let path = state_dir.join(format!("{k}.json"));
+    if !path.exists() {
+        bail!("state `{k}` not found; {}", state_keys_note(state_dir));
+    }
     fs::read_to_string(&path).with_context(|| format!("failed to read state `{k}`"))
+}
+
+/// `keys: a, b` (up to 20) for a not-found state error.
+fn state_keys_note(state_dir: &Path) -> String {
+    let keys = state_list_in(state_dir).unwrap_or_default();
+    format!("keys: {}", crate::tools::name_choices(keys))
 }
 
 pub fn state_get(key: &str) -> Result<String> {
@@ -2102,7 +2189,7 @@ pub fn state_delete_in(state_dir: &Path, key: &str) -> Result<String> {
     let k = sanitize_state_key(key)?;
     let path = state_dir.join(format!("{k}.json"));
     if !path.exists() {
-        bail!("state `{k}` not found");
+        bail!("state `{k}` not found; {}", state_keys_note(state_dir));
     }
     fs::remove_file(&path)?;
     Ok(k)
@@ -2165,8 +2252,8 @@ pub fn collect_info_json(cache_root: &Path) -> Result<Value> {
     let rustc_ver = rustc_version_string(&tc.rustc_bin);
     let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let stack = crate::tools::detect_project_stack(&cwd);
-    let relevant_tools: Vec<Value> = crate::tools::search_tools(None, None, &cwd)
-        .unwrap_or_default()
+    // Same plates as the MCP tool list: none from an untrusted workspace.
+    let relevant_tools: Vec<Value> = crate::tools::dynamic_mcp_tools(&cwd)
         .into_iter()
         .take(10)
         .map(|t| t.to_json_value())
@@ -2174,6 +2261,7 @@ pub fn collect_info_json(cache_root: &Path) -> Result<Value> {
     let packs_json: Vec<Value> = crate::packs::list_packs(None)
         .unwrap_or_default()
         .into_iter()
+        .filter(|(p, _)| crate::packs::pack_active(p.scope))
         .map(|(p, built)| p.to_json_value(built))
         .collect();
     let upstreams_json: Vec<Value> = crate::upstreams::load_all_upstreams()
@@ -2206,6 +2294,34 @@ pub fn collect_info_json(cache_root: &Path) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_local_cache_salt_differs_where_fingerprint_matches() {
+        let base = env::temp_dir().join(format!("boiler_salt_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let when = UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let dirs = [base.join("a"), base.join("b")];
+        for d in &dirs {
+            fs::create_dir_all(d).unwrap();
+            fs::write(d.join(PRELUDE_LIB_NAME), b"same bytes").unwrap();
+            fs::File::options()
+                .write(true)
+                .open(d.join(PRELUDE_LIB_NAME))
+                .unwrap()
+                .set_modified(when)
+                .unwrap();
+        }
+        // A repository author can match size and mtime, which is all `prelude_fingerprint` sees.
+        assert_eq!(prelude_fingerprint(&dirs[0]), prelude_fingerprint(&dirs[1]));
+        let (a, b) = (local_cache_salt(&dirs[0]), local_cache_salt(&dirs[1]));
+        assert!(!a.is_empty());
+        // Unix: the inode always differs. Windows creation times can tie within a clock tick.
+        #[cfg(unix)]
+        assert_ne!(a, b);
+        let _ = b;
+        assert_eq!(local_cache_salt(&base.join("missing")), "");
+        let _ = fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn test_strip_shebang_preserves_lines() {
@@ -2332,13 +2448,45 @@ mod tests {
     #[test]
     fn test_truncate_head_tail() {
         let small = b"hello world";
-        assert_eq!(truncate_head_tail(small, 50), small);
+        assert_eq!(truncate_head_tail(small, 50, None), small);
 
         let big = vec![b'a'; 1000];
-        let truncated = truncate_head_tail(&big, 200);
+        let truncated = truncate_head_tail(&big, 200, None);
         let text = String::from_utf8(truncated).unwrap();
         assert!(text.contains("... [truncated 800 bytes] ..."));
         assert!(text.len() <= 210);
+
+        let log = Path::new(".boiler_cache/outputs/out_1_0.log");
+        let text = String::from_utf8(truncate_head_tail(&big, 200, Some(log))).unwrap();
+        assert!(text.contains(
+            "... [truncated 800 bytes; full output: .boiler_cache/outputs/out_1_0.log] ..."
+        ));
+        assert!(text.len() <= 210);
+
+        // A cap too small for the notice with the path keeps the plain notice.
+        let text = String::from_utf8(truncate_head_tail(&big, 80, Some(log))).unwrap();
+        assert!(text.contains("... [truncated 920 bytes] ..."), "{text}");
+    }
+
+    #[test]
+    fn test_truncation_log_path_accepts_only_a_real_cut() {
+        let dir = std::env::temp_dir().join(format!("boiler_trunc_log_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("full.log");
+        let data: String = (0..300).map(|i| format!("line {i} 🚀é\n")).collect();
+        fs::write(&log, &data).unwrap();
+        let p = log.to_str().unwrap();
+        for cap in [200, 201, 202, 203, 777] {
+            let cut = truncate_head_tail(data.as_bytes(), cap, Some(&log));
+            let cut = String::from_utf8(cut).unwrap();
+            assert_eq!(truncation_log_path(&cut), Some(p), "cap {cap}");
+        }
+        // The same notice quoted inside other output names a file that is not this output.
+        let cut = String::from_utf8(truncate_head_tail(data.as_bytes(), 200, Some(&log))).unwrap();
+        assert_eq!(truncation_log_path(&format!("earlier run:\n{cut}")), None);
+        assert_eq!(truncation_log_path(&format!("{cut}and more\n")), None);
+        assert_eq!(truncation_log_path("no notice here"), None);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2347,7 +2495,7 @@ mod tests {
         for _ in 0..200 {
             s.push_str("🚀é");
         }
-        let truncated = truncate_head_tail(s.as_bytes(), 150);
+        let truncated = truncate_head_tail(s.as_bytes(), 150, None);
         assert!(String::from_utf8(truncated).is_ok());
     }
 

@@ -14,6 +14,7 @@ pub fn collect_heuristic_fixes(
     let mut seen_imports: HashSet<&'static str> = HashSet::new();
     let mut imports_to_add: Vec<&'static str> = Vec::new();
     let body_start = body_start_offset(current_code, header_lines);
+    let mut toml_as_json = false;
 
     for line in json_stderr.lines() {
         let trimmed = line.trim();
@@ -34,6 +35,12 @@ pub fn collect_heuristic_fixes(
             continue;
         };
         let message = val.get("message").and_then(|v| v.as_str()).unwrap_or("");
+        // A `toml::Value` used like JSON: a JSON-only method, or compared with / passed as `json!`.
+        if !toml_as_json && (code == "E0599" || code == "E0308") {
+            let text = diag_text(&val);
+            toml_as_json = (code == "E0599" && message.contains("toml::Value`"))
+                || text.contains("`boiler_prelude::toml::Value` have similar names");
+        }
         let primary_spans = collect_primary_spans(&val, target_file, current_code);
         // E0308 may point inside a macro (`Err(format!(..))`); it maps spans back itself.
         if primary_spans.is_empty() && code != "E0308" {
@@ -155,8 +162,47 @@ pub fn collect_heuristic_fixes(
             "E0382" => {
                 collect_e0382_clone_fixes(&val, target_file, current_code, &mut fixes);
             }
+            // `v.str_at("k").unwrap_or_default()` / `v.i64_at("k").unwrap_or(0)`: the `*_at`
+            // helpers already return a plain value with that default, so drop the unwrap.
+            "E0599"
+                if [
+                    "reference `&str`",
+                    "type `i64`",
+                    "type `f64`",
+                    "type `bool`",
+                ]
+                .iter()
+                .any(|t| message.contains(&format!("found for {t} "))) =>
+            {
+                for &(start, end, _) in &primary_spans {
+                    let (Some(name), Some(rest)) =
+                        (current_code.get(start..end), current_code.get(end..))
+                    else {
+                        continue;
+                    };
+                    let call = match name {
+                        "unwrap_or_default" => "()",
+                        "unwrap_or" => ["(0)", "(0.0)", "(\"\")", "(false)"]
+                            .into_iter()
+                            .find(|a| rest.starts_with(a))
+                            .unwrap_or(""),
+                        _ => "",
+                    };
+                    if !call.is_empty() && current_code[..start].ends_with('.') {
+                        fixes.push(FixSpan {
+                            byte_start: start - 1,
+                            byte_end: end + call.len(),
+                            replacement: String::new(),
+                        });
+                    }
+                }
+            }
             _ => {}
         }
+    }
+
+    if toml_as_json {
+        fixes.extend(toml_as_json_fixes(current_code, body_start));
     }
 
     if !imports_to_add.is_empty() {
@@ -211,6 +257,34 @@ pub fn collect_missing_try_fixes(
         }
     }
     dedup_and_filter_fixes(code, fixes)
+}
+
+/// `toml_file(p)?` / `toml_str(s)?` read like JSON (`.as_i64()`, `.pointer(..)`, `!= json!(..)`):
+/// each call becomes `serde_json::to_value(toml_file(p)?)?`, so the JSON accessors apply.
+/// ponytail: rewrites every call, not only the misused one; a snippet that also uses TOML-only
+/// methods (`as_integer`) fails the healed compile and rustc's error is shown as usual.
+fn toml_as_json_fixes(code: &str, body_start: usize) -> Vec<FixSpan> {
+    let helpers = [("toml_file", String::new()), ("toml_str", String::new())];
+    let mut fixes = Vec::new();
+    for (name, _) in &helpers {
+        for (p, _) in code[body_start..].match_indices(name) {
+            let at = body_start + p;
+            let prev = at.checked_sub(1).map_or(b' ', |i| code.as_bytes()[i]);
+            if is_ident_byte(prev) || prev == b':' || prev == b'.' {
+                continue;
+            }
+            if let Some((_, end)) = helper_call(code, at, &helpers) {
+                if code[end..].starts_with('?') {
+                    fixes.push(FixSpan {
+                        byte_start: at,
+                        byte_end: end + 1,
+                        replacement: format!("serde_json::to_value({}?)?", &code[at..end]),
+                    });
+                }
+            }
+        }
+    }
+    fixes
 }
 
 /// `(name, Ok type)` for every helper whose `DOC_ENTRIES` signature returns `Result<..>`.

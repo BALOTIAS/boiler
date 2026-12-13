@@ -300,6 +300,31 @@ fn tools_schema() -> Value {
     tools_schema_with_dynamic(&dyn_tools)
 }
 
+/// The `action` values a built-in tool's schema lists.
+fn tool_actions(tool: &str) -> Vec<String> {
+    tools_schema_with_dynamic(&[])
+        .as_array()
+        .and_then(|t| t.iter().find(|t| t["name"] == tool))
+        .and_then(|t| t["inputSchema"]["properties"]["action"]["enum"].as_array())
+        .map(|e| {
+            e.iter()
+                .filter_map(|a| Some(a.as_str()?.to_string()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// `unknown <tool> action `x``, naming the actions the tool's schema lists.
+fn unknown_action(tool: &str, action: &str) -> Value {
+    tool_text_result(
+        format!(
+            "unknown {tool} action `{action}`; expected one of: {}",
+            tool_actions(tool).join(", ")
+        ),
+        true,
+    )
+}
+
 fn tool_text_result(text: String, is_error: bool) -> Value {
     json!({
         "content": [{ "type": "text", "text": text }],
@@ -714,6 +739,7 @@ fn handle_boiler_run(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Val
     let extra_env = _guard.as_ref().map(|g| g.env_vars()).unwrap_or_default();
 
     let saved_name = save_as.clone();
+    let saved_scope = save_scope.unwrap_or(ToolScope::Local);
     let opts = RunOptions {
         code: code.to_string(),
         display_name: "<mcp>".to_string(),
@@ -801,6 +827,9 @@ fn handle_boiler_run(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Val
             ));
             if let Some(name) = &saved_name {
                 text.push_str(&format!("\n{}", crate::tools::rerun_hint(name)));
+                if let Some(note) = crate::tools::trust_note(saved_scope) {
+                    text.push_str(&format!("\n{note}"));
+                }
             }
             (
                 tool_text_result(text, res.exit_code != 0),
@@ -835,10 +864,13 @@ fn handle_boiler_plate(args: &Value, bridge: Option<&mut SessionBridge>) -> (Val
                 ),
                 Ok(items) => {
                     let vals: Vec<Value> = items.iter().map(ToolMeta::to_json_value).collect();
-                    (
-                        tool_text_result(serde_json::to_string_pretty(&vals).unwrap(), false),
-                        false,
-                    )
+                    let mut text = serde_json::to_string_pretty(&vals).unwrap();
+                    if items.iter().any(|t| t.scope != ToolScope::Global) {
+                        if let Some(note) = crate::tools::trust_note(ToolScope::Local) {
+                            text.push_str(&format!("\n{note}"));
+                        }
+                    }
+                    (tool_text_result(text, false), false)
                 }
                 Err(e) => (tool_text_result(format!("{e}"), true), false),
             }
@@ -909,9 +941,12 @@ fn handle_boiler_plate(args: &Value, bridge: Option<&mut SessionBridge>) -> (Val
                 Ok(meta) => (
                     tool_text_result(
                         format!(
-                            "{}\n{}",
+                            "{}\n{}{}",
                             serde_json::to_string_pretty(&meta.to_json_value()).unwrap(),
-                            crate::tools::rerun_hint(&meta.name)
+                            crate::tools::rerun_hint(&meta.name),
+                            crate::tools::trust_note(scope)
+                                .map(|n| format!("\n{n}"))
+                                .unwrap_or_default()
                         ),
                         false,
                     ),
@@ -940,7 +975,13 @@ fn handle_boiler_plate(args: &Value, bridge: Option<&mut SessionBridge>) -> (Val
             match promote_tool(name, to, desc, &tags, usage) {
                 Ok(meta) => (
                     tool_text_result(
-                        serde_json::to_string_pretty(&meta.to_json_value()).unwrap(),
+                        format!(
+                            "{}{}",
+                            serde_json::to_string_pretty(&meta.to_json_value()).unwrap(),
+                            crate::tools::trust_note(to)
+                                .map(|n| format!("\n{n}"))
+                                .unwrap_or_default()
+                        ),
                         false,
                     ),
                     true,
@@ -1035,10 +1076,7 @@ fn handle_boiler_plate(args: &Value, bridge: Option<&mut SessionBridge>) -> (Val
                 Err(e) => (tool_text_result(format!("{e}"), true), false),
             }
         }
-        other => (
-            tool_text_result(format!("unknown boiler_plate action `{other}`"), true),
-            false,
-        ),
+        other => (unknown_action("boiler_plate", other), false),
     }
 }
 
@@ -1069,9 +1107,17 @@ fn handle_boiler_pack(args: &Value) -> Value {
                 Ok(items) => {
                     let vals: Vec<Value> = items
                         .iter()
-                        .map(|(m, built)| m.to_json_value(*built))
+                        .map(|(m, built)| {
+                            let mut v = m.to_json_value(*built);
+                            v["active"] = Value::Bool(crate::packs::pack_active(m.scope));
+                            v
+                        })
                         .collect();
-                    tool_text_result(serde_json::to_string_pretty(&vals).unwrap(), false)
+                    let mut text = serde_json::to_string_pretty(&vals).unwrap();
+                    if vals.iter().any(|v| v["active"] == false) {
+                        text.push_str(&format!("\n{}", crate::tools::TRUST_NOTE));
+                    }
+                    tool_text_result(text, false)
                 }
                 Err(e) => tool_text_result(format!("{e}"), true),
             }
@@ -1172,7 +1218,11 @@ fn handle_boiler_pack(args: &Value) -> Value {
                     if let Some(built) = rp {
                         out["dylib_path"] = Value::String(built.dylib_path.display().to_string());
                     }
-                    tool_text_result(serde_json::to_string_pretty(&out).unwrap(), false)
+                    let mut text = serde_json::to_string_pretty(&out).unwrap();
+                    if !crate::packs::pack_active(meta.scope) {
+                        text.push_str(&format!("\n{}", crate::tools::TRUST_NOTE));
+                    }
+                    tool_text_result(text, false)
                 }
                 Err(e) => tool_text_result(format!("{e}"), true),
             }
@@ -1193,7 +1243,7 @@ fn handle_boiler_pack(args: &Value) -> Value {
                 Err(e) => tool_text_result(format!("{e}"), true),
             }
         }
-        other => tool_text_result(format!("unknown boiler_pack action `{other}`"), true),
+        other => unknown_action("boiler_pack", other),
     }
 }
 
@@ -1215,12 +1265,22 @@ fn handle_boiler_upstream(args: &Value, bridge: Option<&mut SessionBridge>) -> V
 
     match action {
         "list" => {
-            let items: Vec<Value> = mgr
+            let inactive = crate::upstreams::inactive_project_upstreams();
+            let mut items: Vec<Value> = mgr
                 .configs()
                 .values()
                 .map(|c| c.to_summary_json())
                 .collect();
-            tool_text_result(serde_json::to_string_pretty(&items).unwrap(), false)
+            items.extend(inactive.iter().map(|c| {
+                let mut v = c.to_summary_json();
+                v["active"] = Value::Bool(false);
+                v
+            }));
+            let mut text = serde_json::to_string_pretty(&items).unwrap();
+            if !inactive.is_empty() {
+                text.push_str(&format!("\n{}", crate::tools::TRUST_NOTE));
+            }
+            tool_text_result(text, false)
         }
         "search" => {
             let server = args.get("server").and_then(|v| v.as_str());
@@ -1248,7 +1308,7 @@ fn handle_boiler_upstream(args: &Value, bridge: Option<&mut SessionBridge>) -> V
                 Err(e) => tool_text_result(format!("{e}"), true),
             }
         }
-        other => tool_text_result(format!("unknown boiler_upstream action `{other}`"), true),
+        other => unknown_action("boiler_upstream", other),
     }
 }
 
@@ -1292,7 +1352,7 @@ fn handle_boiler_state(args: &Value) -> Value {
                 Err(e) => tool_text_result(format!("{e}"), true),
             }
         }
-        other => tool_text_result(format!("unknown boiler_state action `{other}`"), true),
+        other => unknown_action("boiler_state", other),
     }
 }
 
@@ -1362,6 +1422,10 @@ fn handle_boiler_mem(args: &Value, ctx: Option<&mut SessionContext>) -> Value {
     let Some(action) = args.get("action").and_then(|v| v.as_str()) else {
         return tool_text_result("missing `action` for boiler_mem".to_string(), true);
     };
+    // Checked here: the worker path would answer only `unknown mem action`.
+    if !tool_actions("boiler_mem").iter().any(|a| a == action) {
+        return unknown_action("boiler_mem", action);
+    }
     let key = args.get("key").and_then(|v| v.as_str());
     let value = args.get("value");
     let sql = args.get("sql").and_then(|v| v.as_str());
@@ -1417,7 +1481,7 @@ fn handle_boiler_mem(args: &Value, ctx: Option<&mut SessionContext>) -> Value {
                     let raw = serde_json::to_string(&v).unwrap();
                     let raw_b = raw.len();
                     let text = if raw_b > DEFAULT_MCP_MAX_OUTPUT {
-                        let trunc = crate::runner::truncate_head_tail(
+                        let trunc = crate::runner::truncate_and_save(
                             raw.as_bytes(),
                             DEFAULT_MCP_MAX_OUTPUT,
                         );
@@ -1534,7 +1598,7 @@ fn handle_boiler_mem(args: &Value, ctx: Option<&mut SessionContext>) -> Value {
                 .to_string(),
             true,
         ),
-        other => tool_text_result(format!("unknown boiler_mem action `{other}`"), true),
+        other => unknown_action("boiler_mem", other),
     }
 }
 
@@ -1559,7 +1623,17 @@ fn handle_dynamic_tool(
     bridge: Option<&mut SessionBridge>,
 ) -> Option<Value> {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let meta = resolve_dynamic_mcp_tool(mcp_name, &cwd)?;
+    let Some(meta) = resolve_dynamic_mcp_tool(mcp_name, &cwd) else {
+        let plate = crate::tools::untrusted_workspace_plate(mcp_name, &cwd)?;
+        return Some(tool_text_result(
+            format!(
+                "`{plate}` is a plate in this workspace, not offered as a tool because this workspace is not trusted.\n\
+                 Look at it with boiler_plate action=show name={plate}; it can still run from source with boiler_plate action=run name={plate}.\n\
+                 A person can enable this workspace's plates and upstream servers by running `boiler trust`."
+            ),
+            true,
+        ));
+    };
     let pass_args = extract_str_array(args.get("args"));
     let timeout_secs = args
         .get("timeout_secs")
@@ -1614,7 +1688,7 @@ fn handle_dynamic_tool(
 
 /// Injected into the client's system prompt via the `initialize` result.
 const MCP_INSTRUCTIONS: &str = "Use boiler instead of python3/node/bash scripts for file processing, repo audits, codemods, configs, JSON/CSV/YAML/TOML/HTML/XLSX/PDF, logs, stats, reports. Python (`lang=\"python\"`) only for PyPI/ML.\n\
-Look first: `boiler_mem(action=\"inspect\", path=\"f\")` shows fields and sample rows, `action=\"load\"` SQL column names. Never guess column or field names; then use as few calls as possible. boiler output is authoritative. Relative paths resolve from the session working dir (workspace root).\n\
+Look first: `boiler_mem(action=\"inspect\", path=\"f\")` shows fields, samples, counts, ranges, `action=\"load\"` SQL column names. Never guess column or field names; then use as few calls as possible. boiler output is authoritative. Relative paths resolve from the session working dir (workspace root).\n\
 `boiler_run`: Rust statements (helper `fn`s allowed, `fn main` optional), `?` works. In scope: json!, Value, Regex, Result, anyhow!, bail!, BTreeMap, HashMap, HashSet, Decimal, Serialize/Deserialize, Itertools, rayon `.par_iter()`, all bundled crates by path. Fallible helpers need `?` (&str or PathBuf): read(p)?->String, read_lines(p)?, write(p, s)?, write_json(p, &v)?, glob_files(\"src/**/*.rs\")?->Vec<PathBuf>, walk_repo(dir, &[\".rs\"]), json_file(p)?, jsonl_file(p)?->Vec<Value>, json5_file(p)?, yaml_to_json(&s)?, toml_file(p)?, toml_set(&mut doc, \"a.b\", val, None)? (keeps comments), v.str_at(\"k\")/i64_at/f64_at/arr_at, regex_cached(pat)?, counter(iter), top_n(map, n), mean_std(&xs, ddof), percentile(&xs, 99.0), html_select(&html, css)?, html_select_attr(..)?, csv_records(&s), xlsx_rows(p, sheet)?, pdf_text(p)?, gzip_compress(b)?, sha256_hex(b), sh(cmd)?. Fix errors via `run_id`+`patch`. More: `boiler_info(query=...)` or `boiler` skill.\n\
 `boiler_mem(action=\"sql\")`: `path` loads jsonl/csv/tsv/json/xlsx(@Sheet, @* all), fs:<dir>, text:<glob>, pdf:, docx:, env: as table named after file stem (`table` overrides; multi: `load=[{path, table}]`). SQL adds percentile(x, p), median, stddev, REGEXP, sha256, html_select/html_attr_all/html_count, FTS5 MATCH, ATTACH. `queries={k: \"SELECT ...\"}` runs in order (a failing one returns its error; others still run) + `out=\"report.json\"` writes a multi-query report (1-col->array; 1x1 `json(x)`/object/array->value). `action=\"inspect\"` surveys a dir.";
 
@@ -1883,6 +1957,29 @@ mod tests {
         });
         let r_arg = dispatch_message(&missing_code).unwrap();
         assert_eq!(r_arg["result"]["isError"], true);
+
+        // An unknown action names the valid ones.
+        for (tool, want) in [
+            (
+                "boiler_mem",
+                "expected one of: sql, load, tables, inspect, list, get, set, rm, clear",
+            ),
+            ("boiler_pack", "expected one of: list, show, build, add, rm"),
+        ] {
+            let call = json!({
+                "jsonrpc": "2.0",
+                "id": 102,
+                "method": "tools/call",
+                "params": { "name": tool, "arguments": { "action": "nope" } }
+            });
+            let r = dispatch_message(&call).unwrap();
+            let text = r["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(
+                r["result"]["isError"] == true
+                    && text == format!("unknown {tool} action `nope`; {want}"),
+                "{text}"
+            );
+        }
 
         let mut out = Vec::new();
         run_stdio_loop(Cursor::new("{not json\n"), &mut out).unwrap();

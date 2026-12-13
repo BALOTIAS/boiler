@@ -1187,9 +1187,19 @@ pub fn xlsx_rows(path: impl AsRef<Path>, sheet: &str) -> Result<Vec<Vec<String>>
     } else {
         sheet.to_string()
     };
-    let range = wb
-        .worksheet_range(&target)
-        .with_context(|| format!("sheet `{target}` not found in {}", p.display()))?;
+    let range = wb.worksheet_range(&target).with_context(|| {
+        let names = wb.sheet_names();
+        format!(
+            "sheet `{target}` not found in {}; sheets: {}",
+            p.display(),
+            names
+                .iter()
+                .take(20)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    })?;
     if let Ok(meta) = fs::metadata(p) {
         __boiler_record_read(meta.len() as usize);
     }
@@ -1524,14 +1534,17 @@ pub fn decode_bytes(bytes: &[u8], label: &str) -> Result<String> {
 
 /// Read a text file with BOM/encoding auto-detection (UTF-8, UTF-16 BOM, or Windows-1252 fallback).
 pub fn read_text_auto(path: impl AsRef<Path>) -> Result<String> {
-    let bytes = read_bytes(path)?;
-    if let Some((enc, bom_len)) = encoding_rs::Encoding::for_bom(&bytes) {
-        return Ok(enc.decode(&bytes[bom_len..]).0.into_owned());
+    Ok(decode_text_auto(&read_bytes(path)?))
+}
+
+fn decode_text_auto(bytes: &[u8]) -> String {
+    if let Some((enc, bom_len)) = encoding_rs::Encoding::for_bom(bytes) {
+        return enc.decode(&bytes[bom_len..]).0.into_owned();
     }
-    if let Ok(s) = std::str::from_utf8(&bytes) {
-        return Ok(s.to_string());
+    if let Ok(s) = std::str::from_utf8(bytes) {
+        return s.to_string();
     }
-    Ok(encoding_rs::WINDOWS_1252.decode(&bytes).0.into_owned())
+    encoding_rs::WINDOWS_1252.decode(bytes).0.into_owned()
 }
 
 /// Count occurrences of multiple literal patterns across `haystack` in one Aho-Corasick pass.
@@ -2577,10 +2590,17 @@ pub fn mem_bytes_get(key: &str) -> Result<Vec<u8>> {
         let guard = worker_kv()
             .lock()
             .map_err(|_| anyhow!("session KV lock poisoned"))?;
-        return guard
-            .get(&k)
-            .cloned()
-            .ok_or_else(|| anyhow!("session key `{k}` not found"));
+        return guard.get(&k).cloned().ok_or_else(|| {
+            let mut keys: Vec<&String> = guard.keys().collect();
+            keys.sort();
+            let keys: Vec<&str> = keys.iter().take(20).map(|s| s.as_str()).collect();
+            let keys = if keys.is_empty() {
+                "none".to_string()
+            } else {
+                keys.join(", ")
+            };
+            anyhow!("session key `{k}` not found; keys: {keys}")
+        });
     }
     let path = mem_session_dir().join("kv").join(format!("{k}.bin"));
     read_bytes(path)
@@ -2678,7 +2698,7 @@ pub fn mem_sql_exec(sql: &str) -> Result<usize> {
     with_mem_conn(|conn| {
         let before = conn.total_changes();
         conn.execute_batch(sql)
-            .map_err(|e| sql_error(conn, "mem_sql_exec", e))?;
+            .map_err(|e| sql_error(conn, "mem_sql_exec", sql, e))?;
         let after = conn.total_changes();
         Ok(after.saturating_sub(before) as usize)
     })
@@ -2694,7 +2714,7 @@ pub fn mem_sql_run(sql: &str) -> Result<Value> {
     let mut wrote = false;
     let res = with_mem_conn(|conn| {
         let conn: &rusqlite::Connection = conn;
-        let err = |e| sql_error(conn, "mem sql", e);
+        let err = |e| sql_error(conn, "mem sql", sql, e);
         let before = conn.total_changes();
         let mut last_rows = None;
         let mut batch = rusqlite::Batch::new(conn, sql);
@@ -2742,10 +2762,28 @@ fn sqlite_val_to_json(v: rusqlite::types::ValueRef<'_>) -> Value {
     }
 }
 
-/// `{what} failed: <SQLite reason>`, plus every table with its columns when a table or column is unknown.
-fn sql_error(conn: &rusqlite::Connection, what: &str, e: rusqlite::Error) -> anyhow::Error {
-    let reason = e.to_string();
+/// `{what} failed: <SQLite reason>`, then the statement (cut at 300 chars), plus every table with
+/// its columns when a table or column is unknown.
+fn sql_error(
+    conn: &rusqlite::Connection,
+    what: &str,
+    sql: &str,
+    e: rusqlite::Error,
+) -> anyhow::Error {
+    // A prepare error names the failing statement itself (one statement of a batch).
+    let (reason, sql) = match &e {
+        rusqlite::Error::SqlInputError {
+            msg, sql, offset, ..
+        } => (format!("{msg} at offset {offset}"), sql.as_str()),
+        _ => (e.to_string(), sql),
+    };
     let mut msg = format!("{what} failed: {reason}");
+    if reason.contains("aggregate functions are not allowed in the GROUP BY")
+        && regex_cached(r"(?i)\bGROUP\s+BY\s+\d").is_ok_and(|re| re.is_match(sql))
+    {
+        msg.push_str(" (`GROUP BY n` means the n-th select column, which here is an aggregate)");
+    }
+    msg.push_str(&format!("\nsql: {}", cut_chars(sql.trim(), 300)));
     if reason.contains("no such table") || reason.contains("no such column") {
         let names: Vec<String> = conn
             .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
@@ -2772,13 +2810,12 @@ fn sql_error(conn: &rusqlite::Connection, what: &str, e: rusqlite::Error) -> any
 /// Run a SQL query against the live session SQLite database and return rows as JSON objects.
 pub fn mem_sql_query(sql: &str) -> Result<Vec<Value>> {
     with_mem_conn(|conn| {
-        let mut stmt = conn
-            .prepare(sql)
-            .map_err(|e| sql_error(conn, "mem_sql_query prepare", e))?;
+        let err = |e| sql_error(conn, "mem_sql_query", sql, e);
+        let mut stmt = conn.prepare(sql).map_err(err)?;
         let col_names: Vec<String> = stmt.column_names().map(str::to_string).collect();
         let mut rows_out = Vec::new();
-        let mut rows = stmt.query([]).context("mem_sql_query execution failed")?;
-        while let Some(row) = rows.next()? {
+        let mut rows = stmt.query([]).map_err(err)?;
+        while let Some(row) = rows.next().map_err(err)? {
             let mut obj = serde_json::Map::with_capacity(col_names.len());
             for (idx, name) in col_names.iter().enumerate() {
                 let val_ref = row.get_ref(idx)?;
@@ -2917,21 +2954,7 @@ fn mem_sql_load_csv_filtered(
         .extension()
         .and_then(|s| s.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("tsv"));
-    let rows: Vec<Vec<String>> = if is_tsv {
-        let mut rdr = csv::ReaderBuilder::new()
-            .delimiter(b'\t')
-            .has_headers(false)
-            .flexible(true)
-            .from_reader(text.as_bytes());
-        let mut out = Vec::new();
-        for rec in rdr.records() {
-            let rec = rec.context("invalid TSV row")?;
-            out.push(rec.iter().map(str::to_string).collect());
-        }
-        out
-    } else {
-        csv_rows(&text)
-    };
+    let rows = parse_delimited(&text, is_tsv)?;
     if rows.is_empty() {
         bail!("CSV/TSV file is empty");
     }
@@ -2947,6 +2970,24 @@ fn mem_sql_load_csv_filtered(
     } else {
         insert_tabular_rows(table, &cols, &rows[1..])
     }
+}
+
+/// CSV (`csv_rows`) or TSV rows, header included, as the SQL loader reads them.
+fn parse_delimited(text: &str, is_tsv: bool) -> Result<Vec<Vec<String>>> {
+    if !is_tsv {
+        return Ok(csv_rows(text));
+    }
+    let mut rdr = csv::ReaderBuilder::new()
+        .delimiter(b'\t')
+        .has_headers(false)
+        .flexible(true)
+        .from_reader(text.as_bytes());
+    let mut out = Vec::new();
+    for rec in rdr.records() {
+        let rec = rec.context("invalid TSV row")?;
+        out.push(rec.iter().map(str::to_string).collect());
+    }
+    Ok(out)
 }
 
 fn json_to_rusqlite_value(v: &Value) -> rusqlite::types::Value {
@@ -3641,11 +3682,16 @@ fn load_file_with_opts(
             insert_json_objects(table, &maps)
         }
         other => bail!(
-            "unsupported SQL load extension `.{other}` for `{}` (expected jsonl, ndjson, csv, tsv, xlsx, xls, ods, json, fs:, or text:)",
+            "unsupported SQL load extension `.{other}` for `{}` (expected one of: {SQL_LOAD_SOURCES})",
             path.display()
         ),
     }
 }
+
+/// Every extension `load_file_with_opts` matches and every prefix `mem_sql_load_file` strips;
+/// `test_sql_load_sources_listed` fails when one is missing.
+const SQL_LOAD_SOURCES: &str =
+    "jsonl, ndjson, csv, tsv, xlsx, xls, ods, json, fs:, text:, pdf:, docx:, pptx:, logs:, env:";
 
 fn load_file_with_sheet(table: &str, path: &Path, sheet: Option<&str>) -> Result<usize> {
     load_file_with_opts(table, path, sheet, None)
@@ -3927,13 +3973,10 @@ pub fn mem_sql_write_query_opts(
         .unwrap_or_default();
 
     with_mem_conn(|conn| {
-        let mut stmt = conn
-            .prepare(sql)
-            .map_err(|e| sql_error(conn, "mem_sql_write_query prepare", e))?;
+        let err = |e| sql_error(conn, "mem_sql_write_query", sql, e);
+        let mut stmt = conn.prepare(sql).map_err(err)?;
         let col_names: Vec<String> = stmt.column_names().map(str::to_string).collect();
-        let mut rows = stmt
-            .query([])
-            .context("mem_sql_write_query execution failed")?;
+        let mut rows = stmt.query([]).map_err(err)?;
 
         let mut count = 0usize;
         match ext.as_str() {
@@ -3942,7 +3985,7 @@ pub fn mem_sql_write_query_opts(
                     bail!("SVG bar chart query must return at least 2 columns (label, value)");
                 }
                 let mut items = Vec::new();
-                while let Some(row) = rows.next()? {
+                while let Some(row) = rows.next().map_err(err)? {
                     let label = sqlite_val_to_csv_cell(row.get_ref(0)?);
                     let val = sqlite_val_to_f64(row.get_ref(1)?).unwrap_or(0.0);
                     items.push((label, val));
@@ -3960,7 +4003,7 @@ pub fn mem_sql_write_query_opts(
                 let file = fs::File::create(out)
                     .with_context(|| format!("failed to create {}", out.display()))?;
                 let mut w = BufWriter::new(file);
-                while let Some(row) = rows.next()? {
+                while let Some(row) = rows.next().map_err(err)? {
                     let mut obj = serde_json::Map::with_capacity(col_names.len());
                     for (idx, name) in col_names.iter().enumerate() {
                         obj.insert(name.clone(), sqlite_val_to_json(row.get_ref(idx)?));
@@ -3977,7 +4020,7 @@ pub fn mem_sql_write_query_opts(
                 let mut wtr = csv::Writer::from_writer(BufWriter::new(file));
                 wtr.write_record(&col_names)?;
                 let mut cells = Vec::with_capacity(col_names.len());
-                while let Some(row) = rows.next()? {
+                while let Some(row) = rows.next().map_err(err)? {
                     cells.clear();
                     for idx in 0..col_names.len() {
                         cells.push(sqlite_val_to_csv_cell(row.get_ref(idx)?));
@@ -3989,7 +4032,7 @@ pub fn mem_sql_write_query_opts(
             }
             _ => {
                 let mut rows_out = Vec::new();
-                while let Some(row) = rows.next()? {
+                while let Some(row) = rows.next().map_err(err)? {
                     let mut obj = serde_json::Map::with_capacity(col_names.len());
                     for (idx, name) in col_names.iter().enumerate() {
                         obj.insert(name.clone(), sqlite_val_to_json(row.get_ref(idx)?));
@@ -4111,7 +4154,7 @@ pub fn mem_sql_run_queries(
         let (mut assembled, mut counts, mut errors, mut capped) = (vec![], vec![], vec![], vec![]);
         for (key, sql) in queries {
             let run = || -> Result<(OrderedJson, usize)> {
-                let err = |e| sql_error(conn, &format!("query `{key}`"), e);
+                let err = |e| sql_error(conn, &format!("query `{key}`"), sql, e);
                 let mut stmt = conn.prepare(sql).map_err(err)?;
                 let col_names: Vec<String> = stmt.column_names().map(str::to_string).collect();
                 let one_col = flatten_single_col && col_names.len() == 1;
@@ -4185,10 +4228,12 @@ pub fn mem_sql_run_queries(
         serde_json::to_writer_pretty(&mut w, &OrderedJson::Obj(assembled))?;
         w.write_all(b"\n")?;
         w.flush()?;
-        OrderedJson::Obj(vec![
+        let mut res = vec![
             ("written_path".into(), Leaf(out.to_string_lossy().into())),
             ("counts".into(), OrderedJson::Obj(counts)),
-        ])
+        ];
+        res.extend(mem_written_info(out).into_iter().map(|(k, v)| (k, Leaf(v))));
+        OrderedJson::Obj(res)
     } else {
         let mut res = Vec::new();
         if !errors.is_empty() {
@@ -4206,6 +4251,218 @@ pub fn mem_sql_run_queries(
         OrderedJson::Obj(res)
     };
     Ok(serde_json::to_string(&res)?)
+}
+
+/// `bytes` of a file `out=` just wrote and, unless it is SVG or binary, a `preview`: the whole
+/// text up to 1500 bytes, else the first ~1000 bytes and the total size.
+#[doc(hidden)]
+pub fn mem_written_info(path: impl AsRef<Path>) -> serde_json::Map<String, Value> {
+    let p = path.as_ref();
+    let mut info = serde_json::Map::new();
+    let Ok(bytes) = fs::metadata(p).map(|m| m.len()) else {
+        return info;
+    };
+    info.insert("bytes".into(), json!(bytes));
+    let whole = bytes <= 1500;
+    let svg = p.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg"));
+    let mut head = Vec::new();
+    let read = fs::File::open(p).and_then(|f| {
+        f.take(if whole { 1500 } else { 1000 })
+            .read_to_end(&mut head)
+    });
+    if svg || read.is_err() {
+        return info;
+    }
+    let text = match std::str::from_utf8(&head) {
+        Ok(s) => s,
+        // The cut split a char: keep what comes before it.
+        Err(e) if !whole && e.error_len().is_none() => {
+            std::str::from_utf8(&head[..e.valid_up_to()]).unwrap_or_default()
+        }
+        Err(_) => return info,
+    };
+    if text.contains('\0') {
+        return info;
+    }
+    let preview = if whole {
+        text.to_string()
+    } else {
+        format!("{text}...[first {} of {bytes} bytes]", text.len())
+    };
+    info.insert("preview".into(), json!(preview));
+    info
+}
+
+// ponytail: a file past this size is profiled on its first rows only (`whole_file: false`).
+const PROFILE_MAX_BYTES: usize = 2 << 20;
+const PROFILE_MAX_COLS: usize = 40;
+const PROFILE_MAX_VALUES: usize = 12;
+const PROFILE_VALUE_CHARS: usize = 40;
+const SAMPLE_VALUE_CHARS: usize = 200;
+
+/// `s` cut to `max` chars, with a marker naming how many chars were dropped.
+fn cut_chars(s: &str, max: usize) -> String {
+    match s.char_indices().nth(max) {
+        Some((i, _)) => format!("{}...[+{} chars]", &s[..i], s[i..].chars().count()),
+        None => s.to_string(),
+    }
+}
+
+/// A sample row with each long cell cut; a long nested cell becomes its cut JSON text.
+fn cap_sample(row: Value) -> Value {
+    let cell = |v: Value| match v {
+        Value::String(s) => Value::String(cut_chars(&s, SAMPLE_VALUE_CHARS)),
+        Value::Array(_) | Value::Object(_) => {
+            let text = v.to_string();
+            if text.chars().count() > SAMPLE_VALUE_CHARS {
+                Value::String(cut_chars(&text, SAMPLE_VALUE_CHARS))
+            } else {
+                v
+            }
+        }
+        other => other,
+    };
+    match row {
+        Value::Object(m) => Value::Object(m.into_iter().map(|(k, v)| (k, cell(v))).collect()),
+        Value::Array(a) => Value::Array(a.into_iter().map(cell).collect()),
+        other => cell(other),
+    }
+}
+
+/// A loaded SQLite value as a profile key (SQLite counts 2 and 2.0 as one distinct value).
+#[derive(PartialEq, Eq, Hash)]
+enum ProfKey {
+    Int(i64),
+    Real(u64),
+    Text(String),
+}
+
+impl ProfKey {
+    fn num(&self) -> f64 {
+        match self {
+            ProfKey::Int(i) => *i as f64,
+            ProfKey::Real(b) => f64::from_bits(*b),
+            ProfKey::Text(_) => f64::NAN,
+        }
+    }
+    fn to_json(&self) -> Value {
+        match self {
+            ProfKey::Int(i) => json!(i),
+            ProfKey::Real(b) => json!(f64::from_bits(*b)),
+            ProfKey::Text(s) => json!(cut_chars(s, PROFILE_VALUE_CHARS)),
+        }
+    }
+}
+
+/// SQLite's order for `min()`/`max()`: numbers before text, text by bytes.
+fn sql_order(a: &ProfKey, b: &ProfKey) -> std::cmp::Ordering {
+    use std::cmp::Ordering::{Greater, Less};
+    match (a, b) {
+        (ProfKey::Text(x), ProfKey::Text(y)) => x.cmp(y),
+        (ProfKey::Text(_), _) => Greater,
+        (_, ProfKey::Text(_)) => Less,
+        _ => a.num().total_cmp(&b.num()),
+    }
+}
+
+#[derive(Default)]
+struct ColStats {
+    types: BTreeMap<&'static str, usize>,
+    empty: usize,
+    counts: HashMap<ProfKey, usize>,
+}
+
+impl ColStats {
+    fn add(&mut self, v: rusqlite::types::Value) {
+        use rusqlite::types::Value as S;
+        let (ty, key) = match v {
+            S::Integer(i) => ("integer", ProfKey::Int(i)),
+            S::Real(f) if f.fract() == 0.0 && f.abs() < 9e15 => ("real", ProfKey::Int(f as i64)),
+            S::Real(f) => ("real", ProfKey::Real(f.to_bits())),
+            S::Text(s) => ("text", ProfKey::Text(s)),
+            S::Null | S::Blob(_) => return, // nulls are counted from the row count; loaders store no blobs
+        };
+        *self.types.entry(ty).or_default() += 1;
+        self.empty += usize::from(matches!(&key, ProfKey::Text(s) if s.is_empty()));
+        *self.counts.entry(key).or_default() += 1;
+    }
+}
+
+/// Per-column profile of `rows` rows: the types `typeof()` gives after a load, null or empty
+/// count, distinct count, and each value with its count when few, else min and max.
+fn column_profile(names: &[String], stats: Vec<ColStats>, rows: usize, whole_file: bool) -> Value {
+    let mut cols = serde_json::Map::new();
+    let left_out = names.len() - stats.len();
+    for (name, st) in names.iter().zip(stats) {
+        let typed: usize = st.types.values().sum();
+        let mut c = json!({
+            "types": st.types,
+            "null_or_empty": rows - typed + st.empty,
+            "distinct": st.counts.len(),
+        });
+        let mut vals: Vec<(ProfKey, usize)> = st.counts.into_iter().collect();
+        if vals.len() <= PROFILE_MAX_VALUES {
+            vals.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| sql_order(&a.0, &b.0)));
+            c["values"] = vals.iter().map(|(k, n)| json!([k.to_json(), n])).collect();
+        } else {
+            let keys = || vals.iter().map(|v| &v.0);
+            c["min"] = keys()
+                .min_by(|a, b| sql_order(a, b))
+                .map(ProfKey::to_json)
+                .into();
+            c["max"] = keys()
+                .max_by(|a, b| sql_order(a, b))
+                .map(ProfKey::to_json)
+                .into();
+        }
+        cols.insert(name.clone(), c);
+    }
+    let mut out = json!({ "rows": rows, "whole_file": whole_file, "columns": cols });
+    if left_out > 0 {
+        out["columns_left_out"] = json!(left_out);
+    }
+    out
+}
+
+/// Profile of header + data rows as `insert_tabular_rows` stores them (CSV, TSV, sheets).
+fn tabular_profile(rows: &[Vec<String>], whole_file: bool) -> Option<Value> {
+    let (header, data) = rows.split_first()?;
+    let names = sanitize_sql_columns(header);
+    let mut stats: Vec<ColStats> = (0..names.len().min(PROFILE_MAX_COLS))
+        .map(|_| ColStats::default())
+        .collect();
+    for row in data {
+        for (i, st) in stats.iter_mut().enumerate() {
+            st.add(parse_csv_cell_value(row.get(i).map_or("", String::as_str)));
+        }
+    }
+    Some(column_profile(&names, stats, data.len(), whole_file))
+}
+
+/// Profile of JSON objects as `insert_json_objects` stores them (a column per key, sorted).
+fn objects_profile(maps: &[&serde_json::Map<String, Value>], whole_file: bool) -> Value {
+    let names: Vec<String> = maps
+        .iter()
+        .flat_map(|m| m.keys())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .cloned()
+        .collect();
+    let idx: HashMap<&str, usize> = names
+        .iter()
+        .take(PROFILE_MAX_COLS)
+        .enumerate()
+        .map(|(i, n)| (n.as_str(), i))
+        .collect();
+    let mut stats: Vec<ColStats> = (0..idx.len()).map(|_| ColStats::default()).collect();
+    for m in maps {
+        for (k, v) in m.iter() {
+            if let Some(&i) = idx.get(k.as_str()) {
+                stats[i].add(json_to_rusqlite_value(v));
+            }
+        }
+    }
+    column_profile(&names, stats, maps.len(), whole_file)
 }
 
 fn inspect_single_file(p: &Path) -> Value {
@@ -4236,10 +4493,30 @@ fn inspect_single_file(p: &Path) -> Value {
                             let keys: Vec<String> = obj.keys().cloned().collect();
                             info.insert("keys".to_string(), serde_json::json!(keys));
                         }
-                        sample.push(v);
+                        sample.push(cap_sample(v));
                     }
                 }
                 info.insert("sample".to_string(), Value::Array(sample));
+                let mut budget = 0;
+                let head = lines
+                    .iter()
+                    .take_while(|l| {
+                        budget += l.len() + 1;
+                        budget <= PROFILE_MAX_BYTES
+                    })
+                    .count();
+                let maps: Vec<serde_json::Map<String, Value>> = lines[..head]
+                    .par_iter()
+                    .filter_map(|l| match serde_json::from_slice(l) {
+                        Ok(Value::Object(m)) => Some(m),
+                        _ => None,
+                    })
+                    .collect();
+                let refs: Vec<&serde_json::Map<String, Value>> = maps.iter().collect();
+                info.insert(
+                    "profile".to_string(),
+                    objects_profile(&refs, head == lines.len()),
+                );
             }
         }
         "csv" | "tsv" => {
@@ -4258,10 +4535,11 @@ fn inspect_single_file(p: &Path) -> Value {
                     let delim = if ext == "tsv" { '\t' } else { ',' };
                     let cols: Vec<String> = lines_buf[0].split(delim).map(str::to_string).collect();
                     info.insert("columns".to_string(), serde_json::json!(cols));
-                    info.insert(
-                        "sample_lines".to_string(),
-                        serde_json::json!(&lines_buf[1..]),
-                    );
+                    let samples: Vec<String> = lines_buf[1..]
+                        .iter()
+                        .map(|l| cut_chars(l, 2 * SAMPLE_VALUE_CHARS))
+                        .collect();
+                    info.insert("sample_lines".to_string(), serde_json::json!(samples));
                 }
                 if let Ok(mm) = mmap_file(p) {
                     let line_count = mm[..].iter().filter(|&&b| b == b'\n').count();
@@ -4269,6 +4547,21 @@ fn inspect_single_file(p: &Path) -> Value {
                         "approx_rows".to_string(),
                         serde_json::json!(line_count.saturating_sub(1)),
                     );
+                    let whole = mm.len() <= PROFILE_MAX_BYTES;
+                    let head = if whole {
+                        &mm[..]
+                    } else {
+                        let cut = mm[..PROFILE_MAX_BYTES].iter().rposition(|&b| b == b'\n');
+                        &mm[..cut.map_or(0, |i| i + 1)]
+                    };
+                    if let Ok(mut rows) = parse_delimited(&decode_text_auto(head), ext == "tsv") {
+                        if !whole && rows.len() > 1 {
+                            rows.pop(); // the cut may split the last row
+                        }
+                        if let Some(profile) = tabular_profile(&rows, whole) {
+                            info.insert("profile".to_string(), profile);
+                        }
+                    }
                 }
             }
         }
@@ -4286,7 +4579,11 @@ fn inspect_single_file(p: &Path) -> Value {
                         }
                         if rows.len() > 1 {
                             let end = rows.len().min(3);
-                            info.insert("sample".to_string(), serde_json::json!(&rows[1..end]));
+                            let sample = rows[1..end].iter().map(|r| cap_sample(json!(r)));
+                            info.insert("sample".to_string(), sample.collect());
+                        }
+                        if let Some(profile) = tabular_profile(&rows, true) {
+                            info.insert("profile".to_string(), profile);
                         }
                     }
                 }
@@ -4304,6 +4601,10 @@ fn inspect_single_file(p: &Path) -> Value {
                         if let Some(Value::Object(map)) = arr.first() {
                             let keys: Vec<String> = map.keys().cloned().collect();
                             info.insert("item_keys".to_string(), serde_json::json!(keys));
+                        }
+                        let maps: Option<Vec<_>> = arr.iter().map(Value::as_object).collect();
+                        if let Some(maps) = maps.filter(|m| !m.is_empty()) {
+                            info.insert("profile".to_string(), objects_profile(&maps, true));
                         }
                     }
                     _ => {}
@@ -6245,6 +6546,141 @@ mod tests {
     use super::*;
 
     #[test]
+    fn test_inspect_profile_and_sample_cap() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<String>>();
+        let long = "x".repeat(60);
+        let mut rows = vec![s(&["id", "status", "dur", "note"])];
+        for i in 0..20 {
+            let status = if i < 15 { "pass" } else { "fail" };
+            let dur = ["1", "2.5", "n/a", ""][i % 4];
+            rows.push(s(&[
+                &i.to_string(),
+                status,
+                dur,
+                if i == 0 { &long } else { "" },
+            ]));
+        }
+        let p = tabular_profile(&rows, true).unwrap();
+        assert_eq!(
+            (p["rows"].clone(), p["whole_file"].clone()),
+            (json!(20), json!(true))
+        );
+        let c = &p["columns"];
+        // Many distinct: min and max, no value list.
+        assert_eq!(c["id"]["distinct"], 20);
+        assert_eq!(
+            (c["id"]["min"].clone(), c["id"]["max"].clone()),
+            (json!(0), json!(19))
+        );
+        assert!(c["id"].get("values").is_none());
+        // Few distinct: each value with its count, most frequent first.
+        assert_eq!(c["status"]["values"], json!([["pass", 15], ["fail", 5]]));
+        // Mixed types as typeof() gives them after a load; an empty CSV cell loads as NULL.
+        assert_eq!(
+            c["dur"]["types"],
+            json!({"integer": 5, "real": 5, "text": 5})
+        );
+        assert_eq!(c["dur"]["null_or_empty"], 5);
+        assert_eq!(c["dur"]["values"], json!([[1, 5], [2.5, 5], ["n/a", 5]]));
+        // Long values are cut visibly.
+        assert_eq!(c["note"]["null_or_empty"], 19);
+        let cut = format!("{}...[+20 chars]", "x".repeat(40));
+        assert_eq!(c["note"]["values"], json!([[cut, 1]]));
+
+        // Column cap.
+        let wide: Vec<String> = (0..45).map(|i| format!("c{i}")).collect();
+        let p = tabular_profile(&[wide.clone(), wide], true).unwrap();
+        assert_eq!(p["columns"].as_object().unwrap().len(), 40);
+        assert_eq!(p["columns_left_out"], 5);
+
+        // JSON objects: a missing key and null count as null, "" as empty, nested as one text value.
+        let objs = [
+            json!({"a": 1, "b": "", "n": {"k": [1, 2]}}),
+            json!({"a": 2.0, "b": null}),
+            json!({"a": true}),
+        ];
+        let maps: Vec<_> = objs.iter().map(|v| v.as_object().unwrap()).collect();
+        let p = objects_profile(&maps, false);
+        assert_eq!(p["whole_file"], false);
+        let c = &p["columns"];
+        assert_eq!(c["a"]["types"], json!({"integer": 2, "real": 1}));
+        assert_eq!(c["a"]["values"], json!([[1, 2], [2, 1]]));
+        assert_eq!(c["b"]["null_or_empty"], 3);
+        assert_eq!(c["n"]["types"], json!({"text": 1}));
+        assert_eq!(c["n"]["values"], json!([["{\"k\":[1,2]}", 1]]));
+
+        // Sample cap: long strings and long nested values cut with the dropped count.
+        let row =
+            cap_sample(json!({"t": "y".repeat(250), "n": {"z": "w".repeat(300)}, "s": {"k": 1}}));
+        assert_eq!(row["t"], format!("{}...[+50 chars]", "y".repeat(200)));
+        assert!(row["n"].as_str().unwrap().ends_with("...[+108 chars]"));
+        assert_eq!(row["s"], json!({"k": 1}));
+
+        // Written file info: small text whole, large text cut at a char boundary, SVG without preview.
+        let dir =
+            std::env::temp_dir().join(format!("boiler_prelude_written_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        write(dir.join("small.json"), "{\"a\":1}\n").unwrap();
+        let info = mem_written_info(dir.join("small.json"));
+        assert_eq!(info["bytes"], 8);
+        assert_eq!(info["preview"], "{\"a\":1}\n");
+        write(dir.join("big.csv"), format!("a{}", "é".repeat(1000))).unwrap();
+        let info = mem_written_info(dir.join("big.csv"));
+        assert_eq!(info["bytes"], 2001);
+        let pre = info["preview"].as_str().unwrap();
+        assert!(pre.ends_with("...[first 999 of 2001 bytes]"), "{pre}");
+        write(dir.join("c.svg"), "<svg/>").unwrap();
+        let info = mem_written_info(dir.join("c.svg"));
+        assert!(info.get("preview").is_none() && info["bytes"] == 6);
+        // CSV sample lines are cut at 400 chars.
+        write(
+            dir.join("wide.csv"),
+            format!("a,b\n1,{}\n2,short\n", "z".repeat(450)),
+        )
+        .unwrap();
+        let info = inspect_single_file(&dir.join("wide.csv"));
+        assert_eq!(
+            info["sample_lines"],
+            json!([format!("1,{}...[+52 chars]", "z".repeat(398)), "2,short"])
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_sql_load_sources_listed() {
+        // Every prefix `mem_sql_load_file` strips and every extension `load_file_with_opts`
+        // matches must be named by the unsupported-source error.
+        let src = include_str!("lib.rs");
+        let listed: Vec<&str> = SQL_LOAD_SOURCES.split(", ").collect();
+        let load_file = src.split("pub fn mem_sql_load_file(").nth(1).unwrap();
+        let load_file = load_file.split("\n}\n").next().unwrap();
+        let prefix_re = Regex::new(r#"strip_prefix\("([a-z]+:)"\)"#).unwrap();
+        let prefixes: Vec<&str> = prefix_re
+            .captures_iter(load_file)
+            .map(|c| c.get(1).unwrap().as_str())
+            .collect();
+        assert!(prefixes.len() >= 7, "{prefixes:?}");
+        let opts = src.split("fn load_file_with_opts(").nth(1).unwrap();
+        let opts = opts.split("other => bail!").next().unwrap();
+        let arm_re = Regex::new(r#"(?m)^\s+"[a-z]+"(?:\s*\|\s*"[a-z]+")*\s*=>"#).unwrap();
+        let ext_re = Regex::new(r#""([a-z]+)""#).unwrap();
+        let exts: Vec<&str> = arm_re
+            .find_iter(opts)
+            .flat_map(|m| ext_re.captures_iter(m.as_str()))
+            .map(|c| c.get(1).unwrap().as_str())
+            .collect();
+        assert!(exts.len() >= 8, "{exts:?}");
+        for s in prefixes.iter().chain(&exts) {
+            assert!(listed.contains(s), "`{s}` missing from SQL_LOAD_SOURCES");
+        }
+        let err = format!(
+            "{:#}",
+            mem_sql_load_file("t_unsupported", "notes.md").unwrap_err()
+        );
+        assert!(err.contains(SQL_LOAD_SOURCES), "{err}");
+    }
+
+    #[test]
     fn test_jsonl_file_parallel_with_line_numbers() {
         let dir = std::env::temp_dir().join(format!("boiler_prelude_jsonl_{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
@@ -7323,6 +7759,42 @@ mod tests {
             ("ok", "SELECT id FROM events ORDER BY id"),
             ("bad", "SELECT nope FROM events"),
         ]);
+        // A query failing while stepping through rows fails alone too, named, with its statement.
+        let rowtime = q(&[
+            ("ok", "SELECT id FROM events ORDER BY id"),
+            ("rowtime", "SELECT json_extract(tag, '$.x') FROM events"),
+        ]);
+        let rt: Value =
+            serde_json::from_str(&mem_sql_run_queries(&rowtime, true, None, 0).unwrap()).unwrap();
+        assert_eq!(rt["results"]["ok"], json!([1, 2, 3]));
+        assert_eq!(
+            rt["errors"]["rowtime"],
+            "query `rowtime` failed: malformed JSON\nsql: SELECT json_extract(tag, '$.x') FROM events"
+        );
+        // Positional GROUP BY on an aggregate column gets one clause; long statements are cut.
+        let agg = q(&[(
+            "types",
+            "SELECT count(*), svc FROM events GROUP BY 1 /* xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx */",
+        )]);
+        let agg_err = format!(
+            "{:#}",
+            mem_sql_run_queries(&agg, true, None, 0).unwrap_err()
+        );
+        assert!(
+            agg_err.contains("query `types` failed: aggregate functions are not allowed in the GROUP BY clause (`GROUP BY n` means the n-th select column, which here is an aggregate)\nsql: SELECT count(*), svc FROM events GROUP BY 1 /* xxx")
+                && agg_err.ends_with("...[+8 chars]"),
+            "{agg_err}"
+        );
+        let range = format!(
+            "{:#}",
+            mem_sql_query("SELECT svc FROM events GROUP BY 1, 2").unwrap_err()
+        );
+        assert!(
+            range.contains("mem_sql_query failed: 2nd GROUP BY term out of range")
+                && range.contains("\nsql: SELECT svc FROM events GROUP BY 1, 2")
+                && !range.contains("aggregate"),
+            "{range}"
+        );
         let partial: Value =
             serde_json::from_str(&mem_sql_run_queries(&bad, true, None, 2).unwrap()).unwrap();
         assert_eq!(partial["results"]["ok"], json!([1, 2]));

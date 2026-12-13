@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-13
+
 ### Security
 - **Safety rails are enforced by the OS sandbox on macOS and Linux:** `--read-only`, `--dry-run` and `--no-net` (and `read_only` / `dry_run` / `no_net` on MCP `boiler_run`) were a scan of the script's source plus checks in Boiler's helpers, so an aliased import (`use std::process::Command as C`) or a bundled crate that opens files (`rusqlite::Connection::open`) wrote to disk under `--read-only`. On macOS the compiled script now runs under `sandbox-exec` with a profile that denies file writes (`--read-only`, `--dry-run`) and sockets (`--no-net`) for the script and every process it starts, closes the routes to unsandboxed helpers (Mach services, Apple events, launchd jobs) and blocks injecting input into the terminal. On Linux Boiler re-executes itself as a wrapper that applies Landlock (no creating, writing, deleting, renaming or truncating files, except a few device files) and a seccomp filter (no metadata changes, Unix-domain sockets under `--read-only` / `--dry-run`, any socket under `--no-net`, io_uring, terminal input injection) to itself and then execs the script. Linux needs Landlock (5.13 or newer); if the restrictions cannot be applied the script does not run, and Boiler prints `cannot enforce --read-only/--dry-run/--no-net here: <cause>` and exits 126. `BOILER_RAILS=static` turns OS enforcement off and falls back to the scan and helper checks. The source scan stays as the first check. Windows has no OS sandbox and keeps the scan and helper checks only; `SECURITY.md` says so and lists the limits that remain on macOS and Linux.
 - **A workspace's own plates, upstream servers and packs are used only once you trust it:** `boiler mcp` listed every plate in `.boiler/plates/` and `.boiler_cache/tools/` as a `boiler_user_<name>` tool, with the plate's own description and usage as the tool description, and project upstream servers in `.boiler/upstreams.json` started on `boiler_upstream` search or `mcp_call`, even shadowing your global upstream of the same name. A script that named a pack (`--pack`, `packs: [...]` or a `// boiler:pack <name>` line) built the one in `.boiler/packs/` first, running the crates and build scripts it lists, and it shadowed your global pack of the same name. A cloned repository controls all of these files, so cloning one put its text into the agent's tool list and let it define commands and code Boiler would run. Now, in a workspace you have not trusted, its plates are not listed as tools (`boiler_info` leaves them out too), a prebuilt plate binary in `.boiler_cache/tools/` does not run, its project upstreams are ignored, and its project packs are neither built nor loaded (a run uses your global pack of that name, or fails with an error naming `boiler trust`; `boiler pack build`, `export` and `install` refuse them). Global plates, upstreams and packs work as before. Run `boiler trust` in a workspace to trust it (`--revoke` removes it, `--status` shows it). Trusted workspace roots are kept one per line in `trusted_workspaces` beside the global plates directory (`~/.local/share/boiler/`). When Boiler writes the first plate, upstream or pack into a workspace that has none (`boiler run --save-as`, `boiler plate save` / `install` / `promote`, `boiler upstream add`, `boiler pack add`), it trusts that workspace, so starting a project works as before. In an untrusted workspace, calling a hidden `boiler_user_<name>` or a project upstream returns an error that says why; `boiler plate run` and `boiler_plate` run still work from the plate's source; `boiler plate list`, `boiler upstream list` and `boiler pack list` show everything with a note, and project upstreams and packs are marked not active. **After upgrading, a workspace that already has plates, project upstreams or project packs loses its `boiler_user_*` tools, those upstreams and those packs until someone runs `boiler trust` there.**
@@ -50,6 +52,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **A `boiler_mem` write says what it wrote:** a `sql` or `queries` call with `out`, and `boiler mem sql --out`, now return the file's `bytes` and a `preview`: the whole text up to 1500 bytes, else the first 1000 bytes and `...[first N of M bytes]`. A `.svg` chart gets no preview.
 - **`scripts/linux-test.sh`:** builds and runs `cargo test -p boiler_cli` inside a Linux Docker container without touching the host's `target/`, so Linux can be tested from a Mac.
 - **FTS5 and `ATTACH` in `boiler mem` are documented and tested:** both already worked and were not mentioned anywhere. `boiler docs fts5` and `boiler docs attach`, the skill and the README now describe them, and two integration tests cover them: FTS5 `MATCH` with `bm25()` and `snippet()` over `text:` files, and attaching a SQLite file and joining it with a CSV table. `ATTACH` lasts for the session on MCP and on the CLI, and a multi-statement `sql` returns the rows of its last statement that returns rows (see Fixed).
+
+### Install
+
+**macOS** (Apple Silicon & Intel)
+```sh
+curl -fsSL https://github.com/BALOTIAS/boiler/releases/download/v0.2.0/install.sh | BOILER_VERSION=v0.2.0 sh
+```
+
+**Linux** (x86_64 & arm64)
+```sh
+curl -fsSL https://github.com/BALOTIAS/boiler/releases/download/v0.2.0/install.sh | BOILER_VERSION=v0.2.0 sh
+```
+
+**Windows** (PowerShell, x86_64)
+```powershell
+$env:BOILER_VERSION="v0.2.0"; irm https://github.com/BALOTIAS/boiler/releases/download/v0.2.0/install.ps1 | iex
+```
+
+Requires a C toolchain: Xcode Command Line Tools on macOS; glibc 2.34 or newer plus `build-essential` (or `gcc` + `glibc-devel`) on Linux, Alpine/musl not supported yet; MSVC Build Tools and rustup on Windows. Upgrade an existing install with `boiler update` (from 0.1.0: re-run the install command once).
 
 ## [0.1.2] - 2026-12-11
 

@@ -25,7 +25,7 @@ Boiler (`boiler`, `boil`, `bl`) gives CLI workflows and AI coding assistants pre
 - **No per-project packages:** Open spreadsheets, PowerPoint, PDFs, Word docs, server logs, CSV/JSON/YAML, HTTP endpoints, and SQLite directly (`74` bundled crates, `171` helpers). Needs a C toolchain, see below.
 - **Where it is faster, and where not:** bun, deno, node, Python and `uv run` start a new small script sooner (bun `6.9 ms`, Boiler `63 ms` for a hello snippet neither has seen). With its daemon running, Boiler runs fresh Rust with crates about 4 to 5 times sooner than `cargo -Zscript`, needs no download on a first run that uses a library (`133 ms`, against `345 ms` to `923 ms` for bun, deno and `uv run`), and with a cached `--release` build on every core was about 4 times quicker than bun on a 300 MiB log. A cached script takes `8.3 ms` through the CLI (bun: `7.6 ms`) and `3.0 ms` as a warm MCP call, where no process starts. Details in [Against Other Runtimes](#against-other-runtimes).
 - **Measured on agent tasks:** five runs per arm on Fable. On the five tasks Boiler was developed against, sessions with Boiler available took `14%` less wall time on the median (`19%` on the mean) and cost `8.5%` less. On three tasks written afterwards that its skill had never seen, they took `10%` more time on the median (`17%` on the mean) and cost `4%` to `13%` more. Over all eight tasks that is about `6%` less time at the same cost; see [AI Agent Workflow](#ai-agent-workflow). Separately, `boiler exec` and MCP runs compact noisy output (coexists with [`rtk`](https://github.com/rtk-ai/rtk)), and `boiler gain` reports the output bytes that compaction saved, and separately the bytes that `run`, `mem`, and plates read from files and returned; bytes read from files are not counted as saved.
-- **Safe & compounding:** Contain Rust scripts with `--read-only`, `--dry-run` (diff preview), or `--no-net` (enforced by the OS sandbox on macOS and Linux, by source and helper checks on Windows), and save reusable **plates** in `.boiler/plates/` (`boiler plate install starter`, or `boiler tool` alias).
+- **Safe & compounding:** Contain Rust scripts with `--read-only`, `--dry-run` (diff preview), or `--no-net` (enforced by the OS sandbox on macOS and Linux, by source and helper checks on Windows), and save reusable **plates** in `.boiler/plates/` (`boiler plate install starter`, or `boiler tool` alias). A cloned repository's own plates, upstream servers and packs are used only after you run `boiler trust` in it, and a committed `.boiler_cache/` cannot swap in a prebuilt binary for the source you see.
 
 ## Quick Start
 
@@ -152,7 +152,7 @@ How to read this:
 | `git diff` between two fixed commits, default context (every changed line and header kept) | `51,402 B` | `47,560 B` | `7.5%` |
 | `uv run --with pytest pytest`, the same tests without `-v` (no per-test lines to drop) | `13,357 B` | `13,357 B` | nothing |
 
-Each command ran three times with identical output. The full log is kept under `.boiler_cache/outputs/` when output is truncated or trimmed by 512 bytes or more (the 20 most recent logs).
+Each command ran three times with identical output. The full log is kept under `.boiler_cache/outputs/` when output is truncated or trimmed by 512 bytes or more (the 20 most recent logs), and output cut by `--max-output` / `max_output` names that file: `... [truncated N bytes; full output: <path>] ...`.
 
 ### Against Other Runtimes
 
@@ -206,12 +206,13 @@ Each command ran three times with identical output. The full log is kept under `
 | Command | Purpose |
 | :--- | :--- |
 | `boiler run [<file> \| - \| -e <code>]` | Compile, cache (in-memory `MAP_JIT` loading on macOS), auto-heal, and run Rust (`--read-only`, `--dry-run`, `--no-net`) or Python (`--py`) |
-| `boiler mem [--session <name>] <sql \| inspect \| load \| sessions>` | Zero-compile SQLite analytics over `jsonl`, `csv`, `tsv`, `xlsx@*`, `pptx:`, `logs:`, `fs:`, `text:`, `pdf:`, `docx:`, `env:`; FTS5 `MATCH`; a `sql` batch returns the rows of its last statement that returns rows; `ATTACH` lasts for the session (named CLI sessions re-attach the stored absolute path) |
+| `boiler mem [--session <name>] <sql \| inspect \| load \| sessions>` | Zero-compile SQLite analytics over `jsonl`, `csv`, `tsv`, `xlsx@*`, `pptx:`, `logs:`, `fs:`, `text:`, `pdf:`, `docx:`, `env:`; FTS5 `MATCH`; a `sql` batch returns the rows of its last statement that returns rows; `ATTACH` lasts for the session (named CLI sessions re-attach the stored absolute path); `inspect` profiles each column (types, null and distinct counts, values or min and max) and `--out` returns the file's `bytes` and a `preview` |
 | `boiler plate <catalog \| install \| list \| search \| save \| run>` | Install starter packs (`starter`, `repo`, `ops`, `data`, `security`, `web`) or manage reusable plates in `.boiler/plates/` (`tool` works as alias) |
 | `boiler pack <list \| add \| build \| export \| install>` | Extend Boiler with opt-in companion crate packs & binary wheels |
 | `boiler exec [--raw] [--] <cmd>` & `boiler gain [--since 24h]` | Strip noisy CLI output, picking the filter of the program behind `uv run`, `python -m`, `npx`, `env` or `git -C`; report output bytes saved by compaction (with token estimates), and bytes read from files vs returned by `run`, `mem`, and plates (output a CLI `run` or `plate run` prints straight to the terminal is reported as not measured) |
 | `boiler hook <status \| install \| uninstall \| rewrite>` | Claude Code Bash hook that routes noisy `git`, `cargo`, `npm`, test and `ls` commands (also when started through `uv run`, `python -m`, `npx` and similar) through `boiler exec`; `boiler init --agents` installs it unless [`rtk`](https://github.com/rtk-ai/rtk) is found on `PATH` or in Claude Code / Antigravity hooks, in which case it leaves the hook to rtk |
 | `boiler upstream <list \| search \| inspect \| add \| import>` | Bridge external stdio/HTTP MCP servers for in-Rust `mcp_call` loops |
+| `boiler trust [--revoke \| --status]` | Trust this workspace, so its plates become `boiler_user_*` MCP tools, its upstream servers start and its packs build; saving the first plate, upstream or pack in a project trusts it, and global ones always work |
 | `boiler check [--auto-heal]` / `boiler build` / `boiler watch` | Type-check (healing with `--auto-heal`), build standalone `-O3` binaries, or re-run scripts/plates live on file save |
 | `boiler mcp` | Start stdio MCP server backed by warm `boiler_worker` |
 | `boiler doctor` / `boiler docs [query]` | Run 10 toolchain & smoke checks (plus a line when an update is available), or search built-in helpers |
@@ -226,9 +227,9 @@ Each command ran three times with identical output. The full log is kept under `
 Release installs use `boiler init --agents`, which configures **Claude Code**, **Cursor**, **Codex**, **Antigravity**, and **Gemini CLI** when it finds their config folders. From a source checkout, `./scripts/install-plugin.sh` (needs `python3`) installs the universal skills (`~/.agents/skills/`) and configures MCP servers for the detected **Antigravity**, **Claude Code**, **OpenAI Codex CLI/App**, **Cursor**, **OpenCode**, and **Claude Desktop** setups; it does not cover Gemini CLI.
 
 **MCP tools exposed by `boiler mcp`:**
-- `boiler_run` — Warm worker execution (about `3 ms` per warm call measured by the client, about `88 ms` for the first call of a session), `run_id` incremental patching (ids survive an MCP server restart), auto-heal v2, compact output (`compact: true`), and `save_as` plate creation.
-- `boiler_mem` — Zero-compile SQLite inspector (`inspect`, `sql`, `queries` + `out="report.json"` or `.svg` charts; queries keep their order, and one failing query does not fail the batch), FTS5 `MATCH`, `ATTACH` of SQLite files, and live KV store.
-- `boiler_plate` (alias: `boiler_tool`), `boiler_pack`, `boiler_upstream`, `boiler_state`, `boiler_info`, plus dynamic `boiler_user_*` tools from `.boiler/plates/`.
+- `boiler_run` — Warm worker execution (about `3 ms` per warm call measured by the client, about `88 ms` for the first call of a session), `run_id` incremental patching (ids survive an MCP server restart), auto-heal v2 (also a `toml_file` value read like JSON and a redundant `.unwrap_or_default()` after `str_at`), compact output (`compact: true`), and `save_as` plate creation.
+- `boiler_mem` — Zero-compile SQLite inspector (`inspect` with a per-column profile, `sql`, `queries` + `out="report.json"` or `.svg` charts; queries keep their order, one failing query does not fail the batch, and a write returns the file's `bytes` and a `preview`), FTS5 `MATCH`, `ATTACH` of SQLite files, and live KV store.
+- `boiler_plate` (alias: `boiler_tool`), `boiler_pack`, `boiler_upstream`, `boiler_state`, `boiler_info`, plus dynamic `boiler_user_*` tools from `.boiler/plates/`. A project's plates appear as `boiler_user_*` tools only in a workspace you trusted with `boiler trust`; global plates are listed as before, and `boiler_plate` can still run any plate from its source.
 
 See the full [Plugin README](plugin/README.md) for per-client configuration paths and details.
 

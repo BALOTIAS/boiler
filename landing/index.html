@@ -199,7 +199,7 @@
           </article>
           <article class="pillar-open">
             <h3>Save what works</h3>
-            <p>Save a script that works as a plate in <code>.boiler/plates/</code>. Teammates and assistants can run the same check again, from the shell or as an MCP tool.</p>
+            <p>Save a script that works as a plate in <code>.boiler/plates/</code>. Teammates and assistants can run the same check again from the shell, or as an MCP tool in a project you trust.</p>
           </article>
           <article class="pillar-open">
             <h3>Runs on your machine, with safety switches</h3>
@@ -1033,7 +1033,7 @@ println!("median={}B p95={}B", stats["p50"], stats["p95"]);</code></pre>
           </div>
           <div class="flow-card">
             <h3>Run it again</h3>
-            <p>Your AI assistant finds the plates that match your project through <code>boiler_info</code> and runs them as MCP tools.</p>
+            <p>Your AI assistant finds the plates that match your project through <code>boiler_info</code> and runs them as MCP tools once you trust the project.</p>
           </div>
         </div>
 
@@ -1107,7 +1107,11 @@ println!("median={}B p95={}B", stats["p50"], stats["p95"]);</code></pre>
                 </div>
                 <div class="cmd-row">
                   <dt><code>boiler mcp</code></dt>
-                  <dd>Start the stdio MCP server, backed by the warm worker. It serves <code>boiler_run</code>, <code>boiler_mem</code>, <code>boiler_plate</code>, and a tool for each plate in <code>.boiler/plates/</code>.</dd>
+                  <dd>Start the stdio MCP server, backed by the warm worker. It serves <code>boiler_run</code>, <code>boiler_mem</code>, <code>boiler_plate</code>, and a tool for each plate in <code>.boiler/plates/</code> once you run <code>boiler trust</code>.</dd>
+                </div>
+                <div class="cmd-row">
+                  <dt><code>boiler trust [--revoke | --status]</code></dt>
+                  <dd>Trust this project so its plates show up as MCP tools and its upstream servers and packs load. A project where Boiler saved the first plate is trusted already.</dd>
                 </div>
                 <div class="cmd-row">
                   <dt><code>boiler daemon &lt;status | start | stop&gt;</code></dt>

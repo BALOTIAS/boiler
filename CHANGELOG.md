@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-15
+
 ### Added
 - **Edit, check and commit in one run:** `edit_file(path, &[(from, to)])` applies literal edits that must each match exactly once, writes nothing unless all apply, and names the edit that failed with its match count; `replace_once` does the same on a `String`, and `append` adds to a file. `checks(&["cmd a", "cmd b"])` runs each command with `pipefail`, prints one line per command (`ok` or `FAIL`, exit code, time, last output lines) and is an error when one failed, so a later `git commit` does not run. `sh_strict` is `sh` with `pipefail`: in `sh("npm test | tail -3")` a failed test goes unnoticed.
 - **Helpers for changed lines, conflicts and secrets:** `changed_lines(path, base)` gives the line ranges the working copy adds or changes, `only_changed_lines(findings, base)` keeps the `file:line` findings of a linter that point at those lines, `resolve_conflicts(path, |ours, theirs| ...)` rewrites every conflict block of a file, and `with_temp_file(suffix, content, |path| ...)` writes a private temp file that is deleted when the closure returns, fails or panics.

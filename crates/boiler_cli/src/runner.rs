@@ -1272,6 +1272,36 @@ pub fn timeout_message(timeout_secs: u64) -> String {
     msg
 }
 
+/// Files that a stopped `mutate` left changed, as `(file, journal)`. Skips live runs and files that
+/// have their original text again.
+pub fn stopped_mutations() -> Vec<(String, PathBuf)> {
+    let mut left = Vec::new();
+    for entry in fs::read_dir(".boiler_cache/mutate")
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let journal = entry.path();
+        let Ok(mut file) = fs::OpenOptions::new().read(true).write(true).open(&journal) else {
+            continue;
+        };
+        let mut raw = String::new();
+        if file.try_lock().is_err() || file.read_to_string(&mut raw).is_err() {
+            continue;
+        }
+        let Ok(entry) = serde_json::from_str::<Value>(&raw) else {
+            continue;
+        };
+        let field = |k: &str| entry.get(k).and_then(|v| v.as_str());
+        if let (Some(path), Some(original)) = (field("path"), field("original")) {
+            if fs::read_to_string(path).ok().as_deref() != Some(original) {
+                left.push((path.to_string(), journal));
+            }
+        }
+    }
+    left
+}
+
 /// Restore one file from its `mutate` journal. `None` when a live run still owns the journal or it
 /// is not readable. A file that changed since then stays as it is.
 fn restore_mutation(journal: &Path) -> Option<String> {

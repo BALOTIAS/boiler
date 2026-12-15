@@ -69,7 +69,7 @@ boiler exec -- cargo test
 - `boiler hook`: Claude Code hook that sends noisy shell commands through `boiler exec`.
 - `boiler setup`: Download the compiler bundle of this version and check its SHA 256 checksum.
 - `boiler update`: Install the latest release over this one. boiler also asks once a day in a terminal.
-- `boiler doctor`: Check the compiler, the helpers, the worker, uv, a test run and a pack build.
+- `boiler doctor`: Check the compiler, the helpers, the worker, uv, a test run and a pack build. It also names files that a stopped mutate left changed.
 - `boiler info`: Show paths, crates, helpers, saved plates and cache sizes.
 - `boiler docs`: Search helpers, crates and environment variables, with examples.
 - `boiler cache`: Show or delete compiled scripts.

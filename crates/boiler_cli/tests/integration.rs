@@ -6352,3 +6352,39 @@ fn test_mutate_restores_the_file_after_a_timeout() {
     );
     assert_eq!(fs::read_to_string(&a).unwrap(), "one\n");
 }
+
+#[cfg(unix)]
+#[test]
+fn test_doctor_names_a_file_that_a_stopped_mutate_left_changed() {
+    let dir = TempDir::new("mutate_doctor");
+    let a = dir.path().join("a.txt");
+    fs::write(&a, "one\n").unwrap();
+    // The command kills the script itself, as a crash does, so nothing restores the file.
+    let code = r#"mutate("grep -q one a.txt || kill -9 $PPID", &[("a.txt", "one", "1")])?;"#;
+    let run = |args: &[&str]| {
+        let out = boiler_cmd(&dir).args(args).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned()
+            + &String::from_utf8_lossy(&out.stderr);
+        (out.status.success(), text)
+    };
+    assert!(!run(&["-e", code]).0);
+    assert_eq!(fs::read_to_string(&a).unwrap(), "1\n");
+    let (ok, text) = run(&["doctor"]);
+    assert!(
+        !ok && text.contains("[FAIL] mutate") && text.contains("a.txt"),
+        "{text}"
+    );
+    let again = r#"mutate("grep -q 1 a.txt", &[("a.txt", "1", "2")])?;"#;
+    let (ok, text) = run(&["-e", again]);
+    assert!(!ok && text.contains("a stopped run left"), "{text}");
+    // Once the file is restored by hand, both are content again.
+    fs::write(&a, "one\n").unwrap();
+    let (ok, text) = run(&["doctor"]);
+    assert!(ok && text.contains("11/11"), "{text}");
+    let (ok, text) = run(&[
+        "-e",
+        r#"mutate("grep -q one a.txt", &[("a.txt", "one", "1")])?;"#,
+    ]);
+    assert!(ok && text.contains("caught"), "{text}");
+    assert_eq!(fs::read_to_string(&a).unwrap(), "one\n");
+}

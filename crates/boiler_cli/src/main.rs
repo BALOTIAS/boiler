@@ -3180,6 +3180,18 @@ fn cmd_doctor(args: &[String]) -> Result<()> {
 
     checks.push(doctor_pack_check(resolved.is_ok() && writable, &cache_root));
 
+    // Only listed when there is something to report.
+    for (path, journal) in runner::stopped_mutations() {
+        checks.push(DoctorCheck {
+            name: "mutate",
+            ok: false,
+            detail: format!(
+                "a stopped run left {path} changed. Its original text is in {}: restore the file if needed, then delete that file",
+                journal.display()
+            ),
+        });
+    }
+
     let passed = checks.iter().filter(|c| c.ok).count();
     let total = checks.len();
     let all_ok = passed == total;

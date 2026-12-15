@@ -6760,13 +6760,19 @@ impl Mutation {
         if journal.try_lock().is_err() {
             bail!("mutate: another run changes {} now", path.display());
         }
-        if journal.metadata()?.len() > 0 {
+        let mut left = String::new();
+        journal.read_to_string(&mut left)?;
+        let saved = serde_json::from_str::<Value>(&left).unwrap_or_default();
+        // A journal of a stopped run is no problem once the file has its original text again.
+        if !left.is_empty() && saved["original"].as_str() != Some(original.as_str()) {
             bail!(
                 "mutate: a stopped run left {} changed. Its original text is in {}: restore the file if needed, then delete that file",
                 path.display(),
                 journal_path.display()
             );
         }
+        journal.set_len(0)?;
+        io::Seek::rewind(&mut journal)?;
         let entry = json!({"path": abs, "original": original, "mutant": mutant});
         journal.write_all(entry.to_string().as_bytes())?;
         let guard = Self {

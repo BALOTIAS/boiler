@@ -27,6 +27,20 @@
   --accent-bright-soft: rgba(255, 107, 53, 0.14);
 
   --bar-base: #a8a195;
+
+  /* One Dark, the one color scheme of every code box, on the black of the headlines. The comment gray is lighter than the original, for contrast. */
+  --code-bg: var(--ink);
+  --code-bg-deep: #1f1d1a;
+  --code-button: #35322e;
+  --code-fg: #abb2bf;
+  --code-comment: #949ba8;
+  --code-purple: #c678dd;
+  --code-blue: #61afef;
+  --code-cyan: #56b6c2;
+  --code-green: #98c379;
+  --code-yellow: #e5c07b;
+  --code-orange: #d19a66;
+
   /* Inline <code>: a light tint over whatever surface it sits on. */
   --code-tint: rgba(20, 19, 17, 0.075);
 
@@ -209,7 +223,6 @@ code.cmd-code {
   background: transparent;
   color: var(--ink-muted);
   cursor: pointer;
-  anchor-name: --menu-btn;
   transition: color 140ms ease, background-color 140ms ease;
 }
 
@@ -222,6 +235,7 @@ code.cmd-code {
   list-style: none;
   margin: 0;
   padding: 0.45rem;
+  border: 0;
   border-radius: var(--radius-md);
   background: var(--white);
   color: var(--ink);
@@ -241,15 +255,8 @@ code.cmd-code {
   position: fixed;
   inset: auto;
   inset-block-start: 4.3rem;
-  inset-inline-end: 1rem;
-  margin-block-start: 0.45rem;
-}
-
-@supports (inset-block-start: anchor(--menu-btn bottom)) {
-  .site-menu[popover] {
-    inset-block-start: anchor(--menu-btn bottom);
-    inset-inline-end: anchor(--menu-btn right);
-  }
+  /* Same edge as the page text, so the menu never leaves a narrow screen. */
+  inset-inline-end: clamp(1.25rem, 4vw, 2.5rem);
 }
 
 .site-menu a {
@@ -771,8 +778,8 @@ code.cmd-code {
 .code-wrap {
   border-radius: var(--radius-md);
   overflow: hidden;
-  background: var(--obsidian);
-  color: var(--ink-on-dark);
+  background: var(--code-bg);
+  color: var(--code-fg);
 }
 
 .code-topbar {
@@ -781,27 +788,27 @@ code.cmd-code {
   justify-content: space-between;
   gap: 0.5rem;
   padding: 0.55rem 1rem;
-  background: var(--obsidian-card);
+  background: var(--code-bg-deep);
   font-family: var(--font-mono);
   font-size: 0.78rem;
-  color: var(--ink-muted-dark);
+  color: var(--code-fg);
 }
 
 .code-topbar .copy-btn {
-  background: #272522;
+  background: var(--code-button);
   color: var(--ink-on-dark);
 }
 
 .code-topbar .copy-btn:hover {
-  background: #35322e;
+  background: #45413c;
 }
 
 pre.code-block,
 pre.heal-log {
   margin: 0;
   padding: 1.1rem 1.2rem;
-  background: var(--obsidian);
-  color: var(--ink-on-dark);
+  background: var(--code-bg);
+  color: var(--code-fg);
   font-size: 0.85rem;
   line-height: 1.6;
   overflow-x: auto;
@@ -809,22 +816,19 @@ pre.heal-log {
 }
 
 pre.heal-log {
-  background: var(--obsidian-deep);
-  color: #c8c4b8;
+  background: var(--code-bg-deep);
 }
 
-.heal-fix { color: #ff7849; }
-.heal-out { color: #f4f2ed; }
+.heal-fix { color: var(--code-orange); }
 
-/* Syntax colors: one clearly different hue per kind of word, all above 5:1 on --obsidian */
-.hl-kw { color: #ff7849; }
-.hl-mac { color: #e39ad0; }
-.hl-fn { color: #86c1f0; }
-.hl-str { color: #a8cc8c; }
-.hl-esc { color: #f0d08a; }
-.hl-ty { color: #e6bd6a; }
-.hl-num { color: #c8a6f5; }
-.hl-com { color: #958f85; font-style: italic; }
+.hl-kw { color: var(--code-purple); }
+.hl-mac { color: var(--code-cyan); }
+.hl-fn { color: var(--code-blue); }
+.hl-str { color: var(--code-green); }
+.hl-esc,
+.hl-num { color: var(--code-orange); }
+.hl-ty { color: var(--code-yellow); }
+.hl-com { color: var(--code-comment); font-style: italic; }
 
 /* Timing Bars */
 .timing-bars {
@@ -861,18 +865,27 @@ pre.heal-log {
   display: block;
   height: 100%;
   border-radius: 999px;
+  background: var(--bar-base);
+}
+
+/* Orange always means Boiler. The best value is bold, whoever has it. */
+.t-row.is-boiler .t-bar > span {
+  background: var(--accent);
 }
 
 .t-val {
   text-align: right;
-  font-weight: 700;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
-.t-row.is-win .t-val,
-.t-row.is-fast .t-val {
+.t-row.is-boiler .t-val {
   color: var(--accent);
+}
+
+.t-row.is-win .t-val {
+  font-weight: 800;
 }
 
 /* Band 6: Benchmarks */
@@ -940,14 +953,6 @@ pre.heal-log {
   border-radius: 0 4px 4px 0;
 }
 
-.bench-chart .t-val {
-  font-weight: 600;
-}
-
-.bench-chart .is-win .t-val {
-  font-weight: 750;
-}
-
 .bench-pairs {
   display: grid;
   gap: 1.15rem;
@@ -957,10 +962,6 @@ pre.heal-log {
   margin-bottom: 0.3rem;
   font-size: 0.95rem;
   font-weight: 650;
-}
-
-.bench-more {
-  border-block: 1px solid var(--hairline);
 }
 
 .bench-more > summary {
@@ -989,11 +990,12 @@ pre.heal-log {
 }
 
 .bench-method {
-  margin-top: 1.75rem;
+  border-top: 1px solid var(--hairline);
 }
 
-.bench-method .param-list {
-  padding-bottom: 1.25rem;
+.bench-method .param-list > div {
+  border: 0;
+  padding-block: 0.35rem;
 }
 
 .table-wrapper {
@@ -1052,6 +1054,10 @@ pre.heal-log {
   z-index: 3;
 }
 
+.bench-table tbody tr:last-child > * {
+  border-bottom: 0;
+}
+
 .bench-table td {
   font-family: var(--font-mono);
   white-space: nowrap;
@@ -1065,10 +1071,8 @@ pre.heal-log {
   color: var(--ink-subtle);
 }
 
-.num-win,
-.num-fast {
-  color: var(--accent);
-  font-weight: 700;
+.num-win {
+  font-weight: 800;
 }
 
 @container (width < 640px) {
@@ -1088,7 +1092,10 @@ pre.heal-log {
 
   .bench-table tbody tr {
     padding: 0.9rem 0;
-    border-bottom: 1px solid var(--hairline);
+  }
+
+  .bench-table tbody tr + tr {
+    border-top: 1px solid var(--hairline);
   }
 
   .bench-table tbody th[scope="row"] {
@@ -1644,6 +1651,10 @@ pre.heal-log {
   .t-bar {
     grid-column: 1 / -1;
     order: 3;
+  }
+
+  .bench-pairs .t-row + .t-row {
+    margin-top: 0.5rem;
   }
 }
 

@@ -297,17 +297,17 @@ println!("{}", json!(top));</code></pre>
                 <div class="timing-bars" aria-label="50k CSV group by query, median wall clock">
                   <div class="t-row">
                     <span class="t-label">python3 rereads CSV</span>
-                    <span class="t-bar"><span style="width: 100%; background: var(--bar-base)"></span></span>
+                    <span class="t-bar"><span style="width: 100%"></span></span>
                     <span class="t-val">57 ms</span>
                   </div>
-                  <div class="t-row">
+                  <div class="t-row is-boiler">
                     <span class="t-label">boiler mem CLI session</span>
-                    <span class="t-bar"><span style="width: 56.1%; background: var(--accent)"></span></span>
+                    <span class="t-bar"><span style="width: 56.1%"></span></span>
                     <span class="t-val">32 ms</span>
                   </div>
-                  <div class="t-row is-win">
+                  <div class="t-row is-boiler is-win">
                     <span class="t-label">boiler_mem warm MCP</span>
-                    <span class="t-bar"><span style="width: 31.6%; background: var(--accent)"></span></span>
+                    <span class="t-bar"><span style="width: 31.6%"></span></span>
                     <span class="t-val">18 ms</span>
                   </div>
                 </div>
@@ -328,7 +328,7 @@ boiler exec -- git log -n 40
 boiler exec -- uv run --with pytest pytest -v
 boiler gain --since 24h   # what it saved</code></pre>
                   <pre class="heal-log" tabindex="0"><code data-no-highlight><span class="hl-com">$</span> <span class="hl-fn">boiler</span> exec <span class="hl-ty">--</span> uv run <span class="hl-ty">--with</span> pytest pytest <span class="hl-ty">-v</span>
-<span class="heal-out">collecting ... collected 121 items
+collecting ... collected 121 items
 
 [tests: 120 passed lines omitted]
 test_bench.py::test_checkout_total_includes_tax FAILED                   [100%]
@@ -337,14 +337,14 @@ test_bench.py::test_checkout_total_includes_tax FAILED                   [100%]
 _______________________ test_checkout_total_includes_tax _______________________
 
     def test_checkout_total_includes_tax():
-        subtotal, tax = 100, 8</span>
+        subtotal, tax = 100, 8
 <span class="heal-fix">&gt;       assert subtotal + tax == 110, 'checkout total must include 10% tax'
 E       AssertionError: checkout total must include 10% tax
 E       assert (100 + 8) == 110
 
 test_bench.py:425: AssertionError</span>
-<span class="heal-out">(60 warning entries and the short summary kept, cut here for space)
-================== 1 failed, 120 passed, 60 warnings in 0.03s ==================</span></code></pre>
+(60 warning entries and the short summary kept, cut here for space)
+================== 1 failed, 120 passed, 60 warnings in 0.03s ==================</code></pre>
                 </div>
                 <div class="code-wrap">
                   <div class="code-topbar">
@@ -356,19 +356,19 @@ let log = cmd_compact("git", &amp;["log", "-n", "40"])?;
 println!("{log}");</code></pre>
                 </div>
                 <div class="timing-bars" aria-label="Fewer output bytes with boiler exec">
-                  <div class="t-row is-win">
+                  <div class="t-row is-boiler is-win">
                     <span class="t-label">cargo test (61 tests)</span>
-                    <span class="t-bar"><span style="width: 90.8%; background: var(--accent)"></span></span>
+                    <span class="t-bar"><span style="width: 90.8%"></span></span>
                     <span class="t-val">90.8% less</span>
                   </div>
-                  <div class="t-row">
+                  <div class="t-row is-boiler">
                     <span class="t-label">git log (40 commits)</span>
-                    <span class="t-bar"><span style="width: 88.1%; background: var(--accent)"></span></span>
+                    <span class="t-bar"><span style="width: 88.1%"></span></span>
                     <span class="t-val">88.1% less</span>
                   </div>
-                  <div class="t-row">
+                  <div class="t-row is-boiler">
                     <span class="t-label">verbose pytest (121 tests)</span>
-                    <span class="t-bar"><span style="width: 41.2%; background: var(--accent)"></span></span>
+                    <span class="t-bar"><span style="width: 41.2%"></span></span>
                     <span class="t-val">41.2% less</span>
                   </div>
                 </div>
@@ -400,22 +400,22 @@ println!("rows: {}", rows.len());</code></pre>
                 <div class="timing-bars" aria-label="500k JSONL runtime comparison">
                   <div class="t-row">
                     <span class="t-label">python3</span>
-                    <span class="t-bar"><span style="width: 100%; background: var(--bar-base)"></span></span>
+                    <span class="t-bar"><span style="width: 100%"></span></span>
                     <span class="t-val">2,561 ms</span>
                   </div>
-                  <div class="t-row">
+                  <div class="t-row is-boiler">
                     <span class="t-label">boiler compile included</span>
-                    <span class="t-bar"><span style="width: 28%; background: var(--accent)"></span></span>
+                    <span class="t-bar"><span style="width: 28%"></span></span>
                     <span class="t-val">716 ms</span>
                   </div>
                   <div class="t-row">
                     <span class="t-label">bun</span>
-                    <span class="t-bar"><span style="width: 19.4%; background: var(--bar-base)"></span></span>
+                    <span class="t-bar"><span style="width: 19.4%"></span></span>
                     <span class="t-val">496 ms</span>
                   </div>
-                  <div class="t-row is-win">
+                  <div class="t-row is-boiler is-win">
                     <span class="t-label">boiler cached release</span>
-                    <span class="t-bar"><span style="width: 5.2%; background: var(--accent)"></span></span>
+                    <span class="t-bar"><span style="width: 5.2%"></span></span>
                     <span class="t-val">134 ms</span>
                   </div>
                 </div>
@@ -443,22 +443,22 @@ write_json(".boiler_cache/bundle_audit.json", &amp;json!({
                 <div class="timing-bars" aria-label="53 KiB JSON check, process start against warm MCP">
                   <div class="t-row">
                     <span class="t-label">python3 process</span>
-                    <span class="t-bar"><span style="width: 100%; background: var(--bar-base)"></span></span>
+                    <span class="t-bar"><span style="width: 100%"></span></span>
                     <span class="t-val">16 ms</span>
                   </div>
                   <div class="t-row">
                     <span class="t-label">bun process</span>
-                    <span class="t-bar"><span style="width: 47.5%; background: var(--bar-base)"></span></span>
+                    <span class="t-bar"><span style="width: 47.5%"></span></span>
                     <span class="t-val">7.6 ms</span>
                   </div>
-                  <div class="t-row">
+                  <div class="t-row is-boiler">
                     <span class="t-label">boiler CLI</span>
-                    <span class="t-bar"><span style="width: 51.9%; background: var(--accent)"></span></span>
+                    <span class="t-bar"><span style="width: 51.9%"></span></span>
                     <span class="t-val">8.3 ms</span>
                   </div>
-                  <div class="t-row is-win">
+                  <div class="t-row is-boiler is-win">
                     <span class="t-label">boiler_run warm MCP</span>
-                    <span class="t-bar"><span style="width: 18.8%; background: var(--accent)"></span></span>
+                    <span class="t-bar"><span style="width: 18.8%"></span></span>
                     <span class="t-val">3.0 ms</span>
                   </div>
                 </div>
@@ -479,7 +479,7 @@ let _f = File::open("Cargo.toml")?;
 for i in 0..10 { count += i; }
 println!("sum={count}");</code></pre>
                   <pre class="heal-log" tabindex="0"><code data-no-highlight><span class="hl-com">$</span> <span class="hl-fn">boiler</span> run <span class="hl-ty">--read-only --no-net</span> messy_first_draft.boiler.rs <span class="hl-ty">--timing</span>
-<span class="heal-out">sum=45</span>
+sum=45
 <span class="heal-fix">{"cache_hit":false,"healed":true,"compile_ms":292.28,"heal_ms":190.48,"exec_ms":397.92,"total_ms":883.78}</span></code></pre>
                 </div>
               </div>
@@ -516,7 +516,7 @@ println!("median={}B p95={}B", stats["p50"], stats["p95"]);</code></pre>
     <section id="benchmarks" class="band band-white">
       <div class="container">
         <h2 class="band-title">How fast it is.</h2>
-        <p class="band-lead">Pick a topic. Orange bars are Boiler, gray bars are the alternatives, and the cases where Boiler loses are here too.</p>
+        <p class="band-lead">Pick a topic. Orange is Boiler, gray is everything else, and the bold number is the best one. The cases where Boiler loses are here too.</p>
 
         <div class="tabs-frame">
           <div class="tablist" id="bench-tablist" role="tablist" focusgroup="tablist nomemory" aria-label="Benchmark categories">
@@ -540,35 +540,35 @@ println!("median={}B p95={}B", stats["p50"], stats["p95"]);</code></pre>
                     <div class="bench-pairs">
                       <div>
                         <h4>Excel, PDF and CSV reconciliation</h4>
-                        <div class="t-row"><span class="t-label">Without Boiler</span><span class="t-bar"><span style="width: 74.4%; background: var(--bar-base)"></span></span><span class="t-val">50.7 s</span></div>
-                        <div class="t-row is-win"><span class="t-label">With Boiler</span><span class="t-bar"><span style="width: 54.0%; background: var(--accent)"></span></span><span class="t-val">36.8 s</span></div>
+                        <div class="t-row"><span class="t-label">Without Boiler</span><span class="t-bar"><span style="width: 74.4%"></span></span><span class="t-val">50.7 s</span></div>
+                        <div class="t-row is-boiler is-win"><span class="t-label">With Boiler</span><span class="t-bar"><span style="width: 54.0%"></span></span><span class="t-val">36.8 s</span></div>
                       </div>
                       <div>
                         <h4>Incident log triage, 3 turns</h4>
-                        <div class="t-row"><span class="t-label">Without Boiler</span><span class="t-bar"><span style="width: 100.0%; background: var(--bar-base)"></span></span><span class="t-val">68.1 s</span></div>
-                        <div class="t-row is-win"><span class="t-label">With Boiler</span><span class="t-bar"><span style="width: 68.6%; background: var(--accent)"></span></span><span class="t-val">46.7 s</span></div>
+                        <div class="t-row"><span class="t-label">Without Boiler</span><span class="t-bar"><span style="width: 100.0%"></span></span><span class="t-val">68.1 s</span></div>
+                        <div class="t-row is-boiler is-win"><span class="t-label">With Boiler</span><span class="t-bar"><span style="width: 68.6%"></span></span><span class="t-val">46.7 s</span></div>
                       </div>
                       <div>
                         <h4>Config migration and statistics</h4>
-                        <div class="t-row is-win"><span class="t-label">Without Boiler</span><span class="t-bar"><span style="width: 72.8%; background: var(--bar-base)"></span></span><span class="t-val">49.6 s</span></div>
-                        <div class="t-row"><span class="t-label">With Boiler</span><span class="t-bar"><span style="width: 76.4%; background: var(--accent)"></span></span><span class="t-val">52.0 s</span></div>
+                        <div class="t-row is-win"><span class="t-label">Without Boiler</span><span class="t-bar"><span style="width: 72.8%"></span></span><span class="t-val">49.6 s</span></div>
+                        <div class="t-row is-boiler"><span class="t-label">With Boiler</span><span class="t-bar"><span style="width: 76.4%"></span></span><span class="t-val">52.0 s</span></div>
                       </div>
                       <div>
                         <h4>Monorepo audit, 2 turns</h4>
-                        <div class="t-row is-win"><span class="t-label">Without Boiler</span><span class="t-bar"><span style="width: 78.7%; background: var(--bar-base)"></span></span><span class="t-val">53.6 s</span></div>
-                        <div class="t-row"><span class="t-label">With Boiler</span><span class="t-bar"><span style="width: 79.3%; background: var(--accent)"></span></span><span class="t-val">54.0 s</span></div>
+                        <div class="t-row is-win"><span class="t-label">Without Boiler</span><span class="t-bar"><span style="width: 78.7%"></span></span><span class="t-val">53.6 s</span></div>
+                        <div class="t-row is-boiler"><span class="t-label">With Boiler</span><span class="t-bar"><span style="width: 79.3%"></span></span><span class="t-val">54.0 s</span></div>
                       </div>
                       <div>
                         <h4>Static site check</h4>
-                        <div class="t-row is-win"><span class="t-label">Without Boiler</span><span class="t-bar"><span style="width: 37.4%; background: var(--bar-base)"></span></span><span class="t-val">25.5 s</span></div>
-                        <div class="t-row"><span class="t-label">With Boiler</span><span class="t-bar"><span style="width: 51.2%; background: var(--accent)"></span></span><span class="t-val">34.9 s</span></div>
+                        <div class="t-row is-win"><span class="t-label">Without Boiler</span><span class="t-bar"><span style="width: 37.4%"></span></span><span class="t-val">25.5 s</span></div>
+                        <div class="t-row is-boiler"><span class="t-label">With Boiler</span><span class="t-bar"><span style="width: 51.2%"></span></span><span class="t-val">34.9 s</span></div>
                       </div>
                     </div>
                   </figure>
                 </div>
                 <details class="bench-more">
                   <summary>All numbers in a table <span class="drawer-plus" aria-hidden="true">+</span></summary>
-                  <p class="row-sub">Orange marks the best value of a column.</p>
+                  <p class="row-sub">Bold marks the best value of a column.</p>
                   <div tabindex="0" role="region" aria-labelledby="bench-tier-cap" class="table-wrapper">
                     <table class="bench-table">
                       <caption id="bench-tier-cap">Five tasks on Fable, five runs per arm <span class="row-sub">Headless Claude Code 2.1.346 with <code>claude-fable-5-2</code>, each task in its own session, arm order alternating. The Boiler arm had the MCP server and skill available; the prompts never mention Boiler. Costs are list price equivalents from the session logs.</span></caption>
@@ -663,22 +663,22 @@ println!("median={}B p95={}B", stats["p50"], stats["p95"]);</code></pre>
                 <div class="bench-charts">
                   <figure class="bench-chart">
                     <figcaption>First run that needs a library <span class="row-sub">Median of 10 runs, nothing cached. <code>cargo -Zscript</code> took 5,567 ms and is only in the table.</span></figcaption>
-                    <div class="t-row is-win"><span class="t-label">Boiler</span><span class="t-bar"><span style="width: 14.4%; background: var(--accent)"></span></span><span class="t-val">133 ms</span></div>
-                    <div class="t-row"><span class="t-label">Bun with npm</span><span class="t-bar"><span style="width: 37.4%; background: var(--bar-base)"></span></span><span class="t-val">345 ms</span></div>
-                    <div class="t-row"><span class="t-label">Deno</span><span class="t-bar"><span style="width: 51.1%; background: var(--bar-base)"></span></span><span class="t-val">472 ms</span></div>
-                    <div class="t-row"><span class="t-label">uv run</span><span class="t-bar"><span style="width: 100.0%; background: var(--bar-base)"></span></span><span class="t-val">923 ms</span></div>
+                    <div class="t-row is-boiler is-win"><span class="t-label">Boiler</span><span class="t-bar"><span style="width: 14.4%"></span></span><span class="t-val">133 ms</span></div>
+                    <div class="t-row"><span class="t-label">Bun with npm</span><span class="t-bar"><span style="width: 37.4%"></span></span><span class="t-val">345 ms</span></div>
+                    <div class="t-row"><span class="t-label">Deno</span><span class="t-bar"><span style="width: 51.1%"></span></span><span class="t-val">472 ms</span></div>
+                    <div class="t-row"><span class="t-label">uv run</span><span class="t-bar"><span style="width: 100.0%"></span></span><span class="t-val">923 ms</span></div>
                   </figure>
                   <figure class="bench-chart">
                     <figcaption>A new hello script <span class="row-sub">Median of 20 runs. No library needed.</span></figcaption>
-                    <div class="t-row"><span class="t-label">Boiler</span><span class="t-bar"><span style="width: 100.0%; background: var(--accent)"></span></span><span class="t-val">63 ms</span></div>
-                    <div class="t-row is-win"><span class="t-label">Bun</span><span class="t-bar"><span style="width: 11.0%; background: var(--bar-base)"></span></span><span class="t-val">6.9 ms</span></div>
-                    <div class="t-row"><span class="t-label">Deno</span><span class="t-bar"><span style="width: 19.0%; background: var(--bar-base)"></span></span><span class="t-val">12 ms</span></div>
-                    <div class="t-row"><span class="t-label">Python</span><span class="t-bar"><span style="width: 23.8%; background: var(--bar-base)"></span></span><span class="t-val">15 ms</span></div>
+                    <div class="t-row is-boiler"><span class="t-label">Boiler</span><span class="t-bar"><span style="width: 100.0%"></span></span><span class="t-val">63 ms</span></div>
+                    <div class="t-row is-win"><span class="t-label">Bun</span><span class="t-bar"><span style="width: 11.0%"></span></span><span class="t-val">6.9 ms</span></div>
+                    <div class="t-row"><span class="t-label">Deno</span><span class="t-bar"><span style="width: 19.0%"></span></span><span class="t-val">12 ms</span></div>
+                    <div class="t-row"><span class="t-label">Python</span><span class="t-bar"><span style="width: 23.8%"></span></span><span class="t-val">15 ms</span></div>
                   </figure>
                 </div>
                 <details class="bench-more">
                   <summary>All numbers in a table <span class="drawer-plus" aria-hidden="true">+</span></summary>
-                  <p class="row-sub">Orange marks the best value of a column.</p>
+                  <p class="row-sub">Bold marks the best value of a column.</p>
                   <div tabindex="0" role="region" aria-labelledby="bench-rt-new-cap" class="table-wrapper">
                     <table class="bench-table">
                       <caption id="bench-rt-new-cap">A snippet the runtime has never seen <span class="row-sub">Median wall clock of 20 runs, libraries already cached.</span></caption>
@@ -873,36 +873,36 @@ println!("median={}B p95={}B", stats["p50"], stats["p95"]);</code></pre>
                 <div class="bench-charts">
                   <figure class="bench-chart">
                     <figcaption>300 MiB log <span class="row-sub">Median of 15 runs.</span></figcaption>
-                    <div class="t-row is-win"><span class="t-label">Boiler</span><span class="t-bar"><span style="width: 8.6%; background: var(--accent)"></span></span><span class="t-val">47 ms</span></div>
-                    <div class="t-row"><span class="t-label">Bun</span><span class="t-bar"><span style="width: 34.1%; background: var(--bar-base)"></span></span><span class="t-val">186 ms</span></div>
-                    <div class="t-row"><span class="t-label">Deno</span><span class="t-bar"><span style="width: 100.0%; background: var(--bar-base)"></span></span><span class="t-val">546 ms</span></div>
-                    <div class="t-row"><span class="t-label">Python</span><span class="t-bar"><span style="width: 68.7%; background: var(--bar-base)"></span></span><span class="t-val">375 ms</span></div>
+                    <div class="t-row is-boiler is-win"><span class="t-label">Boiler</span><span class="t-bar"><span style="width: 8.6%"></span></span><span class="t-val">47 ms</span></div>
+                    <div class="t-row"><span class="t-label">Bun</span><span class="t-bar"><span style="width: 34.1%"></span></span><span class="t-val">186 ms</span></div>
+                    <div class="t-row"><span class="t-label">Deno</span><span class="t-bar"><span style="width: 100.0%"></span></span><span class="t-val">546 ms</span></div>
+                    <div class="t-row"><span class="t-label">Python</span><span class="t-bar"><span style="width: 68.7%"></span></span><span class="t-val">375 ms</span></div>
                   </figure>
                   <figure class="bench-chart">
                     <figcaption>JSONL with 500,000 rows <span class="row-sub">Median of 15 runs.</span></figcaption>
-                    <div class="t-row is-win"><span class="t-label">Boiler</span><span class="t-bar"><span style="width: 5.2%; background: var(--accent)"></span></span><span class="t-val">134 ms</span></div>
-                    <div class="t-row"><span class="t-label">Bun</span><span class="t-bar"><span style="width: 19.4%; background: var(--bar-base)"></span></span><span class="t-val">496 ms</span></div>
-                    <div class="t-row"><span class="t-label">Deno</span><span class="t-bar"><span style="width: 38.6%; background: var(--bar-base)"></span></span><span class="t-val">988 ms</span></div>
-                    <div class="t-row"><span class="t-label">Python</span><span class="t-bar"><span style="width: 100.0%; background: var(--bar-base)"></span></span><span class="t-val">2,561 ms</span></div>
+                    <div class="t-row is-boiler is-win"><span class="t-label">Boiler</span><span class="t-bar"><span style="width: 5.2%"></span></span><span class="t-val">134 ms</span></div>
+                    <div class="t-row"><span class="t-label">Bun</span><span class="t-bar"><span style="width: 19.4%"></span></span><span class="t-val">496 ms</span></div>
+                    <div class="t-row"><span class="t-label">Deno</span><span class="t-bar"><span style="width: 38.6%"></span></span><span class="t-val">988 ms</span></div>
+                    <div class="t-row"><span class="t-label">Python</span><span class="t-bar"><span style="width: 100.0%"></span></span><span class="t-val">2,561 ms</span></div>
                   </figure>
                   <figure class="bench-chart">
                     <figcaption>Folder with 5,000 files <span class="row-sub">Median of 15 runs.</span></figcaption>
-                    <div class="t-row is-win"><span class="t-label">Boiler</span><span class="t-bar"><span style="width: 25.0%; background: var(--accent)"></span></span><span class="t-val">48 ms</span></div>
-                    <div class="t-row"><span class="t-label">Bun</span><span class="t-bar"><span style="width: 35.9%; background: var(--bar-base)"></span></span><span class="t-val">69 ms</span></div>
-                    <div class="t-row"><span class="t-label">Deno</span><span class="t-bar"><span style="width: 100.0%; background: var(--bar-base)"></span></span><span class="t-val">192 ms</span></div>
-                    <div class="t-row"><span class="t-label">Python</span><span class="t-bar"><span style="width: 54.7%; background: var(--bar-base)"></span></span><span class="t-val">105 ms</span></div>
+                    <div class="t-row is-boiler is-win"><span class="t-label">Boiler</span><span class="t-bar"><span style="width: 25.0%"></span></span><span class="t-val">48 ms</span></div>
+                    <div class="t-row"><span class="t-label">Bun</span><span class="t-bar"><span style="width: 35.9%"></span></span><span class="t-val">69 ms</span></div>
+                    <div class="t-row"><span class="t-label">Deno</span><span class="t-bar"><span style="width: 100.0%"></span></span><span class="t-val">192 ms</span></div>
+                    <div class="t-row"><span class="t-label">Python</span><span class="t-bar"><span style="width: 54.7%"></span></span><span class="t-val">105 ms</span></div>
                   </figure>
                   <figure class="bench-chart">
                     <figcaption>Small JSON file, 53 KiB <span class="row-sub">Median of 15 runs. Bun is ahead here.</span></figcaption>
-                    <div class="t-row"><span class="t-label">Boiler</span><span class="t-bar"><span style="width: 39.0%; background: var(--accent)"></span></span><span class="t-val">8.2 ms</span></div>
-                    <div class="t-row is-win"><span class="t-label">Bun</span><span class="t-bar"><span style="width: 36.2%; background: var(--bar-base)"></span></span><span class="t-val">7.6 ms</span></div>
-                    <div class="t-row"><span class="t-label">Deno</span><span class="t-bar"><span style="width: 100.0%; background: var(--bar-base)"></span></span><span class="t-val">21 ms</span></div>
-                    <div class="t-row"><span class="t-label">Python</span><span class="t-bar"><span style="width: 81.0%; background: var(--bar-base)"></span></span><span class="t-val">17 ms</span></div>
+                    <div class="t-row is-boiler"><span class="t-label">Boiler</span><span class="t-bar"><span style="width: 39.0%"></span></span><span class="t-val">8.2 ms</span></div>
+                    <div class="t-row is-win"><span class="t-label">Bun</span><span class="t-bar"><span style="width: 36.2%"></span></span><span class="t-val">7.6 ms</span></div>
+                    <div class="t-row"><span class="t-label">Deno</span><span class="t-bar"><span style="width: 100.0%"></span></span><span class="t-val">21 ms</span></div>
+                    <div class="t-row"><span class="t-label">Python</span><span class="t-bar"><span style="width: 81.0%"></span></span><span class="t-val">17 ms</span></div>
                   </figure>
                 </div>
                 <details class="bench-more">
                   <summary>All numbers in a table <span class="drawer-plus" aria-hidden="true">+</span></summary>
-                  <p class="row-sub">Orange marks the best value of a column.</p>
+                  <p class="row-sub">Bold marks the best value of a column.</p>
                   <div tabindex="0" role="region" aria-labelledby="bench-rt-files-cap" class="table-wrapper">
                     <table class="bench-table">
                       <caption id="bench-rt-files-cap">Large files <span class="row-sub">Median wall clock of 15 runs. Boiler rows are cached <code>--release</code> builds on every core unless noted.</span></caption>
@@ -981,21 +981,21 @@ println!("median={}B p95={}B", stats["p50"], stats["p95"]);</code></pre>
                 <div class="bench-charts">
                   <figure class="bench-chart">
                     <figcaption>The same JSON check again <span class="row-sub">Median of 30 process runs or 210 MCP calls.</span></figcaption>
-                    <div class="t-row is-win"><span class="t-label">Boiler over MCP</span><span class="t-bar"><span style="width: 18.8%; background: var(--accent)"></span></span><span class="t-val">3.0 ms</span></div>
-                    <div class="t-row"><span class="t-label">Boiler in the shell</span><span class="t-bar"><span style="width: 51.9%; background: var(--accent)"></span></span><span class="t-val">8.3 ms</span></div>
-                    <div class="t-row"><span class="t-label">Bun</span><span class="t-bar"><span style="width: 47.5%; background: var(--bar-base)"></span></span><span class="t-val">7.6 ms</span></div>
-                    <div class="t-row"><span class="t-label">Python</span><span class="t-bar"><span style="width: 100.0%; background: var(--bar-base)"></span></span><span class="t-val">16 ms</span></div>
+                    <div class="t-row is-boiler is-win"><span class="t-label">Boiler over MCP</span><span class="t-bar"><span style="width: 18.8%"></span></span><span class="t-val">3.0 ms</span></div>
+                    <div class="t-row is-boiler"><span class="t-label">Boiler in the shell</span><span class="t-bar"><span style="width: 51.9%"></span></span><span class="t-val">8.3 ms</span></div>
+                    <div class="t-row"><span class="t-label">Bun</span><span class="t-bar"><span style="width: 47.5%"></span></span><span class="t-val">7.6 ms</span></div>
+                    <div class="t-row"><span class="t-label">Python</span><span class="t-bar"><span style="width: 100.0%"></span></span><span class="t-val">16 ms</span></div>
                   </figure>
                   <figure class="bench-chart">
                     <figcaption>One SQL question, 50,000 rows <span class="row-sub">Median of 30 process runs or 210 MCP calls.</span></figcaption>
-                    <div class="t-row is-win"><span class="t-label">Boiler over MCP</span><span class="t-bar"><span style="width: 31.6%; background: var(--accent)"></span></span><span class="t-val">18 ms</span></div>
-                    <div class="t-row"><span class="t-label">Boiler in the shell</span><span class="t-bar"><span style="width: 56.1%; background: var(--accent)"></span></span><span class="t-val">32 ms</span></div>
-                    <div class="t-row"><span class="t-label">Python</span><span class="t-bar"><span style="width: 100.0%; background: var(--bar-base)"></span></span><span class="t-val">57 ms</span></div>
+                    <div class="t-row is-boiler is-win"><span class="t-label">Boiler over MCP</span><span class="t-bar"><span style="width: 31.6%"></span></span><span class="t-val">18 ms</span></div>
+                    <div class="t-row is-boiler"><span class="t-label">Boiler in the shell</span><span class="t-bar"><span style="width: 56.1%"></span></span><span class="t-val">32 ms</span></div>
+                    <div class="t-row"><span class="t-label">Python</span><span class="t-bar"><span style="width: 100.0%"></span></span><span class="t-val">57 ms</span></div>
                   </figure>
                 </div>
                 <details class="bench-more">
                   <summary>All numbers in a table <span class="drawer-plus" aria-hidden="true">+</span></summary>
-                  <p class="row-sub">Orange marks the best value of a column.</p>
+                  <p class="row-sub">Bold marks the best value of a column.</p>
                   <div tabindex="0" role="region" aria-labelledby="bench-mcp-json-cap" class="table-wrapper">
                     <table class="bench-table">
                       <caption id="bench-mcp-json-cap">The 53 KiB JSON check, repeated <span class="row-sub">Median wall clock. Process rows start a new process each time; MCP rows are round trips measured by the client.</span></caption>
@@ -1082,16 +1082,16 @@ println!("median={}B p95={}B", stats["p50"], stats["p95"]);</code></pre>
                 <div class="bench-charts">
                   <figure class="bench-chart is-wide">
                     <figcaption>How much shorter the output gets <span class="row-sub">Share of bytes removed. Longer is better.</span></figcaption>
-                    <div class="t-row"><span class="t-label"><code>cargo test</code></span><span class="t-bar"><span style="width: 90.8%; background: var(--accent)"></span></span><span class="t-val">90.8% less</span></div>
-                    <div class="t-row"><span class="t-label"><code>git log</code></span><span class="t-bar"><span style="width: 88.1%; background: var(--accent)"></span></span><span class="t-val">88.1% less</span></div>
-                    <div class="t-row"><span class="t-label"><code>pytest -v</code></span><span class="t-bar"><span style="width: 41.2%; background: var(--accent)"></span></span><span class="t-val">41.2% less</span></div>
-                    <div class="t-row"><span class="t-label"><code>git diff</code></span><span class="t-bar"><span style="width: 7.5%; background: var(--accent)"></span></span><span class="t-val">7.5% less</span></div>
-                    <div class="t-row"><span class="t-label"><code>pytest</code></span><span class="t-bar"><span style="width: 0.0%; background: var(--accent)"></span></span><span class="t-val">0% less</span></div>
+                    <div class="t-row is-boiler"><span class="t-label"><code>cargo test</code></span><span class="t-bar"><span style="width: 90.8%"></span></span><span class="t-val">90.8% less</span></div>
+                    <div class="t-row is-boiler"><span class="t-label"><code>git log</code></span><span class="t-bar"><span style="width: 88.1%"></span></span><span class="t-val">88.1% less</span></div>
+                    <div class="t-row is-boiler"><span class="t-label"><code>pytest -v</code></span><span class="t-bar"><span style="width: 41.2%"></span></span><span class="t-val">41.2% less</span></div>
+                    <div class="t-row is-boiler"><span class="t-label"><code>git diff</code></span><span class="t-bar"><span style="width: 7.5%"></span></span><span class="t-val">7.5% less</span></div>
+                    <div class="t-row is-boiler"><span class="t-label"><code>pytest</code></span><span class="t-bar"><span style="width: 0.0%"></span></span><span class="t-val">0% less</span></div>
                   </figure>
                 </div>
                 <details class="bench-more">
                   <summary>All numbers in a table <span class="drawer-plus" aria-hidden="true">+</span></summary>
-                  <p class="row-sub">Orange marks the best value of a column.</p>
+                  <p class="row-sub">Bold marks the best value of a column.</p>
                   <div tabindex="0" role="region" aria-labelledby="bench-compact-cap" class="table-wrapper">
                     <table class="bench-table">
                       <caption id="bench-compact-cap">Output compaction with <code>boiler exec</code> <span class="row-sub">Bytes printed, with identical output on each of three runs per command. The full log is saved under <code>.boiler_cache/outputs/</code> whenever output is truncated or trimmed by 512 bytes or more; Boiler keeps the 20 most recent logs.</span></caption>

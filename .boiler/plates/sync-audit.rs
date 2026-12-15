@@ -78,6 +78,7 @@ let count_files = [
     "plugin/skills/boiler/SKILL.md",
     "plugin/skills/boiler/references/helpers.md",
     "landing/index.html",
+    "landing/llms.txt",
     "crates/boiler_cli/src/docs.rs",
 ];
 for f in count_files {

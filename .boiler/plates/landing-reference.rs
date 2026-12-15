@@ -337,26 +337,48 @@ if known != documented {
     bail!("HELPERS in .boiler/plates/landing-reference.rs: each helper needs exactly one line; missing {missing:?}, unknown {extra:?}");
 }
 
-let path = "landing/index.html";
-let old = read(path)?;
-let mut page = old.clone();
-for (name, html) in [("commands", &commands), ("helpers", &helpers)] {
-    let (start, end) = (format!("<!-- {name}:start -->\n"), format!("          <!-- {name}:end -->"));
-    let a = page.find(&start).with_context(|| format!("no {start}"))? + start.len();
-    let b = page.find(&end).with_context(|| format!("no {end}"))?;
-    page.replace_range(a..b, html);
+// The same lists for landing/llms.txt, one line each.
+let mut commands_md = String::new();
+for c in docs.arr_at("commands") {
+    commands_md += &format!("- `boiler {}`: {}\n", c.str_at("name"), c.str_at("summary"));
 }
-let count = |re: &str, n: usize, word: &str, page: &str| -> Result<String> {
-    Ok(regex_cached(re)?.replace_all(page, format!("{n} {word}")).into_owned())
-};
-page = count(r"\b\d+ commands\b", docs.arr_at("commands").len(), "commands", &page)?;
-page = count(r"\b\d+ helpers\b", docs.arr_at("helpers").len(), "helpers", &page)?;
+let mut helpers_md = String::new();
+for line in HELPERS.trim().lines() {
+    let (name, text) = line.split_once(" | ").with_context(|| format!("no ` | ` in `{line}`"))?;
+    helpers_md += &match name.strip_prefix("# ") {
+        Some(topic) => format!("{}### {topic}\n\n", if helpers_md.is_empty() { "" } else { "\n" }),
+        None => format!("- `{name}`: {text}\n"),
+    };
+}
 
-if page == old {
-    println!("ok=true {path} is up to date");
-} else if check {
-    bail!("{path} is out of date: run `./target/release/boiler plate landing-reference`");
-} else {
-    write(path, &page)?;
-    println!("ok=true wrote {path}");
+let mut stale = false;
+for (path, commands, helpers) in [
+    ("landing/index.html", &commands, &helpers),
+    ("landing/llms.txt", &commands_md, &helpers_md),
+] {
+    let old = read(path)?;
+    let mut page = old.clone();
+    for (name, text) in [("commands", commands), ("helpers", helpers)] {
+        let start = format!("<!-- {name}:start -->\n");
+        let a = page.find(&start).with_context(|| format!("{path}: no {start}"))? + start.len();
+        let marker = page.find(&format!("<!-- {name}:end -->")).with_context(|| format!("{path}: no end of {name}"))?;
+        let b = page[..marker].rfind('\n').map_or(0, |i| i + 1);
+        page.replace_range(a..b, text);
+    }
+    for (word, list) in [("commands", docs.arr_at("commands")), ("helpers", docs.arr_at("helpers"))] {
+        let re = regex_cached(&format!(r"\b\d+ {word}\b"))?;
+        page = re.replace_all(&page, format!("{} {word}", list.len())).into_owned();
+    }
+    if page == old {
+        println!("ok=true {path} is up to date");
+    } else if check {
+        eprintln!("{path} is out of date");
+        stale = true;
+    } else {
+        write(path, &page)?;
+        println!("ok=true wrote {path}");
+    }
+}
+if stale {
+    bail!("run `./target/release/boiler plate landing-reference`");
 }

@@ -25,6 +25,7 @@ Every change that a user can see must also be on the landing page, in the same c
 
 - **Commands, helpers, environment variables:** Never edit the HTML between `<!-- commands:start -->` / `<!-- commands:end -->` and `<!-- helpers:start -->` / `<!-- helpers:end -->` by hand. Edit `commands.rs` or `DOC_ENTRIES` in `docs.rs`, build, then run `./target/release/boiler plate landing-reference`. For a new helper, also add one plain sentence to `HELPERS` in that plate: what it does, for a reader who does not write Rust, with no signature or type. The plate also updates the command and helper counts. `sync-audit` fails when the page is out of date.
 - **Crates, examples, FAQ, benchmarks:** These are written by hand. Update them when the behavior or the measured number changes. A benchmark number stands in the chart (text and bar width), in the table under it, in the FAQ and in `README.md`.
+- **`landing/llms.txt`:** The short version of the page for AI assistants. The plate writes its command and helper lists too; update the hand-written part (install, requirements, MCP tools, links) together with the page.
 - **Code samples:** They are colored by `landing/app.js` as Rust. Put `data-lang="sh"` on `<code>` for shell. Look at the page in a browser after a change, also at phone width.
 
 ## 3. Verification Gate (Run Before Every Commit / Push)

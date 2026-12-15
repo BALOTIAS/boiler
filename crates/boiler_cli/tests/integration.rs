@@ -5999,3 +5999,106 @@ once(&mut s, "q", "z")?;"#;
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+#[test]
+fn test_changed_pack_runs_its_new_code_in_the_same_session() {
+    let dir = TempDir::new("pack_changed");
+    let add = |word: &str| {
+        (
+            "boiler_pack",
+            serde_json::json!({"action": "add", "name": "st", "scope": "project",
+                "helpers_code": format!("pub fn who() -> Result<String> {{ Ok(\"{word}\".into()) }}")}),
+        )
+    };
+    let run = |code: &str| {
+        (
+            "boiler_run",
+            serde_json::json!({"code": code, "packs": ["st"]}),
+        )
+    };
+    let print = "println!(\"<{}>\", who()?);";
+    let res = mcp_calls(
+        &dir,
+        &[
+            add("old"),
+            run(print),
+            add("new"),
+            run(print),
+            run("bail!(\"failed {}\", who()?);"),
+        ],
+    );
+    assert!(
+        result_text(&res[1]).contains("<old>"),
+        "{}",
+        result_text(&res[1])
+    );
+    assert!(
+        result_text(&res[3]).contains("<new>"),
+        "{}",
+        result_text(&res[3])
+    );
+    assert!(
+        result_text(&res[4]).contains("failed new"),
+        "{}",
+        result_text(&res[4])
+    );
+    let lib_dir = dir
+        .path()
+        .join(".boiler_cache/packs/project/st/build/target/release");
+    if lib_dir.is_dir() {
+        let libs = fs::read_dir(lib_dir).unwrap().flatten();
+        let libs = libs.filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("libboiler_pack_st-")
+        });
+        assert_eq!(
+            libs.count(),
+            1,
+            "the library of the old version stays behind"
+        );
+    }
+}
+
+#[test]
+fn test_mcp_run_notes_a_repeated_helper() {
+    let dir = TempDir::new("helper_note");
+    let script = |body: &str, print: &str| {
+        (
+            "boiler_run",
+            serde_json::json!({"code": format!("fn twice(n: u32) -> u32 {{ {body} }}\n{print}")}),
+        )
+    };
+    let res = mcp_calls(
+        &dir,
+        &[
+            script("n * 2", "println!(\"{}\", twice(1)); bail!(\"no\");"),
+            script("n * 2", "println!(\"{}\", twice(2));"),
+            script("n + n", "println!(\"{}\", twice(3));"),
+            (
+                "boiler_run",
+                serde_json::json!({"code": "// fn twice(n: u32) -> u32 {\nfn twice(n: u64) -> u64 { n * 2 }\nprintln!(\"{}\", twice(4));"}),
+            ),
+            (
+                "boiler_pack",
+                serde_json::json!({"action": "add", "name": "nums", "scope": "project",
+                    "helpers_code": "/// Doubles.\npub fn twice(n: u32) -> u32 { n * 2 }"}),
+            ),
+            script("2 * n", "println!(\"{}\", twice(5));"),
+        ],
+    );
+    let text: Vec<&str> = res.iter().map(result_text).collect();
+    assert!(!text[0].contains("boiler note"), "{}", text[0]);
+    assert!(!text[1].contains("boiler note"), "a retry: {}", text[1]);
+    assert!(
+        text[2].contains("`twice` was also in an earlier script"),
+        "{}",
+        text[2]
+    );
+    assert!(!text[3].contains("boiler note"), "{}", text[3]);
+    assert!(
+        text[5].contains("pack `nums` already has `twice`"),
+        "{}",
+        text[5]
+    );
+}

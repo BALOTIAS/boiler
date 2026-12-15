@@ -555,6 +555,7 @@ impl WarmWorker {
     pub fn run_obj(
         &mut self,
         obj: &Path,
+        pack_libs: &[&Path],
         cwd: &Path,
         args: &[String],
         stdin: Option<&str>,
@@ -569,6 +570,7 @@ impl WarmWorker {
             "id": id,
             "op": "run_obj",
             "obj": obj.to_string_lossy(),
+            "packs": pack_libs,
             "cwd": cwd.to_string_lossy(),
             "args": args,
             "stdin": stdin,

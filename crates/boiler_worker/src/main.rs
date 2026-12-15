@@ -633,7 +633,13 @@ mod unix_worker {
                 let entry = if let Some(loaded) = self.loaded_jits.get(&obj_path) {
                     loaded.entry
                 } else {
-                    match super::macho_jit::load_object(&obj_path) {
+                    let packs = req.get("packs").and_then(|v| v.as_array());
+                    let packs: Vec<&str> = packs
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|v| v.as_str())
+                        .collect();
+                    match super::macho_jit::load_object(&obj_path, &packs) {
                         Ok(loaded) => {
                             let e = loaded.entry;
                             self.loaded_jits.insert(obj_path, loaded);

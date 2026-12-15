@@ -15,6 +15,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **`boiler <command> --help`** prints the usage of that command, and `boiler -e '<code>'` is short for `boiler run -e '<code>'`.
 
 ### Changed
+- **Faster runs with a pack (macOS on Apple silicon):** a script that uses a pack now takes the same in-process path as a script without one. A new script takes about 95 ms over MCP instead of about 310 ms, and a repeated one under 1 ms instead of 22 ms.
+- **A note for repeated helpers:** when `boiler_run` runs a script with a helper `fn` that an earlier successful script of the workspace also had (same name and signature), the result says how to keep it in a pack. If a pack has the helper already, the result names that pack.
 - **Pack helpers can use the prelude:** the helper code of a pack (`helpers_code`, `--helpers`) saw only `std` and the pack's own crates, so a function copied from a script failed with "cannot find macro `bail`". It now has the same names in scope as a script, and the pack links the prelude. A crate the pack lists itself wins over the prelude's crate of the same name. A name that a pack takes from a glob import of another crate and that the prelude also has must now be imported by name. Packs without helper code are unchanged.
 - **`healed=true` says what was healed:** an MCP `boiler_run` that auto-heal repaired now lists the corrected lines, so the next script can be written right the first time.
 - **Runs no longer change tracked plate files:** the run counter of a project plate moved from `.boiler/plates/<name>.json` to `.boiler_cache/plate_runs/`, so running a plate leaves the git status clean.
@@ -22,6 +24,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **`pdf_text` reports a missing text layer:** for an image-only PDF it still returns an empty string, and now writes a note to stderr.
 
 ### Fixed
+- **A changed pack ran its old code:** an MCP session that had used a pack kept running the old helpers after the pack changed, until the session ended. The file name of a pack library now contains its fingerprint, so the new version is loaded.
 - **Packs build inside a Cargo workspace:** in a repository whose root `Cargo.toml` has a `[workspace]`, every project pack failed with "current package believes it's in a workspace when it's not". The generated pack manifest is now its own workspace root.
 - **`save_as` on a Python run is an error:** MCP `boiler_run` with `lang: "python"` ignored `save_as` without saying so, and nothing was saved.
 

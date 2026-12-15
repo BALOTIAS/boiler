@@ -54,6 +54,7 @@ Every bundled crate is also nameable directly by path (`regex::Regex::new(..)`, 
 
 - **Pure helper packs / local crates (directly via MCP or CLI):** Call `boiler_pack(action="add", name="my_helpers", scope="project", helpers_code="pub fn ...")`. Helper code has the same names in scope as a script (`Result`, `bail!`, `json!`, `Value`, `read`, `Serialize`, all bundled crates by path), so a helper `fn` from a script works as it is: add `pub`. Do not list a crate in `crates` that the prelude bundles: the pack would get its own copy, whose types do not match the prelude's.
 - **Activate in scripts:** Pass `packs: ["my_helpers"]` to `boiler_run` (`--pack my_helpers` on CLI) or add `// boiler:pack my_helpers` at the top of the snippet.
+- **Follow the note:** when a result ends with `[boiler note: ...]` about a repeated helper, put that `fn` in a pack, or use the pack the note names. `add` replaces a pack of the same name, so send all its helpers.
 - **External crates.io guardrail:** Adding crates.io deps via MCP requires `BOILER_ALLOW_MCP_PACK_ADD=1` or user CLI approval (`boiler pack add <name> --crates "crate=ver"`). Export/install prebuilt `.tar.gz` wheels via `boiler pack export|install`.
 
 ## Local Code Mode (`boiler_upstream` + `mcp_call`)

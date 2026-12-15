@@ -1762,8 +1762,7 @@ pub fn run_snippet_warm(
     }
 
     let try_obj_jit = cfg!(all(target_os = "macos", target_arch = "aarch64"))
-        && env::var("BOILER_NO_JIT").as_deref() != Ok("1")
-        && resolved_packs.is_empty();
+        && env::var("BOILER_NO_JIT").as_deref() != Ok("1");
 
     if try_obj_jit {
         fs::create_dir_all(&obj_dir)?;
@@ -1794,8 +1793,13 @@ pub fn run_snippet_warm(
         }
 
         let abs_obj = fs::canonicalize(&obj_path).unwrap_or(obj_path);
+        let pack_libs: Vec<&Path> = resolved_packs
+            .iter()
+            .map(|p| p.dylib_path.as_path())
+            .collect();
         let mut resp = worker.run_obj(
             &abs_obj,
+            &pack_libs,
             &cwd,
             &opts.args,
             stdin_str.as_deref(),

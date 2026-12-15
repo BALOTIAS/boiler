@@ -441,12 +441,33 @@ mod run_store {
         ids
     }
 
+    /// `r<N>.ok` marks a run whose stored source exited 0.
+    fn ok_marker(n: u64) -> PathBuf {
+        dir().join(format!("r{n}.ok"))
+    }
+
+    pub fn mark_ok(id: &str) {
+        if let Some(n) = num(id) {
+            let _ = fs::write(ok_marker(n), "");
+        }
+    }
+
+    /// Sources of the successful runs other than `id`, oldest first.
+    pub fn successful_except(id: &str) -> Vec<String> {
+        ids()
+            .into_iter()
+            .filter(|&n| Some(n) != num(id) && ok_marker(n).exists())
+            .filter_map(|n| load(&format!("r{n}")))
+            .collect()
+    }
+
     pub fn load(id: &str) -> Option<String> {
         fs::read_to_string(dir().join(format!("r{}.rs", num(id)?))).ok()
     }
 
     pub fn save(id: &str, src: &str) {
         if let Some(n) = num(id) {
+            let _ = fs::remove_file(ok_marker(n));
             let _ = fs::write(dir().join(format!("r{n}.rs")), src);
         }
     }
@@ -458,6 +479,7 @@ mod run_store {
         let ids = ids();
         for stale in &ids[..ids.len().saturating_sub(KEEP - 1)] {
             let _ = fs::remove_file(dir().join(format!("r{stale}.rs")));
+            let _ = fs::remove_file(ok_marker(*stale));
         }
         let mut n = ids.last().copied().unwrap_or(0) + 1;
         loop {
@@ -475,6 +497,70 @@ mod run_store {
             }
         }
     }
+}
+
+/// Name and signature (without whitespace) of each `fn` at the start of a line.
+fn helper_signatures(src: &str) -> Vec<(String, String)> {
+    let code: String = crate::runner::code_segments(src)
+        .into_iter()
+        .filter_map(|(is_code, text)| is_code.then_some(text))
+        .collect();
+    let mut out = Vec::new();
+    let mut at = 0;
+    for line in code.split_inclusive('\n') {
+        let rest = &code[at..];
+        at += line.len();
+        let rest = rest.strip_prefix("pub ").unwrap_or(rest);
+        let Some((sig, _)) = rest.strip_prefix("fn ").and_then(|r| r.split_once('{')) else {
+            continue;
+        };
+        let name = sig.split(['(', '<']).next().unwrap_or("").trim();
+        if name != "main" {
+            out.push((name.to_string(), sig.split_whitespace().collect()));
+        }
+    }
+    out
+}
+
+/// A note for a script that writes a helper again which a pack or an earlier successful script of
+/// this workspace has, with the same name and signature.
+fn repeated_helper_note(code: &str, run_id: &str) -> Option<String> {
+    let helpers = helper_signatures(code);
+    if helpers.is_empty() {
+        return None;
+    }
+    let names_in = |src: &str| -> Vec<String> {
+        let there = helper_signatures(src);
+        let common = helpers.iter().filter(|h| there.contains(h));
+        common.map(|(name, _)| format!("`{name}`")).collect()
+    };
+    for (pack, _) in list_packs(None).unwrap_or_default() {
+        if !crate::packs::pack_active(pack.scope) {
+            continue;
+        }
+        let src = pack
+            .helpers_path
+            .and_then(|p| std::fs::read_to_string(p).ok());
+        let names = names_in(&src.unwrap_or_default());
+        if !names.is_empty() {
+            return Some(format!(
+                "[boiler note: pack `{0}` already has {1}; pass packs=[\"{0}\"] and leave the fn out]",
+                pack.name,
+                names.join(", ")
+            ));
+        }
+    }
+    let earlier = run_store::successful_except(run_id);
+    let repeats: Vec<Vec<String>> = earlier.iter().map(|s| names_in(s)).collect();
+    let repeats: Vec<_> = repeats.into_iter().filter(|n| !n.is_empty()).collect();
+    // At the 2nd, 3rd, 5th, 9th ... script with the helper, so that an ignored note does not nag.
+    if !repeats.len().is_power_of_two() {
+        return None;
+    }
+    Some(format!(
+        "[boiler note: {} was also in an earlier script; keep it with boiler_pack(action=\"add\", name=\"<new name>\", helpers_code=\"pub fn ...\"), then pass packs=[\"<new name>\"]]",
+        repeats.last()?.join(", ")
+    ))
 }
 
 fn handle_boiler_run(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Value, bool) {
@@ -832,6 +918,14 @@ fn handle_boiler_run(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Val
             ));
             if let Some(note) = crate::runner::take_heal_note().filter(|_| res.healed) {
                 text.push_str(&format!("\n{note}"));
+            }
+            if let Some(id) = active_run_id.as_deref().filter(|_| res.exit_code == 0) {
+                if !res.cache_hit {
+                    if let Some(note) = repeated_helper_note(&code, id) {
+                        text.push_str(&format!("\n{note}"));
+                    }
+                }
+                run_store::mark_ok(id);
             }
             if let Some(name) = &saved_name {
                 text.push_str(&format!("\n{}", crate::tools::rerun_hint(name)));

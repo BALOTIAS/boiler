@@ -8,6 +8,7 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -522,13 +523,28 @@ pub fn merge_pack_names(cli_packs: &[String], raw_code: &str) -> Result<Vec<Stri
     Ok(out)
 }
 
-fn dylib_filename(crate_ident: &str) -> String {
+/// The fingerprint is in the name, so that a changed pack is another library for the loader: the
+/// warm worker keeps every library it loaded, and would run the old code under an equal name.
+/// On Windows the name is fixed at link time, and there is no warm worker.
+fn dylib_filename(crate_ident: &str, fingerprint: &str) -> String {
     if cfg!(target_os = "macos") {
-        format!("lib{crate_ident}.dylib")
+        format!("lib{crate_ident}-{fingerprint}.dylib")
     } else if cfg!(windows) {
         format!("{crate_ident}.dll")
     } else {
-        format!("lib{crate_ident}.so")
+        format!("lib{crate_ident}-{fingerprint}.so")
+    }
+}
+
+/// Remove the libraries of earlier versions of a pack from its own build directory.
+fn remove_old_dylibs(dir: &Path, crate_ident: &str, keep: &str) {
+    let prefix = format!("lib{crate_ident}-");
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with(&prefix) && name != keep && is_shared_lib_file(&entry.path()) {
+            let _ = fs::remove_file(entry.path());
+        }
     }
 }
 
@@ -874,7 +890,15 @@ fn compute_pack_fingerprint(
     local_inputs: &str,
 ) -> Result<String> {
     let tc = resolve_toolchain(Path::new(".boiler_cache"))?;
-    let rustc_ver = rustc_version_string(&tc.rustc_bin);
+    // Asked once per process: it costs about 20 ms, and a new compiler also brings a new prelude.
+    static RUSTC: OnceLock<(PathBuf, String)> = OnceLock::new();
+    let (bin, ver) =
+        RUSTC.get_or_init(|| (tc.rustc_bin.clone(), rustc_version_string(&tc.rustc_bin)));
+    let rustc_ver = if *bin == tc.rustc_bin {
+        ver.clone()
+    } else {
+        rustc_version_string(&tc.rustc_bin)
+    };
     let prelude_fp = prelude_fingerprint(&tc.prelude_dir);
     let raw = format!(
         "{rustc_ver}\n{prelude_fp}\n{cargo_toml}\n{lib_rs}\n{local_inputs}\n{}",
@@ -900,12 +924,6 @@ fn pack_is_built(meta: &PackMeta) -> bool {
     let Ok(cache_dir) = pack_cache_dir(meta) else {
         return false;
     };
-    let dylib_path = cache_dir
-        .join("build/target/release")
-        .join(dylib_filename(&meta.crate_ident()));
-    if !dylib_path.is_file() {
-        return false;
-    }
     let Ok(saved_fp) = fs::read_to_string(cache_dir.join("fingerprint.txt")) else {
         return false;
     };
@@ -915,7 +933,9 @@ fn pack_is_built(meta: &PackMeta) -> bool {
     let Ok(cur_fp) = compute_pack_fingerprint(meta, &cargo_toml, &lib_rs, &local_inputs) else {
         return false;
     };
-    saved_fp.trim() == built_stamp(&cur_fp).trim()
+    let dylib_name = dylib_filename(&meta.crate_ident(), &cur_fp);
+    let target_release = cache_dir.join("build/target/release");
+    saved_fp.trim() == built_stamp(&cur_fp).trim() && target_release.join(dylib_name).is_file()
 }
 
 pub fn build_pack(
@@ -925,7 +945,6 @@ pub fn build_pack(
 ) -> Result<ResolvedPack> {
     let meta = locate_pack(name, scope_filter)?;
     let crate_ident = meta.crate_ident();
-    let dylib_name = dylib_filename(&crate_ident);
     let cache_dir = pack_cache_dir(&meta)?;
     let build_dir = cache_dir.join("build");
     let src_dir = build_dir.join("src");
@@ -933,6 +952,7 @@ pub fn build_pack(
 
     let (cargo_toml, lib_rs, local_inputs) = generate_pack_files(&meta)?;
     let fingerprint = compute_pack_fingerprint(&meta, &cargo_toml, &lib_rs, &local_inputs)?;
+    let dylib_name = dylib_filename(&crate_ident, &fingerprint);
 
     let target_release = build_dir.join("target/release");
     let dylib_path = target_release.join(&dylib_name);
@@ -1027,6 +1047,7 @@ pub fn build_pack(
     }
 
     fs::write(&fp_file, built_stamp(&fingerprint))?;
+    remove_old_dylibs(&target_release, &crate_ident, &dylib_name);
     Ok(ResolvedPack {
         name: meta.name,
         crate_ident,
@@ -1212,7 +1233,7 @@ pub fn export_pack_wheel(
     let meta = locate_pack(name, scope_filter)?;
     let rp = build_pack(name, scope_filter, offline)?;
     let crate_ident = meta.crate_ident();
-    let dylib_name = dylib_filename(&crate_ident);
+    let dylib_name = dylib_filename(&crate_ident, &rp.fingerprint);
 
     let staging = std::env::temp_dir().join(format!(
         "boiler_pack_export_{}_{}_{}",
@@ -1436,7 +1457,7 @@ pub fn install_pack_wheel(
         .and_then(|v| v.as_str())
         .unwrap_or("");
     let wm_fp = wm.get("fingerprint").and_then(|v| v.as_str()).unwrap_or("");
-    let dylib_name = dylib_filename(&meta.crate_ident());
+    let dylib_name = dylib_filename(&meta.crate_ident(), &local_fp);
     let prebuilt_dylib = extract_dir.join("prebuilt").join(&dylib_name);
     let prebuilt_deps = extract_dir.join("prebuilt/deps");
 

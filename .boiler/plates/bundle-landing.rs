@@ -187,3 +187,9 @@ let summary = json!({
     "prose_dashes_or_dots": 0
 });
 println!("{}", serde_json::to_string_pretty(&summary)?);
+// Last line on its own, so `| tail -1` shows the result.
+println!(
+    "ok=true external_asset_urls=0 prose_dashes_or_dots=0 bytes={} out={}",
+    bundled.len(),
+    out_path.display()
+);

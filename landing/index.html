@@ -7,7 +7,7 @@
   <title>Boiler, local speed for everyday AI work</title>
   <meta name="description" content="Boiler gives your AI assistant ready tools for spreadsheets, PDFs, logs, and code, and shortens noisy build output. Runs on your machine. MIT licensed.">
   <meta property="og:title" content="Boiler, local speed for everyday AI work">
-  <meta property="og:description" content="Ready tools for spreadsheets, PDFs, logs, and code, shorter build and test output, and an MCP server with 74 crates and 171 helpers. Runs on your machine.">
+  <meta property="og:description" content="Ready tools for spreadsheets, PDFs, logs, and code, shorter build and test output, and an MCP server with 74 crates and 184 helpers. Runs on your machine.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://boiler.sh/">
   <meta property="og:image" content="https://boiler.sh/assets/og-image.png">
@@ -17,7 +17,7 @@
   <meta property="og:image:alt" content="Boiler, local speed for everyday AI work.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Boiler, local speed for everyday AI work">
-  <meta name="twitter:description" content="Ready tools for spreadsheets, PDFs, logs, and code, shorter build and test output, and an MCP server with 74 crates and 171 helpers. Runs on your machine.">
+  <meta name="twitter:description" content="Ready tools for spreadsheets, PDFs, logs, and code, shorter build and test output, and an MCP server with 74 crates and 184 helpers. Runs on your machine.">
   <meta name="twitter:image" content="https://boiler.sh/assets/og-image.png">
   <meta name="twitter:image:alt" content="Boiler, local speed for everyday AI work.">
   <link rel="icon" type="image/svg+xml" href="assets/logo.svg">
@@ -1072,7 +1072,7 @@ println!("median={}B p95={}B", stats["p50"], stats["p95"]);</code></pre>
                 </div>
                 <div class="cmd-row">
                   <dt><code>boiler mem [--session name] &lt;inspect | load | sql | sessions&gt;</code></dt>
-                  <dd>Run SQL with no compile step, in named sessions, over JSONL, CSV, Excel (<code>@*</code>), PowerPoint (<code>pptx:</code>), logs (<code>logs:</code>), PDF, DOCX, and env files.</dd>
+                  <dd>Run SQL with no compile step, in named sessions, over JSONL, CSV, Excel (<code>@*</code>), PowerPoint (<code>pptx:</code>), logs (<code>logs:</code>), PDF, DOCX, env files, nested JSON (<code>file.json@key.path</code>), and git history (<code>git:log</code>).</dd>
                 </div>
                 <div class="cmd-row">
                   <dt><code>boiler exec [--raw] [--max-output N] [--] &lt;cmd&gt; [args...]</code></dt>
@@ -1132,11 +1132,11 @@ println!("median={}B p95={}B", stats["p50"], stats["p95"]);</code></pre>
                 </div>
                 <div class="cmd-row">
                   <dt><code>boiler docs [query]</code></dt>
-                  <dd>Search helper signatures and examples across 74 crates and 171 helpers.</dd>
+                  <dd>Search helper signatures and examples across 74 crates and 184 helpers.</dd>
                 </div>
                 <div class="cmd-row">
                   <dt><code>boiler doctor [--json]</code></dt>
-                  <dd>Verify compiler, prelude alignment, worker binary, uv runtime, and smoke tests, and show when an update is available.</dd>
+                  <dd>Verify compiler, prelude alignment, worker binary, uv runtime, a smoke run, and a pack build, and show when an update is available.</dd>
                 </div>
                 <div class="cmd-row">
                   <dt><code>boiler info [--json]</code></dt>
@@ -1148,7 +1148,7 @@ println!("median={}B p95={}B", stats["p50"], stats["p95"]);</code></pre>
 
           <details id="crates" class="drawer-card">
             <summary>
-              <span>All 74 precompiled crates (search the 171 helpers with <code>boiler docs</code>)</span>
+              <span>All 74 precompiled crates (search the 184 helpers with <code>boiler docs</code>)</span>
               <span class="drawer-plus" aria-hidden="true">+</span>
             </summary>
             <div class="drawer-body">

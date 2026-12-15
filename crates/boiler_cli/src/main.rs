@@ -1145,8 +1145,13 @@ fn cli_daemon_worker() -> Option<worker::WarmWorker> {
 fn parse_mem_load_spec(raw: &str) -> Value {
     let trimmed = raw.trim();
     let (table_opt, rest) = match trimmed.split_once('=') {
+        // A table name is an identifier, so the `=` of `git:log --since=2026-01-01` is not one.
         Some((left, right))
-            if !left.trim().is_empty() && !left.contains('/') && !left.contains('\\') =>
+            if !left.trim().is_empty()
+                && left
+                    .trim()
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_') =>
         {
             (Some(left.trim().to_string()), right.trim())
         }
@@ -1154,7 +1159,10 @@ fn parse_mem_load_spec(raw: &str) -> Value {
     };
     let (path, sheet_opt) = if let Some((left, right)) = rest.rsplit_once('@') {
         let low = left.to_ascii_lowercase();
-        if (low.ends_with(".xlsx") || low.ends_with(".xls") || low.ends_with(".ods"))
+        if (low.ends_with(".xlsx")
+            || low.ends_with(".xls")
+            || low.ends_with(".ods")
+            || low.ends_with(".json"))
             && !right.trim().is_empty()
         {
             (left.to_string(), Some(right.trim().to_string()))
@@ -2745,6 +2753,79 @@ struct DoctorCheck {
     detail: String,
 }
 
+/// Build one small helper pack for real: packs go through cargo, so a toolchain that runs
+/// scripts can still fail to build a pack. Without cargo the check passes and says that packs
+/// are unavailable, because runs and plates do not need cargo.
+fn doctor_pack_check(ready: bool, cache_root: &Path) -> DoctorCheck {
+    let name = "pack_build";
+    if !ready {
+        return DoctorCheck {
+            name,
+            ok: false,
+            detail: "skipped (toolchain or cache unavailable)".to_string(),
+        };
+    }
+    let cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+    let has_cargo = Command::new(&cargo)
+        .arg("--version")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if !has_cargo {
+        return DoctorCheck {
+            name,
+            ok: true,
+            detail: "cargo not found: packs are unavailable (runs and plates do not need cargo)"
+                .to_string(),
+        };
+    }
+    let dir = cache_root.join(format!("doctor_pack_{}", std::process::id()));
+    let dir = env::current_dir().map(|c| c.join(&dir)).unwrap_or(dir);
+    let prev = env::var_os("BOILER_GLOBAL_PACKS_DIR");
+    env::set_var("BOILER_GLOBAL_PACKS_DIR", &dir);
+    let start = std::time::Instant::now();
+    let built = add_pack(
+        "doctor-probe",
+        PackScope::Global,
+        "",
+        Vec::new(),
+        BTreeMap::new(),
+        Some("pub fn doctor_probe() -> u32 {\n    7\n}\n"),
+        true,
+        true,
+    );
+    let ms = start.elapsed().as_secs_f64() * 1000.0;
+    match prev {
+        Some(v) => env::set_var("BOILER_GLOBAL_PACKS_DIR", v),
+        None => env::remove_var("BOILER_GLOBAL_PACKS_DIR"),
+    }
+    let _ = fs::remove_dir_all(&dir);
+    match built {
+        Ok((_, Some(_))) => DoctorCheck {
+            name,
+            ok: true,
+            detail: format!("built a helper pack in {ms:.0} ms"),
+        },
+        Ok((_, None)) => DoctorCheck {
+            name,
+            ok: false,
+            detail: "the probe pack was not built".to_string(),
+        },
+        Err(e) => {
+            let msg = format!("{e:#}");
+            let last = msg.lines().rev().find(|l| !l.trim().is_empty());
+            DoctorCheck {
+                name,
+                ok: false,
+                detail: format!(
+                    "pack build failed: {}",
+                    last.unwrap_or("unknown error").trim()
+                ),
+            }
+        }
+    }
+}
+
 fn cmd_doctor(args: &[String]) -> Result<()> {
     let mut as_json = false;
     for a in args {
@@ -3057,6 +3138,8 @@ fn cmd_doctor(args: &[String]) -> Result<()> {
             detail: "skipped (toolchain or cache unavailable)".to_string(),
         });
     }
+
+    checks.push(doctor_pack_check(resolved.is_ok() && writable, &cache_root));
 
     let passed = checks.iter().filter(|c| c.ok).count();
     let total = checks.len();
@@ -3634,8 +3717,35 @@ fn cmd_trust(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// `boiler <sub> --help`: the usage lines of that subcommand, taken from the full help.
+fn print_sub_help(sub: &str) {
+    let help = help_text();
+    let sub = if sub == "tool" { "plate" } else { sub };
+    let head = format!("boiler {sub} ");
+    let mut shown = false;
+    let mut in_block = false;
+    for line in help.lines() {
+        let t = line.trim_start();
+        // A continuation line is indented deeper than a `boiler ...` usage line.
+        in_block = t.starts_with(&head) || (in_block && !t.starts_with("boiler "));
+        if in_block {
+            println!("{}", line.trim_end());
+            shown = true;
+        }
+    }
+    if !shown {
+        println!("{help}");
+    } else {
+        println!("\nRun `boiler --help` for all commands and `boiler docs {sub}` for details.");
+    }
+}
+
 fn print_help() {
-    println!(
+    println!("{}", help_text());
+}
+
+fn help_text() -> String {
+    format!(
         "Boiler (boiler / boil / bl {}) — preheated single-file Rust runner & compounding agent toolbelt\n\n\
          USAGE:\n\
            boiler <script.rs | script.py> [args...]     (aliases: `boil`, `bl`; every arg after path goes to script)\n\
@@ -3652,6 +3762,8 @@ fn print_help() {
            boiler init [--agents | --claude | --cursor | --codex | --antigravity | --gemini] [--dry-run] [--json]\n\
            boiler state <list | get <k> | set <k> <json> | rm <k> | clear>\n\
            boiler mem [--session <name>] <list | get | set | rm | clear | tables | inspect | load | sql | sessions>\n\
+             mem inspect [path] | mem load [table=]path[@sheet]... | mem sql [--load [table=]path[@sheet]]... [--out <file>] [--title <t>] \"<SQL>\"\n\
+             (path: jsonl, csv, tsv, json[@key.path], xlsx[@Sheet|@*], fs:, text:, pdf:, docx:, pptx:, logs:, env:, \"git:[log|files] [git log args]\")\n\
            boiler exec [--raw] [--max-output N] [--] <cmd> [args...]   (run shell command with output compaction)\n\
            boiler gain [--since 24h|7d] [--json | --reset]              (show output bytes saved by compaction, and bytes read from files vs returned by run/mem/plate)\n\
            boiler hook <status | install [--force] | uninstall | rewrite>  (Claude Code Bash hook; init --agents installs it unless rtk is present)\n\
@@ -3665,7 +3777,7 @@ fn print_help() {
            boiler info [--json]\n\
            boiler --version",
         docs::VERSION
-    );
+    )
 }
 
 fn main() -> Result<()> {
@@ -3689,7 +3801,19 @@ fn main() -> Result<()> {
             println!("boiler {}", docs::VERSION);
             Ok(())
         }
+        // `boiler <sub> --help` prints that subcommand's usage. Not for `run`, `exec` after its
+        // command, `mcp` or a script: there the flag belongs to the program that is started.
+        sub @ ("check" | "build" | "plate" | "tool" | "pack" | "upstream" | "init" | "trust"
+        | "state" | "mem" | "exec" | "gain" | "hook" | "daemon" | "watch" | "cache"
+        | "docs" | "doctor" | "info" | "setup" | "update")
+            if matches!(args.get(1).map(String::as_str), Some("-h" | "--help")) =>
+        {
+            print_sub_help(sub);
+            Ok(())
+        }
         "run" => cmd_run(&args[1..]),
+        // `boiler -e <code>` is `boiler run -e <code>`, as `python -c` and `node -e`
+        "-e" => cmd_run(&args),
         // `boiler --py ...` / `boiler --with pkg ...` is `boiler run ...` with the same arguments
         "--py" | "--python" | "--with" => cmd_run(&args),
         "check" => cmd_check(&args[1..]),

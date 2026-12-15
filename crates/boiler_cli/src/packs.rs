@@ -813,6 +813,9 @@ fn generate_pack_files(meta: &PackMeta) -> Result<(String, String, String)> {
         "[lib]".to_string(),
         "crate-type = [\"dylib\"]".to_string(),
         String::new(),
+        // Its own root: the cache can lie inside a repository that is a Cargo workspace.
+        "[workspace]".to_string(),
+        String::new(),
         "[dependencies]".to_string(),
     ];
     for (dep_name, spec) in &meta.crates {

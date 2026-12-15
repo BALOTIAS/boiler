@@ -23,8 +23,8 @@ When modifying one area of the repo, keep its companion files in sync:
 
 1. **Build cleanly (0 warnings):** Run `bash scripts/build.sh`. After editing `Cargo.toml` dependencies, run `BOILER_CLEAN_PRELUDE=1 bash scripts/build.sh`.
 2. **Run full tests:** Run `cargo test -p boiler_prelude` and `cargo test -p boiler_cli`, plus `cargo fmt --all -- --check` and `cargo clippy -p boiler_cli -p boiler_worker --all-targets -- -D warnings`.
-3. **Run health check:** Run `./target/release/boiler doctor` (`10/10` checks passing) and confirm `boiler`, `boil`, and `bl` binaries work cleanly.
-4. **Verify landing bundle (if `landing/` touched):** Run `./target/release/boiler plate bundle-landing` and confirm `ok: true` (reset `run_count` if desired before committing).
+3. **Run health check:** Run `./target/release/boiler doctor` (`11/11` checks passing) and confirm `boiler`, `boil`, and `bl` binaries work cleanly.
+4. **Verify landing bundle (if `landing/` touched):** Run `./target/release/boiler plate bundle-landing` and confirm `ok: true` (the last output line is a one-line summary; a run no longer changes the tracked plate file).
 
 ## 4. Architecture Guardrails
 

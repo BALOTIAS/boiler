@@ -474,6 +474,9 @@ pub fn check_safety_policy(code: &str, read_only: bool, no_net: bool, dry_run: b
             "Command::new",
             "sh(",
             "sh_lines(",
+            "sh_strict(",
+            "checks(",
+            "with_temp_file(",
             "cmd(",
             "cmd_status(",
             "cmd_compact(",
@@ -487,6 +490,10 @@ pub fn check_safety_policy(code: &str, read_only: bool, no_net: bool, dry_run: b
                 || contains_call_ident(&code_only, "write_lines")
                 || contains_call_ident(&code_only, "write_json")
                 || contains_call_ident(&code_only, "write_text")
+                || contains_call_ident(&code_only, "append")
+                || contains_call_ident(&code_only, "edit_file")
+                || contains_call_ident(&code_only, "json_edit")
+                || contains_call_ident(&code_only, "resolve_conflicts")
                 || contains_call_ident(&code_only, "xlsx_write")
                 || contains_call_ident(&code_only, "img_resize")
                 || contains_call_ident(&code_only, "img_convert")
@@ -1072,6 +1079,8 @@ fn compile_with_auto_heal(
                     healed = true;
                     heal_ms = h_start.elapsed().as_secs_f64() * 1000.0;
                     healed_ok = true;
+                    *LAST_HEAL_NOTE.lock().unwrap_or_else(|e| e.into_inner()) =
+                        heal_note(wrapped_code, &current_code);
                     break;
                 }
             }
@@ -1107,6 +1116,50 @@ fn compile_with_auto_heal(
     }
 
     Ok((compile_ms, healed, heal_ms))
+}
+
+/// What the last auto-heal in this process changed, for the caller that reports `healed=true`.
+// ponytail: one process-wide slot. The MCP server and the CLI compile one script at a time; carry
+// the note in the compile result if runs ever compile in parallel.
+static LAST_HEAL_NOTE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Take the note of the last auto-heal (`None` when nothing was healed since the last call).
+pub fn take_heal_note() -> Option<String> {
+    LAST_HEAL_NOTE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+}
+
+/// The lines that the healed source has and the original has not (up to 6), so the next script
+/// can be written right the first time.
+fn heal_note(original: &str, healed: &str) -> Option<String> {
+    let before: std::collections::HashSet<&str> = original.lines().map(str::trim).collect();
+    let added: Vec<&str> = healed
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !before.contains(l))
+        .collect();
+    if added.is_empty() {
+        return None;
+    }
+    let mut note = format!(
+        "[boiler healed {} line(s); write them this way next time:",
+        added.len()
+    );
+    for l in added.iter().take(6) {
+        let mut line: String = l.chars().take(160).collect();
+        if l.chars().count() > 160 {
+            line.push_str("...");
+        }
+        note.push_str("\n  ");
+        note.push_str(&line);
+    }
+    if added.len() > 6 {
+        note.push_str(&format!("\n  ... and {} more", added.len() - 6));
+    }
+    note.push(']');
+    Some(note)
 }
 
 fn floor_char_boundary_idx(bytes: &[u8], mut idx: usize) -> usize {

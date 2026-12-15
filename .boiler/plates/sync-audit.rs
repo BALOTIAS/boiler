@@ -85,7 +85,14 @@ for f in count_files {
         errors.push(format!("missing expected file: {f}"));
         continue;
     }
-    let txt = read(f)?;
+    let mut txt = read(f)?;
+    if f == "CHANGELOG.md" {
+        // Released sections keep the counts of their release: only check what is unreleased.
+        let released = regex_cached(r"(?m)^## \[\d")?;
+        if let Some(m) = released.find(&txt) {
+            txt.truncate(m.start());
+        }
+    }
     for cap in re_crates_n.captures_iter(&txt) {
         let n: usize = cap[1].parse().unwrap_or(0);
         if n != expected_crates {

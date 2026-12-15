@@ -6,6 +6,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- **Edit, check and commit in one run:** `edit_file(path, &[(from, to)])` applies literal edits that must each match exactly once, writes nothing unless all apply, and names the edit that failed with its match count; `replace_once` does the same on a `String`, and `append` adds to a file. `checks(&["cmd a", "cmd b"])` runs each command with `pipefail`, prints one line per command (`ok` or `FAIL`, exit code, time, last output lines) and is an error when one failed, so a later `git commit` does not run. `sh_strict` is `sh` with `pipefail`: in `sh("npm test | tail -3")` a failed test goes unnoticed.
+- **Helpers for changed lines, conflicts and secrets:** `changed_lines(path, base)` gives the line ranges the working copy adds or changes, `only_changed_lines(findings, base)` keeps the `file:line` findings of a linter that point at those lines, `resolve_conflicts(path, |ours, theirs| ...)` rewrites every conflict block of a file, and `with_temp_file(suffix, content, |path| ...)` writes a private temp file that is deleted when the closure returns, fails or panics.
+- **JSON helpers:** `json_stream_file` / `json_stream_str` read several JSON values back to back, as `glab api --paginate` writes them; `json_set(&mut v, "a.b", x)` sets a dotted path and `json_edit(path, |v| ...)` changes a file in place (object keys are written in sorted order).
+- **`boiler_mem` reads git history and nested JSON:** `git:log [git log args]` gives one row per commit and `git:files [args]` one row per commit and path, with authors merged by `.mailmap`. `file.json@key.path` (or `sheet`) loads the rows below a path; arrays on the way are flattened and each row inherits the scalar fields of its parents, so `eslint.json@messages` has `filePath` next to `ruleId`. A `.json` file with several values back to back loads as one table.
+- **`boiler doctor` builds a pack:** an 11th check, `pack_build`, builds a small helper pack for real. Without cargo it passes and says that packs are unavailable.
+- **`boiler <command> --help`** prints the usage of that command, and `boiler -e '<code>'` is short for `boiler run -e '<code>'`.
+
+### Changed
+- **`healed=true` says what was healed:** an MCP `boiler_run` that auto-heal repaired now lists the corrected lines, so the next script can be written right the first time.
+- **Runs no longer change tracked plate files:** the run counter of a project plate moved from `.boiler/plates/<name>.json` to `.boiler_cache/plate_runs/`, so running a plate leaves the git status clean.
+- **`boiler gain` names MCP runs `boiler_run`** instead of `<mcp>`, also for old records.
+- **`pdf_text` reports a missing text layer:** for an image-only PDF it still returns an empty string, and now writes a note to stderr.
+
+### Fixed
+- **Packs build inside a Cargo workspace:** in a repository whose root `Cargo.toml` has a `[workspace]`, every project pack failed with "current package believes it's in a workspace when it's not". The generated pack manifest is now its own workspace root.
+- **`save_as` on a Python run is an error:** MCP `boiler_run` with `lang: "python"` ignored `save_as` without saying so, and nothing was saved.
+
 ## [0.2.0] - 2026-12-13
 
 ### Security

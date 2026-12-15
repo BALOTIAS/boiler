@@ -22,12 +22,19 @@ In scope without paths: `json!`, `Value`, `Regex`, `Result`, `anyhow!`, `bail!`,
 ```rust
 // files and processes
 read(p)? -> String | read_lines(p)? -> Vec<String> | read_bytes(p)? -> Vec<u8>
-write(p, s)? / write_text(p, s)? | write_lines(p, &lines)? | write_json(p, &v)? (pretty)
+write(p, s)? / write_text(p, s)? | write_lines(p, &lines)? | write_json(p, &v)? (pretty) | append(p, s)?
+edit_file(p, &[(old, new), ..])?   // literal text, each must match exactly once, all or nothing
+replace_once(&mut s, old, new)?    // the same on a String; the error names the match count
 files("src/**/*.ts")? -> Vec<PathBuf> (gitignore-aware) | walk_repo(".", &[".rs"])
 walk_files(dir, &[".log"]) | par_read_files(&paths) -> Vec<(PathBuf, String)>
 sh("...")? -> String | cmd("git", &["log", "-1"])? -> String | cmd_compact(...)? | args()
+cmd_status(prog, &[args])? -> (exit_code, stdout, stderr) | sh_strict("a | tail -2")?   // pipefail
+checks(&["cargo fmt --check", "npm test 2>&1"])?   // one line per command: ok/FAIL, exit code, last lines; Err if one failed
+with_temp_file(".mjs", &script, |p| sh(&format!("node {}", p.display())))?   // private file, always deleted
 // structured data & web
 json_file(p)? / json_str(s)? / summarize_json(&v) -> Value | jsonl_file(p)? -> Vec<Value>
+json_stream_file(p)? -> Vec<Value>   // JSON values back to back (`glab api --paginate`), arrays flattened
+json_edit(p, |v| json_set(v, "hooks.Stop", json!([])))?   // in-place edit; keys are written sorted
 yaml_to_json(&read(p)?)? -> Value | toml_file(p)? -> toml::Value (as_integer / as_float)
 v.str_at("k") / i64_at / f64_at / bool_at / arr_at   (missing -> "" / 0 / false / [])
 let mut doc: toml_edit::DocumentMut = read(p)?.parse()?;
@@ -42,6 +49,8 @@ http_bench(url, reqs, conc)? -> Value | port_open(host, port, ms)? | dns_lookup(
 // code structure & read-only git (comment/string-aware)
 code_symbols(p)? | code_imports(p)? | code_outline(dir, &[])? | code_find_refs(dir, sym, &[])?
 git_status()? | git_diff_files(None)? | git_log(10, None)? | git_blame_lines(p)? | git_hot_files(30, 10)?
+changed_lines(p, Some("main"))? -> Vec<(first, last)> | only_changed_lines(&lint_out, None)? -> Vec<String>   // `file:line` findings on changed lines
+resolve_conflicts(p, |ours, theirs| format!("{ours}{theirs}"))? -> usize   // rewrites every conflict block
 // text, stats, html, hashing
 regex_cached(r"(\w+)=(\d+)")? -> Regex | grep(r"pat", p)? -> Vec<(usize, String)> | diff(a, b)
 counter(iter) -> HashMap<T, usize> | top_n(map, 10) -> Vec<(K, usize)>
@@ -53,10 +62,25 @@ sha256_hex(bytes) -> String | dec("19.99")? -> Decimal | table(&["k", "n"], &row
 lines.par_iter() | iter.unique() / .sorted() / .join(",") | format_table(&hdrs, &rows) -> String
 ```
 
+## Edit, check and commit in one run
+
+In an agent session the gain of `boiler_run` is fewer turns: one script does the edits, runs the checks and commits only when they pass. A pipe such as `npm test | tail -3` hides a failed test from `sh`; `checks` and `sh_strict` use `pipefail`.
+
+```rust
+edit_file("app/Shape.php", &[("array{id: int}", "array{id: int, name: string}")])?;
+append("CHANGELOG.md", "- Shape has a name\n")?;
+checks(&["vendor/bin/phpstan analyse --no-progress 2>&1", "vendor/bin/pest --compact 2>&1"])?;
+println!("{}", sh("git commit -qam 'Shape has a name' && git log --oneline -1")?);
+```
+
+`sh`, `sh_strict` and `checks` wait as long as the run's `timeout_secs` (default 30): raise it for a slow command. A subagent does not use boiler unless its brief says so; paste this line into the brief: "Use the boiler MCP tools (`boiler_run`, `boiler_mem`) for scripts, file edits and data questions, not python3, node or jq."
+
 ## SQL with no compile (`boiler_mem` / `boiler mem sql`)
 
 - `boiler_mem(action="sql", path="logs/app.jsonl", sql="SELECT ...")`. A single `path` load names the table after the file stem (`app`); pass `table` to choose. Several files: `load=[{path, table}]`.
 - Loaders: `.jsonl`, `.csv`, `.tsv`, `.json`, `.xlsx@Sheet` or `@*` (all sheets plus `_sheet`), and
+  - `file.json@key.path` -> one row per item below the path; arrays on the way are flattened and a row inherits the scalar fields of its parents (`eslint.json@messages` gives `filePath, ruleId, line, ...`). A file with several JSON values back to back loads as one table.
+  - `git:log [git log args]` -> `(hash, date, author, email, subject, merge, files, insertions, deletions)`, table `git_log` | `git:files [args]` -> `(hash, date, author, path, insertions, deletions)`, table `git_files`. Authors follow `.mailmap`. Example: `path="git:log --since=2026-01-01"`, `SELECT author, COUNT(*) FROM git_log GROUP BY 1`.
   - `fs:<dir|glob>` -> `(path, name, ext, raw_bytes, gzip_bytes, sha256, img_width, img_height)`
   - `text:<dir|glob>` -> `(path, name, ext, bytes, lines, content)`
   - `pdf:<file|glob>` -> `(path, name, pages, bytes, content)` | `pptx:` -> `(path, name, slides, bytes, content, notes)` | `docx:` -> `(path, name, bytes, content)` | `logs:` -> parsed Nginx/JSON/Syslog | `env:` -> `(path, name, key, value)`
@@ -86,4 +110,4 @@ boiler exec -- cargo test      # compact noisy CLI output when rtk is not instal
 - Saved plates & starter bundles (`plate` primary, `tool` alias): `boiler_plate(action="search", query=...)`; `boiler_run(save_as="name")` saves one; `boiler plate install <bundle>` installs `starter`, `repo`, `ops`, `data`, `security`, or `web`. A workspace's own plates become `boiler_user_*` tools, and its project upstreams and packs are used, only after a person runs `boiler trust` there; `boiler_plate(action="run")` works either way.
 - Named memory sessions: `boiler mem --session <name> ...` isolates SQLite/KV state across workflows (`boiler mem sessions` lists them).
 - Python only for PyPI/ML: `boiler_run(lang="python", py_packages=["numpy"])` or `boiler --py --with numpy`.
-- Full list (74 crates, 171 helpers), packs, and `mcp_call`: [references/helpers.md](references/helpers.md).
+- Full list (74 crates, 184 helpers), packs, and `mcp_call`: [references/helpers.md](references/helpers.md).

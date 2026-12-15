@@ -400,6 +400,14 @@ fn scan_scope_dir(dir: &Path, scope: ToolScope) -> Vec<ToolMeta> {
                 bin_path: bin_opt,
             }
         };
+        let mut meta = meta;
+        if scope == ToolScope::Project {
+            if let Some((runs, last)) = project_run_stats(&name) {
+                // The cache holds the total, counted up from the value in the tracked file.
+                meta.run_count = runs;
+                meta.last_used_unix = last;
+            }
+        }
         out.push(meta);
     }
     out
@@ -842,7 +850,35 @@ fn cached_bin_for_source(meta: &ToolMeta, raw_code: &str, cache_root: &Path) -> 
     )))
 }
 
+/// Run counter of a project plate. It lives in the cache, because `.boiler/plates/` is tracked
+/// by git and a run must not change a tracked file.
+fn project_run_stats_path(name: &str) -> PathBuf {
+    PathBuf::from(".boiler_cache/plate_runs").join(format!("{name}.json"))
+}
+
+/// `(run_count, last_used_unix)` of a project plate, if it ran in this checkout.
+fn project_run_stats(name: &str) -> Option<(u64, u64)> {
+    let raw = fs::read_to_string(project_run_stats_path(name)).ok()?;
+    let v: Value = serde_json::from_str(&raw).ok()?;
+    Some((
+        v.get("run_count")?.as_u64()?,
+        v.get("last_used_unix")?.as_u64()?,
+    ))
+}
+
 fn record_tool_run(meta: &ToolMeta) {
+    if meta.scope == ToolScope::Project {
+        let path = project_run_stats_path(&meta.name);
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let stats = json!({
+            "run_count": meta.run_count.saturating_add(1),
+            "last_used_unix": now_unix(),
+        });
+        let _ = fs::write(path, stats.to_string());
+        return;
+    }
     let Ok(dir) = meta.scope.dir() else {
         return;
     };

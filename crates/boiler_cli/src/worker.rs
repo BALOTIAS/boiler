@@ -446,7 +446,7 @@ impl WarmWorker {
                         return Ok(json!({
                             "exit_code": 124,
                             "stdout": "",
-                            "stderr": format!("boiler: timed out after {timeout_secs}s"),
+                            "stderr": crate::runner::timeout_message(timeout_secs),
                             "exec_ms": timeout_secs as f64 * 1000.0,
                         }));
                     }
@@ -488,7 +488,7 @@ impl WarmWorker {
                         Ok(json!({
                             "exit_code": 124,
                             "stdout": "",
-                            "stderr": format!("boiler: timed out after {timeout_secs}s"),
+                            "stderr": crate::runner::timeout_message(timeout_secs),
                             "exec_ms": timeout_secs as f64 * 1000.0,
                         }))
                     }

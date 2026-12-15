@@ -199,6 +199,7 @@ mem_clear | Deletes all kept values and tables.
 sh | Runs a shell command and returns its output.
 sh_lines | Does the same and returns a list of lines.
 sh_strict | Runs a shell command and fails if any part of it fails.
+mutate | Breaks your code on purpose, one change at a time, to show whether your tests notice it. It puts the code back each time.
 checks | Runs several checks, shows the result of each, and fails if one failed.
 cmd | Runs a program without a shell.
 cmd_status | Runs a program and returns its exit code, output and errors.

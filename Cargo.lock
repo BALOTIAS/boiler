@@ -203,6 +203,7 @@ version = "0.2.1"
 dependencies = [
  "anyhow",
  "libc",
+ "regex",
  "serde_json",
 ]
 

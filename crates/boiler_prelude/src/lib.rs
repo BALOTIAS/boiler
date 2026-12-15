@@ -420,7 +420,8 @@ pub fn toml_str(s: &str) -> Result<toml::Value> {
     toml::from_str(s).context("failed to parse TOML")
 }
 
-/// Run a shell command via `sh -c` and return trimmed stdout, or bail with stderr on non-zero exit.
+/// Run a shell command via `sh -c` and return trimmed stdout, or bail with the last 20 output lines
+/// (stdout and stderr) on non-zero exit. For stdout and the exit code: `cmd_status("sh", &["-c", cmd])`.
 pub fn sh(cmd: &str) -> Result<String> {
     if is_read_only() || is_dry_run() {
         bail!("blocked by safety mode: sh({cmd})");
@@ -431,11 +432,10 @@ pub fn sh(cmd: &str) -> Result<String> {
         .output()
         .with_context(|| format!("failed to run shell command: {cmd}"))?;
     if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
         bail!(
             "command `{cmd}` exited with {}: {}",
             out.status,
-            stderr.trim()
+            output_tail(&out, 20)
         );
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
@@ -1821,12 +1821,11 @@ pub fn cmd(prog: &str, args: &[&str]) -> Result<String> {
         .output()
         .with_context(|| format!("failed to execute `{prog}`"))?;
     if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
         bail!(
             "`{prog} {}` exited with {}: {}",
             args.join(" "),
             out.status,
-            stderr.trim()
+            output_tail(&out, 20)
         );
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
@@ -6735,6 +6734,134 @@ pub fn checks(cmds: &[&str]) -> Result<()> {
     Ok(())
 }
 
+/// A file that `mutate` changed. The journal in `.boiler_cache/mutate` holds the original text and
+/// is locked while this process lives, so boiler can restore the file after a timeout kill.
+struct Mutation {
+    path: PathBuf,
+    original: String,
+    journal_path: PathBuf,
+    _journal: fs::File,
+}
+
+impl Mutation {
+    fn start(path: &Path, original: String, mutant: &str) -> Result<Self> {
+        let abs = std::path::absolute(path)?;
+        let key = fnv1a_hex(&abs.to_string_lossy());
+        let journal_path =
+            std::path::absolute(Path::new(".boiler_cache/mutate").join(format!("{key}.json")))?;
+        ensure_parent(&journal_path)?;
+        let mut journal = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&journal_path)
+            .with_context(|| format!("failed to open {}", journal_path.display()))?;
+        if journal.try_lock().is_err() {
+            bail!("mutate: another run changes {} now", path.display());
+        }
+        let mut left = String::new();
+        journal.read_to_string(&mut left)?;
+        let saved = serde_json::from_str::<Value>(&left).unwrap_or_default();
+        // A journal of a stopped run is no problem once the file has its original text again.
+        if !left.is_empty() && saved["original"].as_str() != Some(original.as_str()) {
+            bail!(
+                "mutate: a stopped run left {} changed. Its original text is in {}: restore the file if needed, then delete that file",
+                path.display(),
+                journal_path.display()
+            );
+        }
+        journal.set_len(0)?;
+        io::Seek::rewind(&mut journal)?;
+        let entry = json!({"path": abs, "original": original, "mutant": mutant});
+        journal.write_all(entry.to_string().as_bytes())?;
+        let guard = Self {
+            path: abs,
+            original,
+            journal_path,
+            _journal: journal,
+        };
+        write(path, mutant)?;
+        Ok(guard)
+    }
+}
+
+impl Drop for Mutation {
+    fn drop(&mut self) {
+        match fs::write(&self.path, &self.original) {
+            Ok(()) => {
+                let _ = fs::remove_file(&self.journal_path);
+            }
+            Err(e) => eprintln!(
+                "mutate: cannot restore {}: {e}. The original text is in {}",
+                self.path.display(),
+                self.journal_path.display()
+            ),
+        }
+    }
+}
+
+/// Show that a test command notices a change. For each `(path, from, to)` edit: apply it alone
+/// (`from` must match exactly once), run `cmd` with `pipefail`, and restore the file. Prints
+/// `caught` when the command fails and `MISSED` when it still passes, and errors when an edit was
+/// missed. The command must pass before any edit. The file is also restored after a panic or a
+/// timeout of the run.
+pub fn mutate(cmd: &str, edits: &[(&str, &str, &str)]) -> Result<()> {
+    if is_read_only() || is_dry_run() {
+        bail!("blocked by safety mode: mutate");
+    }
+    let mut planned = Vec::new();
+    for (i, (path, from, to)) in edits.iter().enumerate() {
+        let original = read(path)?;
+        let mut mutant = original.clone();
+        replace_once(&mut mutant, from, to)
+            .with_context(|| format!("mutate: edit {} of {} in {path}", i + 1, edits.len()))?;
+        planned.push((path, from, to, original, mutant));
+    }
+    let out = pipefail_output(cmd)?;
+    if !out.status.success() {
+        bail!(
+            "mutate: `{cmd}` fails before any edit ({}):\n{}",
+            out.status,
+            output_tail(&out, 15)
+        );
+    }
+    let mut missed = Vec::new();
+    for (i, (path, from, to, original, mutant)) in planned.into_iter().enumerate() {
+        let start = Instant::now();
+        let guard = Mutation::start(Path::new(path), original, &mutant)?;
+        let out = pipefail_output(cmd);
+        drop(guard);
+        let out = out?;
+        let caught = !out.status.success();
+        println!(
+            "{} {:.1}s  {}. {path}: {:?} -> {:?}",
+            if caught { "caught" } else { "MISSED" },
+            start.elapsed().as_secs_f64(),
+            i + 1,
+            clip(from, 60),
+            clip(to, 60)
+        );
+        if caught {
+            // The last lines tell a failed test from code that does not compile.
+            for line in output_tail(&out, 3).lines() {
+                println!("     {line}");
+            }
+        } else {
+            missed.push((i + 1).to_string());
+        }
+    }
+    if !missed.is_empty() {
+        bail!(
+            "mutate: {} of {} edits missed: {}",
+            missed.len(),
+            edits.len(),
+            missed.join(", ")
+        );
+    }
+    Ok(())
+}
+
 /// Run git in `dir` (the current directory when empty) and return stdout.
 fn git_in(dir: &Path, args: &[&str]) -> Result<String> {
     let mut c = Command::new("git");
@@ -7320,6 +7447,51 @@ mod tests {
             err.contains("2 of 3 checks failed: false | tail -1 | exit 2"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn test_sh_and_cmd_errors_keep_the_output() {
+        let err = format!(
+            "{:#}",
+            sh("printf 'found-%s' a; printf 'why-%s' b >&2; exit 4").unwrap_err()
+        );
+        assert!(err.contains("found-a") && err.contains("why-b"), "{err}");
+        let err = format!(
+            "{:#}",
+            cmd("sh", &["-c", "printf 'found-%s' c; exit 4"]).unwrap_err()
+        );
+        assert!(err.contains("found-c"), "{err}");
+    }
+
+    #[test]
+    fn test_mutate_reports_missed_edits_and_restores() {
+        let dir = test_dir("mutate");
+        let f = dir.join("a.txt");
+        let (p, text) = (f.to_str().unwrap().to_string(), "one two\n");
+        fs::write(&f, text).unwrap();
+        let p = p.as_str();
+        let has_one = format!("grep -q one {}", shell_quote(p));
+        mutate(&has_one, &[(p, "one", "1")]).unwrap();
+        assert_eq!(fs::read_to_string(&f).unwrap(), text);
+        // `two` is not covered by the command, so that edit is missed.
+        let err = format!(
+            "{:#}",
+            mutate(&has_one, &[(p, "one", "1"), (p, "two", "2")]).unwrap_err()
+        );
+        assert!(err.contains("1 of 2 edits missed: 2"), "{err}");
+        assert_eq!(fs::read_to_string(&f).unwrap(), text);
+        // A command that fails without any edit proves nothing.
+        let err = format!("{:#}", mutate("exit 3", &[(p, "one", "1")]).unwrap_err());
+        assert!(err.contains("before any edit"), "{err}");
+        // Every edit is tested before the command runs.
+        let ran = dir.join("ran");
+        let touch = format!("touch {}", shell_quote(ran.to_str().unwrap()));
+        let err = format!("{:#}", mutate(&touch, &[(p, "none", "1")]).unwrap_err());
+        assert!(
+            err.contains("edit 1 of 1") && err.contains("found 0 matches") && !ran.exists(),
+            "{err}"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

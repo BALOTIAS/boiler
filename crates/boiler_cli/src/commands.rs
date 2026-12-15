@@ -313,7 +313,7 @@ pub const COMMANDS: &[CommandDoc] = &[
     CommandDoc {
         group: CARE,
         name: "doctor",
-        summary: "Check the compiler, the helpers, the worker, uv, a test run and a pack build.",
+        summary: "Check the compiler, the helpers, the worker, uv, a test run and a pack build. It also names files that a stopped mutate left changed.",
         usage: &["doctor [--json]"],
         params: &[("--json", "Print JSON.")],
         example: "boiler doctor",

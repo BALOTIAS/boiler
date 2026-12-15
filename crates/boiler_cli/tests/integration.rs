@@ -1210,7 +1210,7 @@ fn test_cli_version_info_json_and_docs() {
     let parsed: Value = serde_json::from_slice(&info_json.stdout).unwrap();
     assert_eq!(parsed["boiler_version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(parsed["crates"].as_array().unwrap().len(), 74);
-    assert_eq!(parsed["helpers"].as_array().unwrap().len(), 186);
+    assert_eq!(parsed["helpers"].as_array().unwrap().len(), 187);
 
     let docs_all = boiler_cmd(&dir).arg("docs").output().unwrap();
     assert!(docs_all.status.success());
@@ -3968,7 +3968,7 @@ fn test_mcp_token_cuts_row_cap_and_info_query() {
         "expected compact boiler_info JSON"
     );
     let full_info: Value = serde_json::from_str(full_info_txt).unwrap();
-    assert_eq!(full_info["helpers"].as_array().unwrap().len(), 186);
+    assert_eq!(full_info["helpers"].as_array().unwrap().len(), 187);
     let filt_info_txt = resps[3]["result"]["content"][0]["text"].as_str().unwrap();
     assert!(
         filt_info_txt.contains("sqlite_open(path) -> Result<rusqlite::Connection>  // ")
@@ -6263,4 +6263,128 @@ fn test_mcp_run_edits_files_all_or_none() {
     );
     assert!(text[3].starts_with("[edited b.js (1)]\nx\n"), "{}", text[3]);
     assert_eq!(res[4]["isError"], true);
+}
+
+#[test]
+fn test_mcp_run_edits_with_regex_and_count() {
+    let dir = TempDir::new("mcp_regex_edits");
+    let a = dir.path().join("a.md");
+    let text = "keep\n- item A: old (1)\n- item B: old (2)\nBEGIN\nx\nEND\n";
+    fs::write(&a, text).unwrap();
+    let re = |old: &str, new: &str| serde_json::json!({"path": "a.md", "old": old, "new": new, "regex": true});
+    let counted = |mut e: Value, n: Value| {
+        e["count"] = n;
+        e
+    };
+    let run = |edits: Value| ("boiler_run", serde_json::json!({ "edits": edits }));
+    let res = mcp_calls(
+        &dir,
+        &[
+            // Wrong count, bad pattern, bad count: nothing is written.
+            run(serde_json::json!([
+                re("keep", "gone"),
+                re(r"old \((\d)\)", "new")
+            ])),
+            run(serde_json::json!([re("(", "x")])),
+            run(serde_json::json!([counted(re("old", "x"), 0.into())])),
+            // `$this` is no group: the regex crate would replace it with nothing.
+            run(serde_json::json!([re("keep", "$this->x")])),
+            // One line by a short text, a range of lines, and capture groups with a count.
+            run(serde_json::json!([
+                re("(?m)^keep.*\n", ""),
+                re("(?s)BEGIN.*?END", "block"),
+                counted(re(r"item (\w): old \((\d)\)", "item ${1}$2"), 2.into()),
+            ])),
+            // `count` also works for exact text, where `$1` is plain text.
+            run(serde_json::json!([counted(
+                serde_json::json!({"path": "a.md", "old": "item", "new": "$1"}),
+                2.into()
+            )])),
+        ],
+    );
+    let out: Vec<&str> = res.iter().map(result_text).collect();
+    assert!(
+        out[0].contains("edit 2: found 2 matches in a.md, expected exactly 1"),
+        "{}",
+        out[0]
+    );
+    assert!(out[1].contains("edit 1: invalid regex"), "{}", out[1]);
+    assert!(out[2].contains("edit 1: `count`"), "{}", out[2]);
+    assert!(out[3].contains("edit 1: `$this`"), "{}", out[3]);
+    for r in &res[..4] {
+        assert_eq!(r["isError"], true);
+    }
+    assert_eq!(out[4], "[edited a.md (3)]");
+    assert_eq!(out[5], "[edited a.md (1)]");
+    assert_eq!(fs::read_to_string(&a).unwrap(), "- $1 A1\n- $1 B2\nblock\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn test_mutate_restores_the_file_after_a_timeout() {
+    let dir = TempDir::new("mutate_timeout");
+    let a = dir.path().join("a.txt");
+    fs::write(&a, "one\n").unwrap();
+    // The command is fast on the original file and slow on the changed one.
+    let code = r#"mutate("grep -q one a.txt || sleep 4", &[("a.txt", "one", "1")])?;"#;
+    let out = boiler_cmd(&dir)
+        .args(["run", "--timeout", "1", "-e", code])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("timed out after 1s") && err.contains("restored"),
+        "{err}"
+    );
+    assert_eq!(fs::read_to_string(&a).unwrap(), "one\n");
+
+    let res = mcp_calls(
+        &dir,
+        &[(
+            "boiler_run",
+            serde_json::json!({"code": code, "timeout_secs": 1}),
+        )],
+    );
+    let text = result_text(&res[0]);
+    assert!(
+        text.contains("timed out after 1s") && text.contains("restored"),
+        "{text}"
+    );
+    assert_eq!(fs::read_to_string(&a).unwrap(), "one\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn test_doctor_names_a_file_that_a_stopped_mutate_left_changed() {
+    let dir = TempDir::new("mutate_doctor");
+    let a = dir.path().join("a.txt");
+    fs::write(&a, "one\n").unwrap();
+    // The command kills the script itself, as a crash does, so nothing restores the file.
+    let code = r#"mutate("grep -q one a.txt || kill -9 $PPID", &[("a.txt", "one", "1")])?;"#;
+    let run = |args: &[&str]| {
+        let out = boiler_cmd(&dir).args(args).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned()
+            + &String::from_utf8_lossy(&out.stderr);
+        (out.status.success(), text)
+    };
+    assert!(!run(&["-e", code]).0);
+    assert_eq!(fs::read_to_string(&a).unwrap(), "1\n");
+    let (ok, text) = run(&["doctor"]);
+    assert!(
+        !ok && text.contains("[FAIL] mutate") && text.contains("a.txt"),
+        "{text}"
+    );
+    let again = r#"mutate("grep -q 1 a.txt", &[("a.txt", "1", "2")])?;"#;
+    let (ok, text) = run(&["-e", again]);
+    assert!(!ok && text.contains("a stopped run left"), "{text}");
+    // Once the file is restored by hand, both are content again.
+    fs::write(&a, "one\n").unwrap();
+    let (ok, text) = run(&["doctor"]);
+    assert!(ok && text.contains("11/11"), "{text}");
+    let (ok, text) = run(&[
+        "-e",
+        r#"mutate("grep -q one a.txt", &[("a.txt", "one", "1")])?;"#,
+    ]);
+    assert!(ok && text.contains("caught"), "{text}");
+    assert_eq!(fs::read_to_string(&a).unwrap(), "one\n");
 }

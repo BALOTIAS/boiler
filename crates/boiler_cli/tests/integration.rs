@@ -6264,3 +6264,57 @@ fn test_mcp_run_edits_files_all_or_none() {
     assert!(text[3].starts_with("[edited b.js (1)]\nx\n"), "{}", text[3]);
     assert_eq!(res[4]["isError"], true);
 }
+
+#[test]
+fn test_mcp_run_edits_with_regex_and_count() {
+    let dir = TempDir::new("mcp_regex_edits");
+    let a = dir.path().join("a.md");
+    let text = "keep\n- item A: old (1)\n- item B: old (2)\nBEGIN\nx\nEND\n";
+    fs::write(&a, text).unwrap();
+    let re = |old: &str, new: &str| serde_json::json!({"path": "a.md", "old": old, "new": new, "regex": true});
+    let counted = |mut e: Value, n: Value| {
+        e["count"] = n;
+        e
+    };
+    let run = |edits: Value| ("boiler_run", serde_json::json!({ "edits": edits }));
+    let res = mcp_calls(
+        &dir,
+        &[
+            // Wrong count, bad pattern, bad count: nothing is written.
+            run(serde_json::json!([
+                re("keep", "gone"),
+                re(r"old \((\d)\)", "new")
+            ])),
+            run(serde_json::json!([re("(", "x")])),
+            run(serde_json::json!([counted(re("old", "x"), 0.into())])),
+            // `$this` is no group: the regex crate would replace it with nothing.
+            run(serde_json::json!([re("keep", "$this->x")])),
+            // One line by a short text, a range of lines, and capture groups with a count.
+            run(serde_json::json!([
+                re("(?m)^keep.*\n", ""),
+                re("(?s)BEGIN.*?END", "block"),
+                counted(re(r"item (\w): old \((\d)\)", "item ${1}$2"), 2.into()),
+            ])),
+            // `count` also works for exact text, where `$1` is plain text.
+            run(serde_json::json!([counted(
+                serde_json::json!({"path": "a.md", "old": "item", "new": "$1"}),
+                2.into()
+            )])),
+        ],
+    );
+    let out: Vec<&str> = res.iter().map(result_text).collect();
+    assert!(
+        out[0].contains("edit 2: found 2 matches in a.md, expected exactly 1"),
+        "{}",
+        out[0]
+    );
+    assert!(out[1].contains("edit 1: invalid regex"), "{}", out[1]);
+    assert!(out[2].contains("edit 1: `count`"), "{}", out[2]);
+    assert!(out[3].contains("edit 1: `$this`"), "{}", out[3]);
+    for r in &res[..4] {
+        assert_eq!(r["isError"], true);
+    }
+    assert_eq!(out[4], "[edited a.md (3)]");
+    assert_eq!(out[5], "[edited a.md (1)]");
+    assert_eq!(fs::read_to_string(&a).unwrap(), "- $1 A1\n- $1 B2\nblock\n");
+}

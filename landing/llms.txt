@@ -31,7 +31,7 @@ boiler exec -- cargo test
 
 ## MCP tools
 
-- `boiler_run`: run a Rust or Python script, with exact file edits (`edits`) before it if needed
+- `boiler_run`: run a Rust or Python script, with file edits (`edits`, exact text or regex) before it if needed
 - `boiler_mem`: inspect files and query them in SQL, with no compile step
 - `boiler_plate`: save, find and run reusable scripts
 - `boiler_pack`: share helper functions and crates between scripts

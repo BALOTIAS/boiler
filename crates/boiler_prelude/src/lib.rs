@@ -420,7 +420,8 @@ pub fn toml_str(s: &str) -> Result<toml::Value> {
     toml::from_str(s).context("failed to parse TOML")
 }
 
-/// Run a shell command via `sh -c` and return trimmed stdout, or bail with stderr on non-zero exit.
+/// Run a shell command via `sh -c` and return trimmed stdout, or bail with the last 20 output lines
+/// (stdout and stderr) on non-zero exit. For stdout and the exit code: `cmd_status("sh", &["-c", cmd])`.
 pub fn sh(cmd: &str) -> Result<String> {
     if is_read_only() || is_dry_run() {
         bail!("blocked by safety mode: sh({cmd})");
@@ -431,11 +432,10 @@ pub fn sh(cmd: &str) -> Result<String> {
         .output()
         .with_context(|| format!("failed to run shell command: {cmd}"))?;
     if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
         bail!(
             "command `{cmd}` exited with {}: {}",
             out.status,
-            stderr.trim()
+            output_tail(&out, 20)
         );
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
@@ -1821,12 +1821,11 @@ pub fn cmd(prog: &str, args: &[&str]) -> Result<String> {
         .output()
         .with_context(|| format!("failed to execute `{prog}`"))?;
     if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
         bail!(
             "`{prog} {}` exited with {}: {}",
             args.join(" "),
             out.status,
-            stderr.trim()
+            output_tail(&out, 20)
         );
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
@@ -7320,6 +7319,20 @@ mod tests {
             err.contains("2 of 3 checks failed: false | tail -1 | exit 2"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn test_sh_and_cmd_errors_keep_the_output() {
+        let err = format!(
+            "{:#}",
+            sh("printf 'found-%s' a; printf 'why-%s' b >&2; exit 4").unwrap_err()
+        );
+        assert!(err.contains("found-a") && err.contains("why-b"), "{err}");
+        let err = format!(
+            "{:#}",
+            cmd("sh", &["-c", "printf 'found-%s' c; exit 4"]).unwrap_err()
+        );
+        assert!(err.contains("found-c"), "{err}");
     }
 
     #[test]

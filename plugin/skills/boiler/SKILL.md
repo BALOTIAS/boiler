@@ -28,7 +28,8 @@ replace_once(&mut s, old, new)?    // the same on a String; the error names the 
 files("src/**/*.ts")? -> Vec<PathBuf> (gitignore-aware) | walk_repo(".", &[".rs"])
 walk_files(dir, &[".log"]) | par_read_files(&paths) -> Vec<(PathBuf, String)>
 sh("...")? -> String | cmd("git", &["log", "-1"])? -> String | cmd_compact(...)? | args()
-cmd_status(prog, &[args])? -> (exit_code, stdout, stderr) | sh_strict("a | tail -2")?   // pipefail
+cmd_status("sh", &["-c", "grep x f"])? -> (exit_code, stdout, stderr)   // a failure is no error
+sh_strict("a | tail -2")?   // pipefail
 checks(&["cargo fmt --check", "npm test 2>&1"])?   // one line per command: ok/FAIL, exit code, last lines; Err if one failed
 with_temp_file(".mjs", &script, |p| sh(&format!("node {}", p.display())))?   // private file, always deleted
 // structured data & web
@@ -74,7 +75,16 @@ checks(&["vendor/bin/phpstan analyse --no-progress 2>&1", "vendor/bin/pest --com
 println!("{}", sh("git commit -qam 'Shape has a name' && git log --oneline -1")?);
 ```
 
-When the old or new text has quotes or backslashes, send it as `edits` next to `code`, so it needs no Rust escaping: `boiler_run(edits=[{path, old, new}], code="checks(&[...])?;")`. Each `old` must match once, or no file changes and `code` does not run.
+When the old or new text has quotes or backslashes, send it as `edits` next to `code`, so it needs no Rust escaping: `boiler_run(edits=[{path, old, new}], code="checks(&[...])?;")`. Each `old` must match once, or no file changes and `code` does not run. Two optional fields change that:
+
+- `count: 3`: `old` must match exactly 3 times, and all 3 are replaced.
+- `regex: true`: `old` is a Rust regex and `new` can use its groups. Write `${1}` before a letter or digit, and `$$` for a plain `$`; an unknown group such as `$this` is an error.
+
+```json
+{"path": "a.md", "regex": true, "old": "(?m)^.*short unique text.*$", "new": "the whole new line"}
+{"path": "a.md", "regex": true, "old": "(?s)<!-- start -->.*?<!-- end -->", "new": "the new block"}
+{"path": "a.js", "regex": true, "count": 5, "old": "old\\((\\w+)\\)", "new": "renamed(${1}, true)"}
+```
 
 `sh`, `sh_strict` and `checks` wait as long as the run's `timeout_secs` (default 30): raise it for a slow command. A subagent does not use boiler unless its brief says so; paste this line into the brief: "Use the boiler MCP tools (`boiler_run`, `boiler_mem`) for scripts, file edits and data questions, not python3, node or jq."
 

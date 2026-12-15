@@ -343,7 +343,7 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
         category: "File, Repo & Mmap",
         name: "sh",
         signature: "sh(cmd) -> Result<String>",
-        summary: "Run a shell command via `sh -c` and return trimmed stdout. A pipe hides the failure of its first command: use sh_strict or checks for that. It can wait as long as the run's timeout_secs (default 30), so raise timeout_secs for a slow command.",
+        summary: "Run a shell command via `sh -c` and return trimmed stdout. A pipe hides the failure of its first command: use sh_strict or checks for that. It can wait as long as the run's timeout_secs (default 30), so raise timeout_secs for a slow command. The error has the exit status and the last 20 output lines. For the output and the exit code of a command that can fail, use cmd_status(\"sh\", &[\"-c\", cmd]).",
         example: r#"let branch = sh("git branch --show-current")?;"#,
     },
     DocEntry {
@@ -1107,14 +1107,14 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
         category: "File, Repo & Mmap",
         name: "cmd",
         signature: "cmd(prog, &[args]) -> Result<String>",
-        summary: "Execute a program directly (no shell) and return trimmed stdout.",
+        summary: "Execute a program directly (no shell) and return trimmed stdout. The error has the exit status and the last 20 output lines.",
         example: r#"let branch = cmd("git", &["branch", "--show-current"])?;"#,
     },
     DocEntry {
         category: "File, Repo & Mmap",
         name: "cmd_status",
         signature: "cmd_status(prog, &[args]) -> Result<(i32, String, String)>",
-        summary: "Execute a program directly and return (exit_code, stdout, stderr).",
+        summary: "Execute a program directly and return (exit_code, stdout, stderr); a failed program is no error. For a shell command: cmd_status(\"sh\", &[\"-c\", cmd]).",
         example: r#"let (code, out, err) = cmd_status("git", &["status", "--short"])?;"#,
     },
     DocEntry {

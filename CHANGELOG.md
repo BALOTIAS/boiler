@@ -6,6 +6,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- **Regex edits and match counts:** an item of `edits` in MCP `boiler_run` takes `regex: true`, so `old` is a Rust regex and `new` can use its groups (`$1`, `${1}a`). This replaces one line found by a short text, or a range between two markers, without the full old text. `count: 3` requires exactly 3 matches and replaces all of them, for exact text too; the default stays 1. An unknown group such as `$this` is an error, because the regex crate replaces it with nothing.
+
+### Fixed
+- **`sh` and `cmd` keep the output of a failed command:** the error had only stderr, so the output of the commands before a `grep` without a match was lost. It now has the last 20 lines of stdout and stderr, like `sh_strict`. The docs of `sh` name `cmd_status("sh", &["-c", cmd])` for the output and the exit code of a command that can fail.
+
 ## [0.2.1] - 2026-12-15
 
 ### Added

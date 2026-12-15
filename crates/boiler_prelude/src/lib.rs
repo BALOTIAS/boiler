@@ -6921,14 +6921,106 @@ pub fn json_set(v: &mut Value, path: &str, value: impl Into<Value>) -> Result<()
     Ok(())
 }
 
-/// Read a JSON file, change it with `f`, and write it back pretty-printed.
-// ponytail: `serde_json` in the prelude has no `preserve_order`, so object keys are written in
-// sorted order. Turn that feature on in the prelude if key order of edited files must survive.
+/// Whether an edited value still equals its original.
+fn same_json(new: &Value, old: &OrderedJson) -> bool {
+    match (new, old) {
+        (Value::Array(a), OrderedJson::Arr(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same_json(x, y))
+        }
+        (Value::Object(a), OrderedJson::Obj(b)) => {
+            a.len() == b.len()
+                && b.iter()
+                    .all(|(k, y)| a.get(k).is_some_and(|x| same_json(x, y)))
+        }
+        (_, OrderedJson::Leaf(b)) => new == b,
+        _ => false,
+    }
+}
+
+/// Give the objects of `new` the key order they have in `old`. New keys go to the end, or to
+/// their sorted place when the original keys were sorted. `Value` itself iterates sorted.
+fn with_key_order(new: Value, old: Option<&OrderedJson>) -> OrderedJson {
+    match (new, old) {
+        (Value::Object(mut map), Some(OrderedJson::Obj(pairs))) => {
+            let mut out = Vec::with_capacity(map.len());
+            if pairs.len() > 1 && pairs.windows(2).all(|w| w[0].0 < w[1].0) {
+                let by_key: HashMap<&str, &OrderedJson> =
+                    pairs.iter().map(|(k, o)| (k.as_str(), o)).collect();
+                for (k, v) in map {
+                    let o = by_key.get(k.as_str()).copied();
+                    out.push((k, with_key_order(v, o)));
+                }
+            } else {
+                for (k, o) in pairs {
+                    if let Some(v) = map.remove(k) {
+                        out.push((k.clone(), with_key_order(v, Some(o))));
+                    }
+                }
+                out.extend(map.into_iter().map(|(k, v)| (k, with_key_order(v, None))));
+            }
+            OrderedJson::Obj(out)
+        }
+        (Value::Object(map), _) => OrderedJson::Obj(
+            map.into_iter()
+                .map(|(k, v)| (k, with_key_order(v, None)))
+                .collect(),
+        ),
+        (Value::Array(items), Some(OrderedJson::Arr(olds))) => {
+            let same_len = items.len() == olds.len();
+            let mut cur = 0usize;
+            let mut out = Vec::with_capacity(items.len());
+            for (i, item) in items.into_iter().enumerate() {
+                // ponytail: an element that moved is looked for among the next 64 originals, so a
+                // long array stays linear. Past that it takes the key order of a neighbor.
+                let found = if same_len {
+                    Some(i)
+                } else {
+                    let ahead = olds[cur..].iter().take(64);
+                    ahead
+                        .clone()
+                        .position(|o| same_json(&item, o))
+                        .map(|d| cur + d)
+                };
+                if let Some(at) = found {
+                    cur = at + 1;
+                }
+                let like = found.unwrap_or(cur).min(olds.len().saturating_sub(1));
+                out.push(with_key_order(item, olds.get(like)));
+            }
+            OrderedJson::Arr(out)
+        }
+        (Value::Array(items), _) => {
+            OrderedJson::Arr(items.into_iter().map(|v| with_key_order(v, None)).collect())
+        }
+        (leaf, _) => OrderedJson::Leaf(leaf),
+    }
+}
+
+/// Read a JSON file, change it with `f`, and write it back pretty-printed with the key order,
+/// the indentation and the final newline of the original. New keys go to the end of their object,
+/// or to their sorted place when its keys were sorted. Nothing is written when `f` changes
+/// nothing.
 pub fn json_edit(path: impl AsRef<Path>, f: impl FnOnce(&mut Value) -> Result<()>) -> Result<()> {
     let p = path.as_ref();
-    let mut v = json_file(p)?;
+    let text = read(p)?;
+    let parse = || format!("failed to parse JSON in {}", p.display());
+    let mut v: Value = serde_json::from_str(&text).with_context(parse)?;
+    let old: OrderedJson = serde_json::from_str(&text).with_context(parse)?;
     f(&mut v)?;
-    write_json(p, &v)
+    if same_json(&v, &old) {
+        return Ok(());
+    }
+    let indent = regex_cached(r"\n([ \t]+)\S")?
+        .captures(&text)
+        .map_or("  ".to_string(), |c| c[1].to_string());
+    let mut out = Vec::with_capacity(text.len());
+    let style = serde_json::ser::PrettyFormatter::with_indent(indent.as_bytes());
+    with_key_order(v, Some(&old))
+        .serialize(&mut serde_json::Serializer::with_formatter(&mut out, style))?;
+    if text.ends_with('\n') {
+        out.push(b'\n');
+    }
+    write(p, out)
 }
 
 /// Replace every git conflict block of a file with `pick(ours, theirs)` and return the number of
@@ -7187,6 +7279,48 @@ mod tests {
         assert_eq!(v, json!({"a": {"b": {"c": "new"}}, "hooks": {"Stop": [2]}}));
         let mut v = json!({"n": 1});
         assert!(json_set(&mut v, "n.x", 1).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_json_edit_changes_only_the_edited_lines() {
+        let dir = test_dir("json_order");
+        let f = dir.join("composer.json");
+        let edit = |text: &str, change: &dyn Fn(&mut Value) -> Result<()>| {
+            fs::write(&f, text).unwrap();
+            json_edit(&f, change).unwrap();
+            fs::read_to_string(&f).unwrap()
+        };
+        // Unsorted keys, 4 spaces and the final newline stay; a new key goes to the end.
+        let text = "{\n    \"name\": \"x\",\n    \"autoload\": {\n        \"psr-4\": 1,\n        \"files\": 2\n    },\n    \"extra\": null\n}\n";
+        let got = edit(text, &|v| {
+            json_set(v, "autoload.files", 3)?;
+            json_set(v, "autoload.classmap", 4)
+        });
+        let want = text.replace("\"files\": 2", "\"files\": 3,\n        \"classmap\": 4");
+        assert_eq!(got, want);
+        // Sorted keys stay sorted, also with a new one; no final newline is added.
+        let got = edit("{\n\t\"a\": 1,\n\t\"c\": 3\n}", &|v| json_set(v, "b", 2));
+        assert_eq!(got, "{\n\t\"a\": 1,\n\t\"b\": 2,\n\t\"c\": 3\n}");
+        // Array elements keep their own order when one before them is removed or added.
+        let list = "[\n  {\n    \"z\": 1,\n    \"a\": 1\n  },\n  {\n    \"a\": 2,\n    \"z\": 2\n  },\n  {\n    \"z\": 3,\n    \"b\": 3,\n    \"a\": 3\n  }\n]\n";
+        let got = edit(list, &|v| {
+            v.as_array_mut().unwrap().remove(0);
+            Ok(())
+        });
+        assert_eq!(got, format!("[\n{}", list.split_once("},\n").unwrap().1));
+        let got = edit(list, &|v| {
+            v.as_array_mut().unwrap().insert(0, json!({"a": 0, "z": 0}));
+            Ok(())
+        });
+        assert!(got.ends_with(list.strip_prefix("[\n").unwrap()), "{got}");
+        assert!(
+            got.starts_with("[\n  {\n    \"z\": 0,\n    \"a\": 0\n  },\n"),
+            "{got}"
+        );
+        // An edit that changes nothing leaves even odd formatting alone.
+        let odd = "{ \"b\":[1,2],   \"a\":1 }";
+        assert_eq!(edit(odd, &|v| json_set(v, "a", 1)), odd);
         let _ = fs::remove_dir_all(&dir);
     }
 

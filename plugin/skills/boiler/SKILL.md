@@ -34,7 +34,7 @@ with_temp_file(".mjs", &script, |p| sh(&format!("node {}", p.display())))?   // 
 // structured data & web
 json_file(p)? / json_str(s)? / summarize_json(&v) -> Value | jsonl_file(p)? -> Vec<Value>
 json_stream_file(p)? -> Vec<Value>   // JSON values back to back (`glab api --paginate`), arrays flattened
-json_edit(p, |v| json_set(v, "hooks.Stop", json!([])))?   // in-place edit; keys are written sorted
+json_edit(p, |v| json_set(v, "hooks.Stop", json!([])))?   // in-place edit; keeps key order and indentation
 yaml_to_json(&read(p)?)? -> Value | toml_file(p)? -> toml::Value (as_integer / as_float)
 v.str_at("k") / i64_at / f64_at / bool_at / arr_at   (missing -> "" / 0 / false / [])
 let mut doc: toml_edit::DocumentMut = read(p)?.parse()?;

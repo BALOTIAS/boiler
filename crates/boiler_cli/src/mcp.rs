@@ -164,7 +164,7 @@ fn tools_schema_with_dynamic(dynamic: &[ToolMeta]) -> Value {
                     "description": { "type": "string" },
                     "tags": { "type": "array", "items": { "type": "string" } },
                     "crates": { "type": "object" },
-                    "helpers_code": { "type": "string", "description": "std-only `pub fn`s, no prelude." },
+                    "helpers_code": { "type": "string", "description": "`pub fn`s; prelude in scope." },
                     "offline": { "type": "boolean" }
                 },
                 "required": ["action"]

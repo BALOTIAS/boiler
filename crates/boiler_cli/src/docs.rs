@@ -1098,7 +1098,7 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
         category: "Structured Data",
         name: "json_edit",
         signature: "json_edit(path, |v| ...) -> Result<()>",
-        summary: "Read a JSON file, change it in the closure and write it back pretty-printed. Object keys are written in sorted order.",
+        summary: "Read a JSON file, change it in the closure and write it back pretty-printed. Key order, indentation and the final newline of the file stay; a new key goes to the end of its object (to its sorted place if the keys were sorted). Nothing is written when nothing changed.",
         example: r#"json_edit("settings.json", |v| json_set(v, "hooks.Stop", json!([])))?;"#,
     },
     DocEntry {

@@ -5922,3 +5922,80 @@ fn test_subcommand_help_short_eval_plate_counter_and_pack_in_cargo_workspace() {
         "pub fn tiny() -> u32 { 7 }",
     ]);
 }
+
+#[test]
+fn test_pack_helpers_use_the_prelude_and_own_crates_win() {
+    let dir = TempDir::new("pack_prelude");
+    let helpers = r#"#[derive(Serialize, Deserialize)]
+pub struct Row { pub id: u32 }
+pub fn once(t: &mut String, from: &str, to: &str) -> Result<()> {
+    if t.matches(from).count() != 1 { bail!("not once: {from}"); }
+    *t = t.replacen(from, to, 1);
+    Ok(())
+}
+pub fn ids(v: &Value) -> Result<Vec<Row>> { Ok(serde_json::from_value(v.clone())?) }"#;
+    let code = r#"let mut s = "a b".to_string();
+once(&mut s, "a", "z")?;
+println!("{s} {}", ids(&json!([{"id": 7}]))?[0].id);
+once(&mut s, "q", "z")?;"#;
+    let res = mcp_calls(
+        &dir,
+        &[
+            (
+                "boiler_pack",
+                serde_json::json!({"action": "add", "name": "edits", "scope": "project", "helpers_code": helpers}),
+            ),
+            (
+                "boiler_run",
+                serde_json::json!({"code": code, "packs": ["edits"]}),
+            ),
+        ],
+    );
+    assert_eq!(res[0]["isError"], false, "{}", result_text(&res[0]));
+    let text = result_text(&res[1]);
+    assert!(
+        text.contains("z b 7") && text.contains("not once: q"),
+        "{text}"
+    );
+
+    // A crate of the pack with the name of a prelude crate (`hex`) is the one its helpers see.
+    let own = dir.path().join("hex");
+    fs::create_dir_all(own.join("src")).unwrap();
+    fs::write(
+        own.join("Cargo.toml"),
+        "[package]\nname = \"hex\"\nversion = \"9.0.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    fs::write(own.join("src/lib.rs"), "pub fn own() -> u32 { 9 }\n").unwrap();
+    let out = boiler_cmd(&dir)
+        .args(["pack", "add", "ownhex", "--scope", "project", "--crates"])
+        .arg(format!("hex=path:{}", own.display()))
+        .args([
+            "--helpers-code",
+            "pub fn nine() -> Result<u32> { Ok(hex::own()) }",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let out = boiler_cmd(&dir)
+        .args([
+            "run",
+            "--pack",
+            "ownhex",
+            "-e",
+            "println!(\"{}\", nine()?);",
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "9",
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

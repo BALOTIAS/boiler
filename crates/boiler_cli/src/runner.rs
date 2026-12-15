@@ -837,6 +837,23 @@ fn prelude_serde_rlib(deps_dir: &Path) -> Option<PathBuf> {
         .map(|e| e.path())
 }
 
+/// Add the rustc arguments that make `boiler_prelude` available, and with `serde` also the crate
+/// that `#[derive(Serialize)]` output names.
+pub(crate) fn link_prelude(cmd: &mut Command, prelude_dir: &Path, serde: bool) {
+    let deps_dir = prelude_dir.join("deps");
+    cmd.arg("--extern")
+        .arg(format!(
+            "boiler_prelude={}",
+            prelude_dir.join(PRELUDE_LIB_NAME).display()
+        ))
+        .arg("-L")
+        .arg(format!("dependency={}", deps_dir.display()));
+    if let Some(serde_rlib) = prelude_serde_rlib(&deps_dir).filter(|_| serde) {
+        cmd.arg("--extern")
+            .arg(format!("serde={}", serde_rlib.display()));
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn compile_with_rustc(
     src_path: &Path,
@@ -848,9 +865,6 @@ fn compile_with_rustc(
     emit: EmitKind,
 ) -> Result<(bool, String)> {
     let resolved_backend = backend.resolve(release, tc);
-    let prelude_lib = tc.prelude_dir.join(PRELUDE_LIB_NAME);
-    let deps_dir = tc.prelude_dir.join("deps");
-    let extern_arg = format!("boiler_prelude={}", prelude_lib.display());
 
     let crate_type = match emit {
         EmitKind::Cdylib | EmitKind::Obj => "cdylib",
@@ -906,14 +920,7 @@ fn compile_with_rustc(
         }
     }
 
-    cmd.arg("--extern")
-        .arg(&extern_arg)
-        .arg("-L")
-        .arg(format!("dependency={}", deps_dir.display()));
-    if let Some(serde_rlib) = prelude_serde_rlib(&deps_dir) {
-        cmd.arg("--extern")
-            .arg(format!("serde={}", serde_rlib.display()));
-    }
+    link_prelude(&mut cmd, &tc.prelude_dir, true);
 
     for p in packs {
         cmd.arg("--extern")

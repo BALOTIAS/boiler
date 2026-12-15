@@ -797,6 +797,9 @@ fn locate_pack(name: &str, scope_filter: Option<PackScope>) -> Result<PackMeta> 
     )
 }
 
+/// First line of a pack's helper code: the same names are in scope as in a script.
+const USE_PRELUDE: &str = "use boiler_prelude::*;";
+
 fn generate_pack_files(meta: &PackMeta) -> Result<(String, String, String)> {
     let manifest_parent = meta
         .manifest_path
@@ -826,12 +829,14 @@ fn generate_pack_files(meta: &PackMeta) -> Result<(String, String, String)> {
     let mut lib_lines = vec!["#![allow(unused_imports, dead_code, unused_variables)]".to_string()];
     for dep_name in meta.crates.keys() {
         let ident = dep_name.replace('-', "_");
-        lib_lines.push(format!("pub use {ident};"));
+        // `::`, so that the crate wins over one of the same name from the prelude.
+        lib_lines.push(format!("pub use ::{ident};"));
     }
     if let Some(hp) = &meta.helpers_path {
         if hp.is_file() {
             let helper_src = fs::read_to_string(hp)?;
             if !helper_src.trim().is_empty() {
+                lib_lines.push(USE_PRELUDE.to_string());
                 lib_lines.push(String::new());
                 lib_lines.push(helper_src);
             }
@@ -973,29 +978,26 @@ pub fn build_pack(
     }
 
     let offline_mode = offline || env::var("BOILER_OFFLINE").ok().as_deref() == Some("1");
+    cmd.arg("rustc")
+        .arg("--manifest-path")
+        .arg(&manifest_path)
+        .arg("--release")
+        .arg("--message-format=json-render-diagnostics")
+        .arg("--lib");
+    if offline_mode {
+        cmd.arg("--offline");
+    }
+    // What follows goes to the pack crate only, not to its dependencies.
+    cmd.arg("--");
     if cfg!(target_os = "macos") {
-        cmd.arg("rustc")
-            .arg("--manifest-path")
-            .arg(&manifest_path)
-            .arg("--release")
-            .arg("--message-format=json-render-diagnostics")
-            .arg("--lib");
-        if offline_mode {
-            cmd.arg("--offline");
-        }
-        cmd.arg("--")
-            .arg("-C")
+        cmd.arg("-C")
             .arg(format!("link-arg=-Wl,-install_name,@rpath/{dylib_name}"));
-    } else {
-        cmd.arg("build")
-            .arg("--manifest-path")
-            .arg(&manifest_path)
-            .arg("--release")
-            .arg("--message-format=json-render-diagnostics")
-            .arg("--lib");
-        if offline_mode {
-            cmd.arg("--offline");
-        }
+    }
+    if lib_rs.lines().any(|l| l == USE_PRELUDE) {
+        // Cargo runs rustc in the build directory, so the paths must be absolute.
+        let prelude_dir =
+            fs::canonicalize(&tc.prelude_dir).unwrap_or_else(|_| tc.prelude_dir.clone());
+        crate::runner::link_prelude(&mut cmd, &prelude_dir, !meta.crates.contains_key("serde"));
     }
 
     let out = cmd

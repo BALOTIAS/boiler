@@ -27,7 +27,7 @@ Every bundled crate is also nameable directly by path (`regex::Regex::new(..)`, 
 
 ## JSON, JSON5, TOML, YAML, Templates, CSV, HTML, XML & SQLite
 
-- `json_stream_file(path)?` / `json_stream_str(s)?` → `Vec<Value>` (one or more JSON values back to back, top-level arrays flattened) | `json_set(&mut val, "a.b.0", x)?` (dotted path, creates missing objects) | `json_edit(path, |v| ..)?` (read, change, write back pretty; keys are written sorted)
+- `json_stream_file(path)?` / `json_stream_str(s)?` → `Vec<Value>` (one or more JSON values back to back, top-level arrays flattened) | `json_set(&mut val, "a.b.0", x)?` (dotted path, creates missing objects) | `json_edit(path, |v| ..)?` (read, change, write back pretty; keeps key order, indentation and final newline, new keys go last)
 - `jsonl_file(path)?` → `Vec<Value>` (parallel parse, skips blank lines, errors name the bad line) | `json_file(path)?` / `json_str(s)?` / `summarize_json(&val)` / `json_path(&val, "$.a[*]")?` / `json_patch_diff(&l, &r)` / `json_patch_apply(&doc, &patch)?` / `json_schema_validate(&schema, &val)?` / `json5_file(path)?` / `json5_str(s)?` → `Value` | `yaml_file(path)?` / `yaml_str(s)?` / `yaml_to_json(s)?` | `parse_log_line(line)` → `Value`
 - `ValExt`: `v.str_at("k")`, `v.i64_at("k")`, `v.f64_at("k")`, `v.bool_at("k")`, `v.arr_at("k")`, `v.has_str_in("arr", |s| s.starts_with("auth:"))`
 - `toml_file(path)?` / `toml_str(s)?` | `toml_set(&mut doc, "server.timeout_secs", 30, Some("port"))?` on `toml_edit::DocumentMut` (keeps inline `#` comments)
@@ -52,7 +52,7 @@ Every bundled crate is also nameable directly by path (`regex::Regex::new(..)`, 
 
 ## Extensible Crate Packs (`boiler pack`)
 
-- **Pure helper packs / local crates (directly via MCP or CLI):** Call `boiler_pack(action="add", name="my_helpers", scope="project", helpers_code="pub fn ...")`.
+- **Pure helper packs / local crates (directly via MCP or CLI):** Call `boiler_pack(action="add", name="my_helpers", scope="project", helpers_code="pub fn ...")`. Helper code has the same names in scope as a script (`Result`, `bail!`, `json!`, `Value`, `read`, `Serialize`, all bundled crates by path), so a helper `fn` from a script works as it is: add `pub`. Do not list a crate in `crates` that the prelude bundles: the pack would get its own copy, whose types do not match the prelude's.
 - **Activate in scripts:** Pass `packs: ["my_helpers"]` to `boiler_run` (`--pack my_helpers` on CLI) or add `// boiler:pack my_helpers` at the top of the snippet.
 - **External crates.io guardrail:** Adding crates.io deps via MCP requires `BOILER_ALLOW_MCP_PACK_ADD=1` or user CLI approval (`boiler pack add <name> --crates "crate=ver"`). Export/install prebuilt `.tar.gz` wheels via `boiler pack export|install`.
 

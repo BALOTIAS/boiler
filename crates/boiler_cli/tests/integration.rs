@@ -1,6 +1,6 @@
 use serde_json::Value;
 use std::fs;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Read, Write};
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -6387,4 +6387,337 @@ fn test_doctor_names_a_file_that_a_stopped_mutate_left_changed() {
     ]);
     assert!(ok && text.contains("caught"), "{text}");
     assert_eq!(fs::read_to_string(&a).unwrap(), "one\n");
+}
+
+/// Run the CLI with `stdin`; returns (success, stdout + stderr).
+fn run_with_stdin(dir: &TempDir, args: &[&str], stdin: &str) -> (bool, String) {
+    let mut child = boiler_cmd(dir)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stdin.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    let text =
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    (out.status.success(), text)
+}
+
+#[test]
+fn test_edit_blocks_from_cli_and_mcp() {
+    let dir = TempDir::new("edit_blocks");
+    let js = dir.path().join("a.js");
+    let md = dir.path().join("b.md");
+    let js_text = "const a = `x ${y} \"q\"`;\nkeep();\ndrop();\nv(1); v(2);\n";
+    fs::write(&js, js_text).unwrap();
+    fs::write(&md, "Title\n=======\nold\n").unwrap();
+    let blocks = r#"
+a.js
+<<<<<<< SEARCH
+const a = `x ${y} "q"`;
+=======
+const a = `z ${y} 'q' \n`;
+const b = 1;
+>>>>>>> REPLACE
+
+<<<<<<< SEARCH
+drop();
+=======
+>>>>>>> REPLACE
+
+<<<<<<< SEARCH regex count=2
+v\((\d)\)
+=======
+w($1)
+>>>>>>> REPLACE
+
+b.md
+<<<<<<<<< SEARCH
+Title
+=======
+old
+=========
+Title
+=======
+new
+>>>>>>>>> REPLACE
+"#;
+    let edited = "const a = `z ${y} 'q' \\n`;\nconst b = 1;\nkeep();\nw(1); w(2);\n";
+    let (ok, text) = run_with_stdin(&dir, &["edit", "--dry-run"], blocks);
+    assert!(
+        ok && text.contains("would edit a.js (3), b.md (1)"),
+        "{text}"
+    );
+    assert_eq!(fs::read_to_string(&js).unwrap(), js_text);
+    let (ok, text) = run_with_stdin(&dir, &["edit"], blocks);
+    assert!(ok && text.contains("[edited a.js (3), b.md (1)]"), "{text}");
+    assert_eq!(fs::read_to_string(&js).unwrap(), edited);
+    assert_eq!(fs::read_to_string(&md).unwrap(), "Title\n=======\nnew\n");
+
+    // All or nothing, and the second edit of the file is the one that is named.
+    let miss = "a.js\n<<<<<<< SEARCH\nkeep();\n=======\nkept();\n>>>>>>> REPLACE\n<<<<<<< SEARCH\nnope\n=======\n>>>>>>> REPLACE\n";
+    let (ok, text) = run_with_stdin(&dir, &["edit", "-"], miss);
+    assert!(!ok && text.contains("edit 2: found 0 matches"), "{text}");
+    assert_eq!(fs::read_to_string(&js).unwrap(), edited);
+
+    for (bad, want) in [
+        (
+            "<<<<<<< SEARCH\na\n=======\nb\n>>>>>>> REPLACE\n",
+            "line 1: no file path",
+        ),
+        (
+            "a.js\n<<<<<<< SEARCH\na\n=======\nb\n",
+            "line 2: this block has no",
+        ),
+        (
+            "a.js\n<<<<<<< SEARCH\na\n>>>>>>> REPLACE\n",
+            "line 2: this block has no",
+        ),
+        (
+            "a.js\n<<<<<<< SEARCH\na\n=======\nb\n=======\nc\n>>>>>>> REPLACE\n",
+            "line 6: a second `=======`",
+        ),
+        (
+            "a.js\n<<<<<<< SEARCH all\na\n=======\nb\n>>>>>>> REPLACE\n",
+            "line 2: unknown option `all`",
+        ),
+        ("a.js\n", "line 1: `a.js` has no block"),
+        (
+            "b.md\na.js\n<<<<<<< SEARCH\nkeep();\n=======\n>>>>>>> REPLACE\n",
+            "line 1: `b.md` has no block",
+        ),
+        ("", "no edit blocks"),
+    ] {
+        let (ok, text) = run_with_stdin(&dir, &["edit"], bad);
+        assert!(!ok && text.contains(want), "{bad:?} gave {text}");
+    }
+    assert_eq!(fs::read_to_string(&js).unwrap(), edited);
+
+    // MCP: the same text in one string, before `code`.
+    let block = "a.js\n<<<<<<< SEARCH\nkeep();\n=======\nkept(\"`\");\n>>>>>>> REPLACE\n";
+    let got = mcp_calls(
+        &dir,
+        &[(
+            "boiler_run",
+            serde_json::json!({"edit_blocks": block, "code": "print!(\"{}\", read(\"a.js\")?.contains(\"kept(\\\"`\\\")\"));"}),
+        )],
+    );
+    let text = result_text(&got[0]);
+    assert!(
+        text.contains("[edited a.js (1)]") && text.contains("true"),
+        "{text}"
+    );
+    let got = mcp_calls(
+        &dir,
+        &[(
+            "boiler_run",
+            serde_json::json!({"edit_blocks": "a.js\n", "code": "println!(\"ran\");"}),
+        )],
+    );
+    let text = result_text(&got[0]);
+    assert!(
+        text.contains("has no block") && !text.contains("ran"),
+        "{text}"
+    );
+}
+
+#[test]
+fn test_lines_source_on_the_cli() {
+    let dir = TempDir::new("lines_source");
+    fs::create_dir_all(dir.path().join("src")).unwrap();
+    fs::write(dir.path().join("src/a.ts"), "one\n\n  two TODO\n").unwrap();
+    fs::write(dir.path().join("src/b.ts"), "TODO\n").unwrap();
+    let sql = "SELECT path || ':' || line_no || ':' || line AS hit FROM src WHERE line REGEXP 'TODO' ORDER BY 1";
+    let out = boiler_cmd(&dir)
+        .args(["mem", "sql", "--load", "lines:src/*.ts", sql])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        text.contains("src/a.ts:3:  two TODO") && text.contains("src/b.ts:1:TODO"),
+        "{text} {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn test_docs_and_info_find_commands() {
+    let dir = TempDir::new("docs_commands");
+    for q in ["pack", "boiler pack", "PACK"] {
+        let out = boiler_cmd(&dir).args(["docs", q]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            text.contains("boiler pack") && text.contains("extend"),
+            "{q}: {text}"
+        );
+    }
+    let got = mcp_calls(
+        &dir,
+        &[("boiler_info", serde_json::json!({"query": "pack"}))],
+    );
+    let text = result_text(&got[0]);
+    assert!(text.contains("boiler pack extend"), "{text}");
+}
+
+/// One HTTP request; returns the whole response as text.
+fn http(addr: &str, request: &str) -> String {
+    let mut s = std::net::TcpStream::connect(addr).unwrap();
+    s.write_all(request.as_bytes()).unwrap();
+    let mut out = Vec::new();
+    let _ = s.read_to_end(&mut out);
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[test]
+fn test_serve_static_files() {
+    let dir = TempDir::new("serve");
+    let site = dir.path().join("site");
+    fs::create_dir_all(site.join("docs")).unwrap();
+    fs::create_dir_all(site.join("files")).unwrap();
+    fs::write(site.join("index.html"), "<h1>home</h1>").unwrap();
+    fs::write(site.join("app.js"), "let a;").unwrap();
+    fs::write(site.join("docs/index.html"), "docs page").unwrap();
+    // Not a legal file name on Windows.
+    let _ = fs::write(site.join("files/x<y.txt"), "escaped");
+    fs::write(site.join("files/a b.txt"), "spaced").unwrap();
+    fs::write(dir.path().join("secret.txt"), "top secret").unwrap();
+
+    let mut child = boiler_cmd(&dir)
+        .args(["serve", "site", "--port", "0"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let addr = line
+        .split("http://")
+        .nth(1)
+        .and_then(|s| s.split('/').next())
+        .unwrap_or_else(|| panic!("no address in {line:?}"))
+        .to_string();
+    let get = |path: &str| {
+        http(
+            &addr,
+            &format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\n\r\n"),
+        )
+    };
+    let checks = std::panic::catch_unwind(|| {
+        let home = get("/?v=1");
+        assert!(home.starts_with("HTTP/1.1 200 "), "{home}");
+        assert!(
+            home.contains("Content-Type: text/html; charset=utf-8\r\n"),
+            "{home}"
+        );
+        assert!(home.contains("Cache-Control: no-store\r\n"), "{home}");
+        assert!(home.ends_with("\r\n\r\n<h1>home</h1>"), "{home}");
+        assert!(get("/app.js").contains("Content-Type: text/javascript"));
+        assert!(get("/files/a%20b.txt").ends_with("spaced"));
+        // A folder needs its slash, or relative links in its page point to the wrong place.
+        let redirect = get("/docs");
+        assert!(
+            redirect.starts_with("HTTP/1.1 301 ") && redirect.contains("Location: /docs/\r\n"),
+            "{redirect}"
+        );
+        assert!(get("/docs/").ends_with("docs page"));
+        assert!(get("/files/").contains("<a href=\"a%20b.txt\">a b.txt</a>"));
+        assert!(cfg!(windows) || get("/files/").contains("x&lt;y.txt"));
+        for bad in [
+            "/nope",
+            "/../secret.txt",
+            "/%2e%2e/secret.txt",
+            "/%00",
+            "/%zz",
+        ] {
+            let r = get(bad);
+            assert!(
+                r.starts_with("HTTP/1.1 404 ") && !r.contains("top secret"),
+                "{bad}: {r}"
+            );
+        }
+        let head = http(&addr, &format!("HEAD / HTTP/1.1\r\nHost: {addr}\r\n\r\n"));
+        assert!(
+            head.contains("Content-Length: 13\r\n") && head.ends_with("\r\n\r\n"),
+            "{head}"
+        );
+        let post = http(&addr, &format!("POST / HTTP/1.1\r\nHost: {addr}\r\n\r\n"));
+        assert!(post.starts_with("HTTP/1.1 405 "), "{post}");
+        // A web page that points its own domain at 127.0.0.1 must not read the files.
+        let rebind = http(&addr, "GET / HTTP/1.1\r\nHost: evil.example\r\n\r\n");
+        assert!(rebind.starts_with("HTTP/1.1 403 "), "{rebind}");
+    });
+    child.kill().unwrap();
+    child.wait().unwrap();
+    if let Err(e) = checks {
+        std::panic::resume_unwind(e);
+    }
+
+    let out = boiler_cmd(&dir)
+        .args(["serve", "missing"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("missing"));
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn test_doctor_names_mcp_servers_from_before_an_update() {
+    let dir = TempDir::new("stale_mcp");
+    let exe = dir.path().join("bin/boiler");
+    fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    let install = || {
+        let new = dir.path().join("bin/.new");
+        fs::copy(boiler_bin(), &new).unwrap();
+        fs::rename(&new, &exe).unwrap();
+    };
+    install();
+    let doctor = || {
+        let mut cmd = boiler_cmd(&dir);
+        let envs: Vec<_> = cmd
+            .get_envs()
+            .filter_map(|(k, v)| Some((k.to_owned(), v?.to_owned())))
+            .collect();
+        cmd = Command::new(&exe);
+        let out = cmd
+            .envs(envs)
+            .current_dir(dir.path())
+            .arg("doctor")
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let work = dir.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(2100));
+    let mut server = Command::new(&exe)
+        .arg("mcp")
+        .current_dir(&work)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let before = doctor();
+    std::thread::sleep(std::time::Duration::from_millis(2100));
+    install();
+    let after = doctor();
+    let pid = format!("pid {}", server.id());
+    server.kill().unwrap();
+    server.wait().unwrap();
+    assert!(!before.contains("older boiler"), "{before}");
+    assert!(
+        after.contains("older boiler") && after.contains(&pid) && after.contains("work"),
+        "{after}"
+    );
 }

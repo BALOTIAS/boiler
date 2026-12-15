@@ -10,7 +10,7 @@ fn esc(s: &str) -> String {
 /// Plain text for the page: code words in <code>, no dashes (a rule of `bundle-landing`).
 fn prose(s: &str) -> Result<String> {
     let code = regex_cached(
-        r"(^|[\s(])(--?[A-Za-z][\w-]*(?:=\w+)?|[A-Za-z_][\w.:]*\(\)|[\w.*]*\w(?:[@:_][\w.*]+)+(?:=\w+)?|(?:fs|text|pdf|docx|pptx|logs|env|git):\w*)",
+        r"(^|[\s(])(--?[A-Za-z][\w-]*(?:=\w+)?|[A-Za-z_][\w.:]*\(\)|[\w.*]*\w(?:[@:_][\w.*]+)+(?:=\w+)?|(?:fs|text|lines|pdf|docx|pptx|logs|env|git):\w*)",
     )?;
     let dash = regex_cached(r"\s+[-\x{2013}\x{2014}]+\s+")?;
     let mut out = String::new();

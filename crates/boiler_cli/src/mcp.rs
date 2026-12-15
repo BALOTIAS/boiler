@@ -1,3 +1,4 @@
+use crate::edits::{apply_file_edits, parse_blocks};
 use crate::packs::{
     add_pack, build_pack, list_packs, parse_crates_map_json, remove_pack, show_pack, CrateDepSpec,
     PackScope,
@@ -78,7 +79,7 @@ fn tools_schema_with_dynamic(dynamic: &[ToolMeta]) -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "code": { "type": "string", "description": "Statements." },
+                    "code": { "type": "string" },
                     "run_id": { "type": "string", "description": "Prior run ID (rN, ends each result, errors too) to rerun/patch." },
                     "patch": {
                         "type": "array",
@@ -89,8 +90,7 @@ fn tools_schema_with_dynamic(dynamic: &[ToolMeta]) -> Value {
                                 "new": { "type": "string" }
                             },
                             "required": ["old", "new"]
-                        },
-                        "description": "Edits applied to run_id."
+                        }
                     },
                     "edits": {
                         "type": "array",
@@ -107,8 +107,9 @@ fn tools_schema_with_dynamic(dynamic: &[ToolMeta]) -> Value {
                         },
                         "description": "File edits before `code` (then optional), all or none. `old` must match `count` times (default 1); `regex`: $1 in `new`."
                     },
+                    "edit_blocks": { "type": "string", "description": "`edits` as raw text: path line, <<<<<<< SEARCH [regex] [count=2], old, =======, new, >>>>>>> REPLACE." },
                     "release": { "type": "boolean", "description": "-O3 for >50MB." },
-                    "save_as": { "type": "string", "description": "Save as a reusable plate." },
+                    "save_as": { "type": "string" },
                     "save_scope": { "type": "string", "enum": ["local", "project", "global"] },
                     "save_description": { "type": "string" },
                     "save_tags": { "type": "array", "items": { "type": "string" } },
@@ -118,7 +119,7 @@ fn tools_schema_with_dynamic(dynamic: &[ToolMeta]) -> Value {
                     "compact": { "type": "boolean", "description": "Default: true." },
                     "stdin": { "type": "string" },
                     "args": { "type": "array", "items": { "type": "string" } },
-                    "packs": { "type": "array", "items": { "type": "string" }, "description": "boiler_pack names." },
+                    "packs": { "type": "array", "items": { "type": "string" } },
                     "lang": { "type": "string", "enum": ["rust", "python"] },
                     "py_packages": { "type": "array", "items": { "type": "string" } },
                     "read_only": { "type": "boolean" },
@@ -231,7 +232,7 @@ fn tools_schema_with_dynamic(dynamic: &[ToolMeta]) -> Value {
                     "sql": { "type": "string" },
                     "queries": { "type": "object", "additionalProperties": { "type": "string" }, "description": "{k: SELECT...}, run in order; errors per query." },
                     "flatten": { "type": "boolean", "description": "Flatten 1-col queries (default: true)." },
-                    "path": { "type": "string", "description": "File/dir/glob or fs:|text:|pdf:|docx:|env:|git: (xlsx@*=all sheets, json@a.b)." },
+                    "path": { "type": "string", "description": "File/dir/glob or fs:|text:|lines:|pdf:|docx:|env:|git: (xlsx@*=all sheets, json@a.b)." },
                     "table": { "type": "string" },
                     "sheet": { "type": "string" },
                     "filter_regex": { "type": "string", "description": "Parallel regex pre-filter." },
@@ -578,109 +579,27 @@ fn repeated_helper_note(code: &str, run_id: &str) -> Option<String> {
     ))
 }
 
-/// The regex crate replaces an unknown group such as `$this` or `$1px` with nothing, which would
-/// silently delete code. Reject it.
-fn check_group_refs(re: &regex::Regex, new: &str) -> Result<(), String> {
-    let refs = regex::Regex::new(r"\$(?:\$|\{([^}]*)\}|([0-9A-Za-z_]+))").unwrap();
-    for c in refs.captures_iter(new) {
-        let Some(name) = c.get(1).or(c.get(2)).map(|m| m.as_str()) else {
-            continue;
-        };
-        let known = match name.parse::<usize>() {
-            Ok(i) => i < re.captures_len(),
-            Err(_) => re.capture_names().flatten().any(|g| g == name),
-        };
-        if !known {
-            return Err(format!(
-                "`{}` in `new` is not a group of the regex. Write `$$` for a plain `$`, and `${{1}}` before a letter or digit. No file was changed.",
-                &c[0]
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// Apply `edits` of `boiler_run`: all of them, or none. Returns a line that names the files.
-fn apply_file_edits(edits: &[Value], dry_run: bool) -> Result<String, String> {
-    let mut files: Vec<(&str, String, usize)> = Vec::new();
-    for (i, e) in edits.iter().enumerate() {
-        let n = i + 1;
-        let field = |k: &str| {
-            e.get(k)
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| format!("edit {n}: missing string `{k}`"))
-        };
-        let (path, old, new) = (field("path")?, field("old")?, field("new")?);
-        if old.is_empty() {
-            return Err(format!("edit {n}: `old` is empty"));
-        }
-        let at = match files.iter().position(|f| f.0 == path) {
-            Some(at) => at,
-            None => {
-                let text = std::fs::read_to_string(path)
-                    .map_err(|err| format!("edit {n}: cannot read {path}: {err}"))?;
-                files.push((path, text, 0));
-                files.len() - 1
-            }
-        };
-        let want = match e.get("count") {
-            None | Some(Value::Null) => 1,
-            Some(v) => v
-                .as_u64()
-                .filter(|c| *c > 0)
-                .ok_or_else(|| format!("edit {n}: `count` must be a whole number above 0"))?,
-        };
-        let re = if e.get("regex").and_then(|v| v.as_bool()) == Some(true) {
-            let re = regex::Regex::new(old).map_err(|e| format!("edit {n}: invalid regex: {e}"))?;
-            check_group_refs(&re, new).map_err(|e| format!("edit {n}: {e}"))?;
-            Some(re)
-        } else {
-            None
-        };
-        let text = &mut files[at].1;
-        let found = match &re {
-            Some(re) => re.find_iter(text).count(),
-            None => text.matches(old).count(),
-        };
-        if found as u64 != want {
-            let start: String = old.chars().take(80).collect();
-            return Err(format!(
-                "edit {n}: found {found} matches in {path}, expected exactly {want}, for {start:?}. No file was changed."
-            ));
-        }
-        *text = match &re {
-            Some(re) => re.replace_all(text, new).into_owned(),
-            None => text.replace(old, new),
-        };
-        files[at].2 += 1;
-    }
-    let mut done = Vec::new();
-    for (path, text, count) in &files {
-        if !dry_run {
-            std::fs::write(path, text).map_err(|e| {
-                format!(
-                    "cannot write {path}: {e}. Written before: {}",
-                    done.join(", ")
-                )
-            })?;
-        }
-        done.push(format!("{path} ({count})"));
-    }
-    let verb = if dry_run { "would edit" } else { "edited" };
-    Ok(format!("[{verb} {}]", done.join(", ")))
-}
-
 fn handle_boiler_run(args: &Value, ctx: Option<&mut SessionContext>) -> (Value, bool) {
     let flag = |k: &str| args.get(k).and_then(|v| v.as_bool()) == Some(true);
-    let edits = args.get("edits").and_then(|v| v.as_array());
-    let Some(edits) = edits.filter(|e| !e.is_empty()) else {
-        return run_script(args, ctx);
+    let mut edits = match args.get("edits") {
+        Some(Value::Array(edits)) => edits.clone(),
+        _ => Vec::new(),
     };
+    let blocks = args.get("edit_blocks").and_then(|v| v.as_str());
+    if let Some(blocks) = blocks.filter(|b| !b.trim().is_empty()) {
+        match parse_blocks(blocks) {
+            Ok(more) => edits.extend(more),
+            Err(e) => return (tool_text_result(e, true), false),
+        }
+    }
+    if edits.is_empty() {
+        return run_script(args, ctx);
+    }
     if flag("read_only") {
         let text = "`edits` writes files, so it does not work with read_only".to_string();
         return (tool_text_result(text, true), false);
     }
-    let note = match apply_file_edits(edits, flag("dry_run")) {
+    let note = match apply_file_edits(&edits, flag("dry_run")) {
         Ok(note) => note,
         Err(e) => return (tool_text_result(e, true), false),
     };
@@ -1956,8 +1875,8 @@ fn handle_dynamic_tool(
 /// Injected into the client's system prompt via the `initialize` result.
 const MCP_INSTRUCTIONS: &str = "Use boiler instead of python3/node/bash scripts for file processing, repo audits, codemods, configs, JSON/CSV/YAML/TOML/HTML/XLSX/PDF, logs, stats, reports. Python (`lang=\"python\"`) only for PyPI/ML.\n\
 Look first: `boiler_mem(action=\"inspect\", path=\"f\")` shows fields, samples, counts, ranges, `action=\"load\"` SQL column names. Never guess column or field names; then use as few calls as possible. boiler output is authoritative. Relative paths resolve from the session working dir.\n\
-`boiler_run`: Rust statements (`fn`s allowed, `fn main` optional). In scope: json!, Value, Regex, Result, anyhow!, bail!, BTreeMap, HashMap, HashSet, Serialize/Deserialize, Itertools, rayon `.par_iter()`, all bundled crates by path. Fallible helpers need `?` (&str or PathBuf): read(p)?->String, write(p, s)?, append(p, s)?, write_json(p, &v)?, glob_files(\"src/**/*.rs\")?->Vec<PathBuf>, walk_repo(dir, &[\".rs\"]), json_file(p)?, jsonl_file(p)?->Vec<Value>, yaml_to_json(&s)?, toml_file(p)?, toml_set(&mut doc, \"a.b\", val, None)?, v.str_at(\"k\")/i64_at/f64_at/arr_at, regex_cached(pat)?, counter(iter), percentile(&xs, 99.0), xlsx_rows(p, sheet)?, pdf_text(p)?, sh(cmd)?, checks(&[cmd])? (pipefail, prints exit codes). Text edits (exact, regex): `edits`, no Rust. Fix errors via `run_id`+`patch`; reuse a script via `save_as`. More: `boiler_info(query=...)` or `boiler` skill.\n\
-`boiler_mem(action=\"sql\")`: `path` loads jsonl/csv/tsv/json(@key.path)/xlsx(@Sheet, @* all), fs:<dir>, text:<glob>, pdf:, docx:, env:, git:log|files as table named after file stem (`table` overrides; multi: `load=[{path, table}]`). SQL adds percentile(x, p), median, stddev, REGEXP, sha256, html_select/html_attr_all/html_count, FTS5 MATCH, ATTACH. `queries={k: \"SELECT ...\"}` runs in order (a failing one returns its error; others still run) + `out=\"report.json\"` writes a multi-query report (1-col->array; 1x1 `json(x)`/object/array->value). `action=\"inspect\"` surveys a dir.";
+`boiler_run`: Rust statements (`fn`s allowed, `fn main` optional). In scope: json!, Value, Regex, Result, anyhow!, bail!, BTreeMap, HashMap, HashSet, Serialize/Deserialize, Itertools, rayon `.par_iter()`, all bundled crates by path. Fallible helpers need `?` (&str or PathBuf): read(p)?->String, write(p, s)?, append(p, s)?, write_json(p, &v)?, glob_files(\"src/**/*.rs\")?->Vec<PathBuf>, walk_repo(dir, &[\".rs\"]), json_file(p)?, jsonl_file(p)?->Vec<Value>, yaml_to_json(&s)?, toml_file(p)?, toml_set(&mut doc, \"a.b\", val, None)?, v.str_at(\"k\")/i64_at/f64_at/arr_at, regex_cached(pat)?, counter(iter), percentile(&xs, 99.0), xlsx_rows(p, sheet)?, pdf_text(p)?, sh(cmd)?, checks(&[cmd])? (pipefail, prints exit codes). Text edits: `edits`, `edit_blocks`, no Rust. Fix errors via `run_id`+`patch`; reuse a script via `save_as`. More: `boiler_info(query=...)` or `boiler` skill.\n\
+`boiler_mem(action=\"sql\")`: `path` loads jsonl/csv/tsv/json(@key.path)/xlsx(@Sheet, @* all), fs:<dir>, text:<glob>, lines:<glob> (path, line_no, line), pdf:, docx:, env:, git:log|files as table named after file stem (`table` overrides; multi: `load=[{path, table}]`). SQL adds percentile(x, p), median, stddev, REGEXP, sha256, html_select/html_attr_all/html_count, FTS5 MATCH, ATTACH. `queries={k: \"SELECT ...\"}` runs in order + `out=\"report.json\"` writes a multi-query report (1-col->array; 1x1 `json(x)`/object/array->value). `action=\"inspect\"` surveys a dir.";
 
 fn dispatch_with_context(
     req: &Value,

@@ -3394,6 +3394,41 @@ fn mem_sql_load_text(table: &str, spec: &str) -> Result<usize> {
     )
 }
 
+/// One row per line, untrimmed and with blank lines, so that `line_no` can join neighbours.
+/// Binary files are skipped.
+fn mem_sql_load_lines(table: &str, spec: &str, filter_regex: Option<&str>) -> Result<usize> {
+    use rusqlite::types::Value as Sql;
+    let files = expand_sql_path_spec(spec)?;
+    let re = match filter_regex.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(pat) => Some(regex_cached(pat)?),
+        None => None,
+    };
+    let per_file: Result<Vec<Vec<Vec<Sql>>>> = files
+        .par_iter()
+        .map(|p| {
+            let text = read_text_auto(p)?;
+            if text.contains('\0') {
+                return Ok(Vec::new());
+            }
+            let path = p.to_string_lossy();
+            Ok(text
+                .lines()
+                .enumerate()
+                .filter(|(_, l)| re.as_ref().is_none_or(|re| re.is_match(l)))
+                .map(|(i, l)| {
+                    vec![
+                        Sql::Text(path.to_string()),
+                        Sql::Integer(i as i64 + 1),
+                        Sql::Text(l.to_string()),
+                    ]
+                })
+                .collect())
+        })
+        .collect();
+    let rows: Vec<Vec<Sql>> = per_file?.into_iter().flatten().collect();
+    bulk_insert_sqlite_rows(table, &["path", "line_no", "line"], &rows)
+}
+
 fn expand_doc_paths(spec: &str, dir_ext: Option<&str>) -> Result<Vec<PathBuf>> {
     let mut files = expand_sql_path_spec(spec)?;
     if let Some(ext) = dir_ext {
@@ -3631,7 +3666,7 @@ fn mem_sql_load_logs(table: &str, spec: &str, filter_regex: Option<&str>) -> Res
     )
 }
 
-/// Load a JSONL, NDJSON, CSV, TSV, Excel (`path.xlsx`, `path.xlsx@Sheet`, or `path.xlsx@*`), JSON (`path.json@nested.rows`), `git:[log|files] [git log args]`, `fs:<dir|glob>`, `text:<dir|glob>`, `pdf:<file|glob>`, `docx:<file|glob>`, `pptx:<file|glob>`, `logs:<file|glob>`, or `env:<file|glob>` source into a session SQLite table.
+/// Load a JSONL, NDJSON, CSV, TSV, Excel (`path.xlsx`, `path.xlsx@Sheet`, or `path.xlsx@*`), JSON (`path.json@nested.rows`), `git:[log|files] [git log args]`, `fs:<dir|glob>`, `text:<dir|glob>`, `lines:<dir|glob>`, `pdf:<file|glob>`, `docx:<file|glob>`, `pptx:<file|glob>`, `logs:<file|glob>`, or `env:<file|glob>` source into a session SQLite table.
 pub fn mem_sql_load_file(table: &str, path: impl AsRef<Path>) -> Result<usize> {
     validate_sql_ident(table)?;
     let raw = path.as_ref().to_string_lossy();
@@ -3640,6 +3675,9 @@ pub fn mem_sql_load_file(table: &str, path: impl AsRef<Path>) -> Result<usize> {
     }
     if let Some(spec) = raw.strip_prefix("text:") {
         return mem_sql_load_text(table, spec);
+    }
+    if let Some(spec) = raw.strip_prefix("lines:") {
+        return mem_sql_load_lines(table, spec, None);
     }
     if let Some(spec) = raw.strip_prefix("pdf:") {
         return mem_sql_load_pdf(table, spec);
@@ -3713,7 +3751,7 @@ fn load_file_with_opts(
 /// Every extension `load_file_with_opts` matches and every prefix `mem_sql_load_file` strips;
 /// `test_sql_load_sources_listed` fails when one is missing.
 const SQL_LOAD_SOURCES: &str =
-    "jsonl, ndjson, csv, tsv, xlsx, xls, ods, json, fs:, text:, pdf:, docx:, pptx:, logs:, env:, git:";
+    "jsonl, ndjson, csv, tsv, xlsx, xls, ods, json, fs:, text:, lines:, pdf:, docx:, pptx:, logs:, env:, git:";
 
 fn load_file_with_sheet(table: &str, path: &Path, sheet: Option<&str>) -> Result<usize> {
     load_file_with_opts(table, path, sheet, None)
@@ -3729,6 +3767,7 @@ pub fn derive_sql_table_name(path: &Path) -> String {
     let stripped = raw
         .strip_prefix("fs:")
         .or_else(|| raw.strip_prefix("text:"))
+        .or_else(|| raw.strip_prefix("lines:"))
         .or_else(|| raw.strip_prefix("pdf:"))
         .or_else(|| raw.strip_prefix("docx:"))
         .or_else(|| raw.strip_prefix("pptx:"))
@@ -3849,6 +3888,12 @@ pub fn mem_sql_load_cached_opts(
     }
     if let Some(spec) = raw_str.strip_prefix("text:") {
         let count = mem_sql_load_text(table, spec)?;
+        create_table_indexes(table, indexes)?;
+        let (_, cols) = with_mem_conn(|conn| sqlite_table_columns(conn, table))?;
+        return Ok((count, false, cols));
+    }
+    if let Some(spec) = raw_str.strip_prefix("lines:") {
+        let count = mem_sql_load_lines(table, spec, filter_norm)?;
         create_table_indexes(table, indexes)?;
         let (_, cols) = with_mem_conn(|conn| sqlite_table_columns(conn, table))?;
         return Ok((count, false, cols));
@@ -8756,6 +8801,27 @@ mod tests {
         assert_eq!(a_rows[1].i64_at("img_width"), 16);
         assert_eq!(a_rows[1].i64_at("img_height"), 12);
         assert!(a_rows[1].i64_at("gzip_bytes") > 0);
+
+        // `lines:` gives one row per line, keeps blank lines and indentation, and skips binary files.
+        write(
+            assets_dir.join("util.js"),
+            b"// TODO one\n\n  let a; // TODO two\n",
+        )
+        .unwrap();
+        let spec = format!("lines:{}", assets_dir.display());
+        assert_eq!(derive_sql_table_name(Path::new(&spec)), "assets");
+        assert_eq!(mem_sql_load_file("code_lines", &spec).unwrap(), 4);
+        let todo = mem_sql_query(
+            "SELECT path, line_no, line FROM code_lines WHERE line REGEXP 'TODO' ORDER BY line_no",
+        )
+        .unwrap();
+        assert_eq!(todo.len(), 2);
+        assert!(todo[1].str_at("path").ends_with("util.js"));
+        assert_eq!(todo[1].i64_at("line_no"), 3);
+        assert_eq!(todo[1].str_at("line"), "  let a; // TODO two");
+        let (kept, _, cols) =
+            mem_sql_load_cached_opts("code_todo", &spec, None, Some("TODO"), &[]).unwrap();
+        assert_eq!((kept, cols.join(",")), (2, "path,line_no,line".to_string()));
 
         let glob_pages = format!("text:{}/*.html", pages_dir.display());
         assert_eq!(mem_sql_load_file("site_pages", &glob_pages).unwrap(), 2);

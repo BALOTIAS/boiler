@@ -87,6 +87,24 @@ When the old or new text has quotes or backslashes, send it as `edits` next to `
 {"path": "a.js", "regex": true, "count": 5, "old": "old\\((\\w+)\\)", "new": "renamed(${1}, true)"}
 ```
 
+For long text or text with many quotes, `edit_blocks` takes the same edits as one raw string, with no JSON escapes. In a shell, `boiler edit <<'EOF'` reads the same format:
+
+```
+src/app.js
+<<<<<<< SEARCH
+const a = `x ${y}`;
+=======
+const a = `z ${y}`;
+>>>>>>> REPLACE
+<<<<<<< SEARCH regex count=2
+old\((\w+)\)
+=======
+renamed($1)
+>>>>>>> REPLACE
+```
+
+A block without a path line uses the file of the block before it. An empty new part removes whole lines. If the text itself has a line of seven `=`, write all three markers of that block longer, with the same length.
+
 `sh`, `sh_strict`, `checks` and `mutate` (one run of the command per edit, plus one) wait as long as the run's `timeout_secs` (default 30): raise it for a slow command. A subagent does not use boiler unless its brief says so; paste this line into the brief: "Use the boiler MCP tools (`boiler_run`, `boiler_mem`) for scripts, file edits and data questions, not python3, node or jq."
 
 ## SQL with no compile (`boiler_mem` / `boiler mem sql`)
@@ -96,7 +114,8 @@ When the old or new text has quotes or backslashes, send it as `edits` next to `
   - `file.json@key.path` -> one row per item below the path; arrays on the way are flattened and a row inherits the scalar fields of its parents (`eslint.json@messages` gives `filePath, ruleId, line, ...`). A file with several JSON values back to back loads as one table.
   - `git:log [git log args]` -> `(hash, date, author, email, subject, merge, files, insertions, deletions)`, table `git_log` | `git:files [args]` -> `(hash, date, author, path, insertions, deletions)`, table `git_files`. Authors follow `.mailmap`. Example: `path="git:log --since=2026-01-01"`, `SELECT author, COUNT(*) FROM git_log GROUP BY 1`.
   - `fs:<dir|glob>` -> `(path, name, ext, raw_bytes, gzip_bytes, sha256, img_width, img_height)`
-  - `text:<dir|glob>` -> `(path, name, ext, bytes, lines, content)`
+  - `text:<dir|glob>` -> `(path, name, ext, bytes, lines, content)`, one row per file
+  - `lines:<dir|glob>` -> `(path, line_no, line)`, one row per line, to search many files: `path="lines:src/**/*.ts", table="src"`, `SELECT path, line_no, line FROM src WHERE line REGEXP 'TODO'`
   - `pdf:<file|glob>` -> `(path, name, pages, bytes, content)` | `pptx:` -> `(path, name, slides, bytes, content, notes)` | `docx:` -> `(path, name, bytes, content)` | `logs:` -> parsed Nginx/JSON/Syslog | `env:` -> `(path, name, key, value)`
   - `filter_regex` pre-filters lines in parallel; `index=["col"]` adds indexes.
 - Functions: `percentile(x, p)`, `percentile_nearest`, `median`, `stddev`, `stddev_pop`, `x REGEXP 'pat'`, `sha256(x)`, `html_select(html, css)`, `html_select_all`, `html_attr(html, css, attr)`, `html_attr_all` (JSON arrays: iterate with `json_each`), `html_count(html, css)`.

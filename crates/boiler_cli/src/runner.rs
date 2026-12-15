@@ -475,6 +475,7 @@ pub fn check_safety_policy(code: &str, read_only: bool, no_net: bool, dry_run: b
             "sh_lines(",
             "sh_strict(",
             "checks(",
+            "mutate(",
             "with_temp_file(",
             "cmd(",
             "cmd_status(",
@@ -1254,6 +1255,63 @@ pub fn truncation_log_path(text: &str) -> Option<&str> {
     })
 }
 
+/// The message for a script that was killed after its timeout. It first restores the files that
+/// `mutate` had changed, because the killed script could not do that.
+pub fn timeout_message(timeout_secs: u64) -> String {
+    let mut msg = format!("boiler: timed out after {timeout_secs}s");
+    for entry in fs::read_dir(".boiler_cache/mutate")
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        if let Some(line) = restore_mutation(&entry.path()) {
+            msg.push_str("\nboiler: ");
+            msg.push_str(&line);
+        }
+    }
+    msg
+}
+
+/// Restore one file from its `mutate` journal. `None` when a live run still owns the journal or it
+/// is not readable. A file that changed since then stays as it is.
+fn restore_mutation(journal: &Path) -> Option<String> {
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(journal)
+        .ok()?;
+    // The system drops the lock of a killed process a moment after the kill.
+    let mut tries = 0;
+    while file.try_lock().is_err() {
+        tries += 1;
+        if tries > 20 {
+            return None;
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    let mut raw = String::new();
+    file.read_to_string(&mut raw).ok()?;
+    let entry: Value = serde_json::from_str(&raw).ok()?;
+    let field = |k: &str| entry.get(k).and_then(|v| v.as_str());
+    let (path, original, mutant) = (field("path")?, field("original")?, field("mutant")?);
+    let now = fs::read_to_string(path).ok();
+    if now.as_deref() == Some(mutant) {
+        if let Err(e) = fs::write(path, original) {
+            return Some(format!(
+                "cannot restore {path}: {e}. The original text is in {}",
+                journal.display()
+            ));
+        }
+    } else if now.as_deref() != Some(original) {
+        return Some(format!(
+            "{path} changed after `mutate`, so it stays as it is. The original text is in {}",
+            journal.display()
+        ));
+    }
+    let _ = fs::remove_file(journal);
+    Some(format!("restored {path} after `mutate`"))
+}
+
 fn wait_with_timeout(mut child: Child, timeout_secs: u64) -> Result<(i32, bool)> {
     if timeout_secs == 0 {
         let status = child.wait()?;
@@ -1362,7 +1420,7 @@ pub fn execute_binary_with_env(
             let _ = h.join();
         }
         if timed_out {
-            eprintln!("boiler: timed out after {timeout_secs}s");
+            eprintln!("{}", timeout_message(timeout_secs));
         }
         return Ok((code, timed_out, String::new(), String::new()));
     }
@@ -1394,7 +1452,7 @@ pub fn execute_binary_with_env(
             if !stderr_s.is_empty() && !stderr_s.ends_with('\n') {
                 stderr_s.push('\n');
             }
-            stderr_s.push_str(&format!("boiler: timed out after {timeout_secs}s"));
+            stderr_s.push_str(&timeout_message(timeout_secs));
         }
         return Ok((
             code,
@@ -1407,7 +1465,7 @@ pub fn execute_binary_with_env(
     let _ = std::io::stdout().write_all(&out_bytes);
     let _ = std::io::stderr().write_all(&err_bytes);
     if timed_out {
-        eprintln!("boiler: timed out after {timeout_secs}s");
+        eprintln!("{}", timeout_message(timeout_secs));
     }
     Ok((code, timed_out, String::new(), String::new()))
 }
@@ -2021,7 +2079,7 @@ pub fn run_python_snippet(
             if !stderr_s.is_empty() && !stderr_s.ends_with('\n') {
                 stderr_s.push('\n');
             }
-            stderr_s.push_str(&format!("boiler: timed out after {timeout_secs}s"));
+            stderr_s.push_str(&timeout_message(timeout_secs));
         }
         return Ok(RunResult {
             exit_code: code,
@@ -2041,7 +2099,7 @@ pub fn run_python_snippet(
     let _ = std::io::stdout().write_all(&out_bytes);
     let _ = std::io::stderr().write_all(&err_bytes);
     if timed_out {
-        eprintln!("boiler: timed out after {timeout_secs}s");
+        eprintln!("{}", timeout_message(timeout_secs));
     }
     Ok(RunResult {
         exit_code: code,

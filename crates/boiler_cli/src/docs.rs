@@ -168,6 +168,7 @@ pub const BUNDLED_HELPERS: &[&str] = &[
     "cmd_compact",
     "sh_strict",
     "checks",
+    "mutate",
     "replace_once",
     "edit_file",
     "append",
@@ -1025,6 +1026,13 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
         signature: "checks(&[cmd]) -> Result<()>",
         summary: "Run every shell command with pipefail and print one line per command (ok or FAIL, exit code, time) plus its last output lines. All commands run; the result is an error if one failed, so a later step such as a commit does not run.",
         example: r#"edit_file("src/a.rs", &[("old", "new")])?; checks(&["cargo fmt --check", "cargo test -q 2>&1"])?; sh("git commit -qam 'fix a'")?;"#,
+    },
+    DocEntry {
+        category: "File, Repo & Mmap",
+        name: "mutate",
+        signature: "mutate(cmd, &[(path, from, to)]) -> Result<()>",
+        summary: "Show that a test notices a change: apply each edit alone (from must match exactly once), run cmd, restore the file. Prints caught when cmd fails and MISSED when it still passes; an edit that was missed is an error. cmd must pass before any edit. Files are restored also after a panic or a timeout. cmd runs once more than there are edits, so raise timeout_secs (default 30) for a slow test.",
+        example: r#"mutate("vendor/bin/pest --filter Total 2>&1", &[("app/Total.php", "$a + $b", "$a - $b"), ("app/Total.php", "> 0", ">= 0")])?;"#,
     },
     DocEntry {
         category: "File, Repo & Mmap",
@@ -1892,7 +1900,7 @@ mod tests {
     #[test]
     fn test_bundled_crate_count() {
         assert_eq!(BUNDLED_CRATES.len(), 74);
-        assert_eq!(BUNDLED_HELPERS.len(), 186);
+        assert_eq!(BUNDLED_HELPERS.len(), 187);
     }
 
     #[test]

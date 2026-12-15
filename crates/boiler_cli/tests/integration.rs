@@ -1210,7 +1210,7 @@ fn test_cli_version_info_json_and_docs() {
     let parsed: Value = serde_json::from_slice(&info_json.stdout).unwrap();
     assert_eq!(parsed["boiler_version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(parsed["crates"].as_array().unwrap().len(), 74);
-    assert_eq!(parsed["helpers"].as_array().unwrap().len(), 186);
+    assert_eq!(parsed["helpers"].as_array().unwrap().len(), 187);
 
     let docs_all = boiler_cmd(&dir).arg("docs").output().unwrap();
     assert!(docs_all.status.success());
@@ -3968,7 +3968,7 @@ fn test_mcp_token_cuts_row_cap_and_info_query() {
         "expected compact boiler_info JSON"
     );
     let full_info: Value = serde_json::from_str(full_info_txt).unwrap();
-    assert_eq!(full_info["helpers"].as_array().unwrap().len(), 186);
+    assert_eq!(full_info["helpers"].as_array().unwrap().len(), 187);
     let filt_info_txt = resps[3]["result"]["content"][0]["text"].as_str().unwrap();
     assert!(
         filt_info_txt.contains("sqlite_open(path) -> Result<rusqlite::Connection>  // ")
@@ -6317,4 +6317,38 @@ fn test_mcp_run_edits_with_regex_and_count() {
     assert_eq!(out[4], "[edited a.md (3)]");
     assert_eq!(out[5], "[edited a.md (1)]");
     assert_eq!(fs::read_to_string(&a).unwrap(), "- $1 A1\n- $1 B2\nblock\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn test_mutate_restores_the_file_after_a_timeout() {
+    let dir = TempDir::new("mutate_timeout");
+    let a = dir.path().join("a.txt");
+    fs::write(&a, "one\n").unwrap();
+    // The command is fast on the original file and slow on the changed one.
+    let code = r#"mutate("grep -q one a.txt || sleep 4", &[("a.txt", "one", "1")])?;"#;
+    let out = boiler_cmd(&dir)
+        .args(["run", "--timeout", "1", "-e", code])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("timed out after 1s") && err.contains("restored"),
+        "{err}"
+    );
+    assert_eq!(fs::read_to_string(&a).unwrap(), "one\n");
+
+    let res = mcp_calls(
+        &dir,
+        &[(
+            "boiler_run",
+            serde_json::json!({"code": code, "timeout_secs": 1}),
+        )],
+    );
+    let text = result_text(&res[0]);
+    assert!(
+        text.contains("timed out after 1s") && text.contains("restored"),
+        "{text}"
+    );
+    assert_eq!(fs::read_to_string(&a).unwrap(), "one\n");
 }

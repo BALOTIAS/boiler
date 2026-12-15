@@ -31,6 +31,7 @@ sh("...")? -> String | cmd("git", &["log", "-1"])? -> String | cmd_compact(...)?
 cmd_status("sh", &["-c", "grep x f"])? -> (exit_code, stdout, stderr)   // a failure is no error
 sh_strict("a | tail -2")?   // pipefail
 checks(&["cargo fmt --check", "npm test 2>&1"])?   // one line per command: ok/FAIL, exit code, last lines; Err if one failed
+mutate("npm test 2>&1", &[("src/a.js", "a + b", "a - b")])?   // per edit: apply, run, restore; caught/MISSED; Err if a test missed one
 with_temp_file(".mjs", &script, |p| sh(&format!("node {}", p.display())))?   // private file, always deleted
 // structured data & web
 json_file(p)? / json_str(s)? / summarize_json(&v) -> Value | jsonl_file(p)? -> Vec<Value>
@@ -86,7 +87,7 @@ When the old or new text has quotes or backslashes, send it as `edits` next to `
 {"path": "a.js", "regex": true, "count": 5, "old": "old\\((\\w+)\\)", "new": "renamed(${1}, true)"}
 ```
 
-`sh`, `sh_strict` and `checks` wait as long as the run's `timeout_secs` (default 30): raise it for a slow command. A subagent does not use boiler unless its brief says so; paste this line into the brief: "Use the boiler MCP tools (`boiler_run`, `boiler_mem`) for scripts, file edits and data questions, not python3, node or jq."
+`sh`, `sh_strict`, `checks` and `mutate` (one run of the command per edit, plus one) wait as long as the run's `timeout_secs` (default 30): raise it for a slow command. A subagent does not use boiler unless its brief says so; paste this line into the brief: "Use the boiler MCP tools (`boiler_run`, `boiler_mem`) for scripts, file edits and data questions, not python3, node or jq."
 
 ## SQL with no compile (`boiler_mem` / `boiler mem sql`)
 
@@ -123,4 +124,4 @@ boiler exec -- cargo test      # compact noisy CLI output when rtk is not instal
 - Saved plates & starter bundles (`plate` primary, `tool` alias): `boiler_plate(action="search", query=...)`; `boiler_run(save_as="name")` saves one; `boiler plate install <bundle>` installs `starter`, `repo`, `ops`, `data`, `security`, or `web`. A workspace's own plates become `boiler_user_*` tools, and its project upstreams and packs are used, only after a person runs `boiler trust` there; `boiler_plate(action="run")` works either way.
 - Named memory sessions: `boiler mem --session <name> ...` isolates SQLite/KV state across workflows (`boiler mem sessions` lists them).
 - Python only for PyPI/ML: `boiler_run(lang="python", py_packages=["numpy"])` or `boiler --py --with numpy`.
-- Full list (74 crates, 186 helpers), packs, and `mcp_call`: [references/helpers.md](references/helpers.md).
+- Full list (74 crates, 187 helpers), packs, and `mcp_call`: [references/helpers.md](references/helpers.md).

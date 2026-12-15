@@ -7,7 +7,7 @@
   <title>Boiler, local speed for everyday AI work</title>
   <meta name="description" content="Boiler gives your AI assistant ready tools for spreadsheets, PDFs, logs, and code, and shortens noisy build output. Runs on your machine. MIT licensed.">
   <meta property="og:title" content="Boiler, local speed for everyday AI work">
-  <meta property="og:description" content="Ready tools for spreadsheets, PDFs, logs, and code, shorter build and test output, and an MCP server with 74 crates and 184 helpers. Runs on your machine.">
+  <meta property="og:description" content="Ready tools for spreadsheets, PDFs, logs, and code, shorter build and test output, and an MCP server with 74 crates and 186 helpers. Runs on your machine.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://boiler.sh/">
   <meta property="og:image" content="https://boiler.sh/assets/og-image.png">
@@ -17,7 +17,7 @@
   <meta property="og:image:alt" content="Boiler, local speed for everyday AI work.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Boiler, local speed for everyday AI work">
-  <meta name="twitter:description" content="Ready tools for spreadsheets, PDFs, logs, and code, shorter build and test output, and an MCP server with 74 crates and 184 helpers. Runs on your machine.">
+  <meta name="twitter:description" content="Ready tools for spreadsheets, PDFs, logs, and code, shorter build and test output, and an MCP server with 74 crates and 186 helpers. Runs on your machine.">
   <meta name="twitter:image" content="https://boiler.sh/assets/og-image.png">
   <meta name="twitter:image:alt" content="Boiler, local speed for everyday AI work.">
   <link rel="icon" type="image/svg+xml" href="assets/logo.svg">
@@ -59,6 +59,8 @@
             <li><a href="#results">Results</a></li>
             <li><a href="#examples">Examples</a></li>
             <li><a href="#benchmarks">Benchmarks</a></li>
+            <li><a href="#commands">Commands</a></li>
+            <li><a href="#helpers">Helpers</a></li>
             <li><a href="#faq">FAQ</a></li>
             <li><a href="https://github.com/BALOTIAS/boiler" target="_blank" rel="noopener noreferrer">GitHub</a></li>
           </ul>
@@ -316,20 +318,15 @@ println!("{}", json!(top));</code></pre>
                 <p class="panel-summary"><code>boiler exec</code> and MCP <code>boiler_run</code> compact noisy compiler, git, and test output and keep the full log on disk. Inside a script, <code>cmd_compact</code> strips ANSI codes, progress lines, and repeats, and keeps no log. When <a class="prose-link" href="https://github.com/rtk-ai/rtk" target="_blank" rel="noopener noreferrer"><code>rtk</code></a> is installed, Boiler leaves the Claude Code Bash hook to rtk.</p>
                 <div class="code-wrap">
                   <div class="code-topbar">
-                    <span>compact_ci.sh &amp; cmd_compact</span>
+                    <span>In the shell</span>
                     <button type="button" class="copy-btn" data-copy-target="code-compact"><span class="copy-state" aria-live="polite">Copy</span></button>
                   </div>
-                  <pre class="code-block" tabindex="0"><code id="code-compact">// CLI: strip ANSI and spinner lines, drop passing test lines, keep failures
-// $ boiler exec -- cargo test -p boiler_cli --bin boiler
-// $ boiler exec -- git log -n 40
-// $ boiler exec -- uv run --with pytest pytest -v
-// $ boiler gain
-
-// Inside Boiler scripts (MCP boiler_run and boiler_plate compact by default).
-// cmd_compact strips ANSI, progress lines, and repeats; it keeps no log file.
-let log = cmd_compact("git", &amp;["log", "-n", "40"])?;
-println!("{log}");</code></pre>
-                  <pre class="heal-log" tabindex="0"><code data-no-highlight>$ boiler exec -- uv run --with pytest pytest -v
+                  <pre class="code-block" tabindex="0"><code id="code-compact" data-lang="sh"># Drops passing tests and progress lines, keeps failures and the summary
+boiler exec -- cargo test -p boiler_cli --bin boiler
+boiler exec -- git log -n 40
+boiler exec -- uv run --with pytest pytest -v
+boiler gain --since 24h   # what it saved</code></pre>
+                  <pre class="heal-log" tabindex="0"><code data-no-highlight><span class="hl-com">$</span> <span class="hl-fn">boiler</span> exec <span class="hl-ty">--</span> uv run <span class="hl-ty">--with</span> pytest pytest <span class="hl-ty">-v</span>
 <span class="heal-out">collecting ... collected 121 items
 
 [tests: 120 passed lines omitted]
@@ -347,6 +344,15 @@ E       assert (100 + 8) == 110
 test_bench.py:425: AssertionError</span>
 <span class="heal-out">(60 warning entries and the short summary kept, cut here for space)
 ================== 1 failed, 120 passed, 60 warnings in 0.03s ==================</span></code></pre>
+                </div>
+                <div class="code-wrap">
+                  <div class="code-topbar">
+                    <span>In a script: compact_log.boiler.rs</span>
+                    <button type="button" class="copy-btn" data-copy-target="code-compact-rs"><span class="copy-state" aria-live="polite">Copy</span></button>
+                  </div>
+                  <pre class="code-block" tabindex="0"><code id="code-compact-rs">// Removes color codes, progress lines and repeats; keeps no log file
+let log = cmd_compact("git", &amp;["log", "-n", "40"])?;
+println!("{log}");</code></pre>
                 </div>
                 <div class="timing-bars" aria-label="Fewer output bytes with boiler exec">
                   <div class="t-row is-win">
@@ -471,7 +477,7 @@ let count = 0;
 let _f = File::open("Cargo.toml")?;
 for i in 0..10 { count += i; }
 println!("sum={count}");</code></pre>
-                  <pre class="heal-log" tabindex="0"><code data-no-highlight>$ boiler run --read-only --no-net messy_first_draft.boiler.rs --timing
+                  <pre class="heal-log" tabindex="0"><code data-no-highlight><span class="hl-com">$</span> <span class="hl-fn">boiler</span> run <span class="hl-ty">--read-only --no-net</span> messy_first_draft.boiler.rs <span class="hl-ty">--timing</span>
 <span class="heal-out">sum=45</span>
 <span class="heal-fix">{"cache_hit":false,"healed":true,"compile_ms":292.28,"heal_ms":190.48,"exec_ms":397.92,"total_ms":883.78}</span></code></pre>
                 </div>
@@ -508,504 +514,644 @@ println!("median={}B p95={}B", stats["p50"], stats["p95"]);</code></pre>
     <!-- Band 6: White Benchmarks (ARIA Tabs #2) -->
     <section id="benchmarks" class="band band-white">
       <div class="container">
-        <h2 class="band-title">How we measured.</h2>
-        <p class="band-lead">The AI Agent Workflow tab comes from headless Claude Code 2.1.346 sessions on Fable with a development build of Boiler; the task fixtures and the harness are not in this repository. The other four tabs were measured on an Apple M4 with 10 cores running macOS 27.2.1, comparing Boiler 0.1.2 (Rust 1.100.1; the Output Compaction tab with a development build that adds unreleased fixes) with <a class="prose-link" href="https://bun.sh/" target="_blank" rel="noopener noreferrer">Bun 1.4.5</a>, <a class="prose-link" href="https://deno.com/" target="_blank" rel="noopener noreferrer">Deno 2.9.7</a>, Node.js v22.14.0, Python 3.11.6, <code>uv run</code> 0.11.23, and <code>cargo +nightly -Zscript</code> 1.102. Timings are medians; each table states its run count. The timing harness is not in this repository.</p>
+        <h2 class="band-title">How fast it is.</h2>
+        <p class="band-lead">Pick a topic. Orange bars are Boiler, gray bars are the alternatives, and the cases where Boiler loses are here too.</p>
 
         <div class="tabs-frame">
           <div class="tablist" id="bench-tablist" role="tablist" focusgroup="tablist nomemory" aria-label="Benchmark categories">
-            <button type="button" role="tab" id="tab-bench-agent" aria-selected="true" focusgroupstart>AI Agent Workflow</button>
-            <button type="button" role="tab" id="tab-bench-start" aria-selected="false">Snippet Start</button>
-            <button type="button" role="tab" id="tab-bench-files" aria-selected="false">Large Files</button>
-            <button type="button" role="tab" id="tab-bench-mcp" aria-selected="false">Warm MCP and SQL</button>
-            <button type="button" role="tab" id="tab-bench-compact" aria-selected="false">Output Compaction</button>
+            <button type="button" role="tab" id="tab-bench-agent" aria-selected="true" focusgroupstart>AI assistant</button>
+            <button type="button" role="tab" id="tab-bench-start" aria-selected="false">Start time</button>
+            <button type="button" role="tab" id="tab-bench-files" aria-selected="false">Large files</button>
+            <button type="button" role="tab" id="tab-bench-mcp" aria-selected="false">Repeated calls</button>
+            <button type="button" role="tab" id="tab-bench-compact" aria-selected="false">Shorter output</button>
           </div>
 
           <div class="panels-stack">
             <div role="tabpanel" id="panel-bench-agent" aria-labelledby="tab-bench-agent" tabindex="0">
               <div class="bench-stack">
-                <div tabindex="0" role="region" aria-labelledby="bench-tier-cap" class="table-wrapper">
-                  <table class="bench-table">
-                    <caption id="bench-tier-cap">Five tasks on Fable, five runs per arm <span class="row-sub">Headless Claude Code 2.1.346 with <code>claude-fable-5-2</code>, each task in its own session, arm order alternating. The Boiler arm had the MCP server and skill available; the prompts never mention Boiler. Costs are list price equivalents from the session logs.</span></caption>
-                    <thead>
-                      <tr>
-                        <th scope="col">Arm</th>
-                        <th scope="col">Wall time, median</th>
-                        <th scope="col">Output tokens</th>
-                        <th scope="col">Cost, mean</th>
-                        <th scope="col">With Boiler against vanilla</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <tr>
-                        <th scope="row">Vanilla</th>
-                        <td data-label="Wall time, median">245.1 s</td>
-                        <td data-label="Output tokens">26,963</td>
-                        <td data-label="Cost, mean">$2.76</td>
-                        <td data-label="With Boiler against vanilla">baseline</td>
-                      </tr>
-                      <tr>
-                        <th scope="row">With Boiler</th>
-                        <td data-label="Wall time, median">223.6 s</td>
-                        <td data-label="Output tokens">22,713</td>
-                        <td data-label="Cost, mean">$2.58</td>
-                        <td data-label="With Boiler against vanilla">9% less time, 16% fewer output tokens, 6.6% lower cost</td>
-                      </tr>
-                    </tbody>
-                  </table>
+                <div>
+                  <h3 class="bench-take">9% less time over five tasks.</h3>
+                  <p class="panel-summary">Claude Code did the same five tasks with Boiler and without it. Boiler was clearly faster on spreadsheets and logs, and level or slower on the other three. All five together took 223.6 s against 245.1 s and cost $2.58 against $2.76. Both sides passed all 36 checks in every run. Three further tasks and the notes on method are in the <a class="prose-link" href="https://github.com/BALOTIAS/boiler#ai-agent-workflow" target="_blank" rel="noopener noreferrer">README</a>.</p>
                 </div>
-
-                <div tabindex="0" role="region" aria-labelledby="bench-agent-cap" class="table-wrapper">
-                  <table class="bench-table">
-                    <caption id="bench-agent-cap">Per task, five runs per arm <span class="row-sub">Median wall time and mean cost. Every run of both arms passed all 36 rubric checks.</span></caption>
-                    <thead>
-                      <tr>
-                        <th scope="col">Task</th>
-                        <th scope="col">Vanilla wall time</th>
-                        <th scope="col">Vanilla cost</th>
-                        <th scope="col">With Boiler wall time</th>
-                        <th scope="col">With Boiler cost</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <tr>
-                        <th scope="row">Excel, PDF and CSV reconciliation</th>
-                        <td data-label="Vanilla wall time">50.7 s</td>
-                        <td data-label="Vanilla cost">$0.54</td>
-                        <td data-label="With Boiler wall time" class="num-win">36.8 s</td>
-                        <td data-label="With Boiler cost" class="num-win">$0.38</td>
-                      </tr>
-                      <tr>
-                        <th scope="row">Incident log triage <span class="row-sub">3 turns</span></th>
-                        <td data-label="Vanilla wall time">68.1 s</td>
-                        <td data-label="Vanilla cost">$0.69</td>
-                        <td data-label="With Boiler wall time" class="num-win">46.7 s</td>
-                        <td data-label="With Boiler cost" class="num-win">$0.53</td>
-                      </tr>
-                      <tr>
-                        <th scope="row">Config migration and anomaly stats</th>
-                        <td data-label="Vanilla wall time" class="num-win">49.6 s</td>
-                        <td data-label="Vanilla cost">$0.55</td>
-                        <td data-label="With Boiler wall time">52.0 s</td>
-                        <td data-label="With Boiler cost" class="num-win">$0.52</td>
-                      </tr>
-                      <tr>
-                        <th scope="row">Monorepo i18n and route audit <span class="row-sub">2 turns; Boiler used in 1 of 5 runs</span></th>
-                        <td data-label="Vanilla wall time" class="num-win">53.6 s</td>
-                        <td data-label="Vanilla cost" class="num-win">$0.68</td>
-                        <td data-label="With Boiler wall time">54.0 s</td>
-                        <td data-label="With Boiler cost">$0.79</td>
-                      </tr>
-                      <tr>
-                        <th scope="row">Static site SEO and asset gate</th>
-                        <td data-label="Vanilla wall time" class="num-win">25.5 s</td>
-                        <td data-label="Vanilla cost" class="num-win">$0.30</td>
-                        <td data-label="With Boiler wall time">34.9 s</td>
-                        <td data-label="With Boiler cost">$0.36</td>
-                      </tr>
-                    </tbody>
-                  </table>
+                <div class="bench-charts">
+                  <figure class="bench-chart is-wide">
+                    <figcaption>Time per task <span class="row-sub">Median of five runs each. Shorter is better.</span></figcaption>
+                    <div class="bench-pairs">
+                      <div>
+                        <h4>Excel, PDF and CSV reconciliation</h4>
+                        <div class="t-row"><span class="t-label">Without Boiler</span><span class="t-bar"><span style="width: 74.4%; background: var(--bar-base)"></span></span><span class="t-val">50.7 s</span></div>
+                        <div class="t-row is-win"><span class="t-label">With Boiler</span><span class="t-bar"><span style="width: 54.0%; background: var(--accent)"></span></span><span class="t-val">36.8 s</span></div>
+                      </div>
+                      <div>
+                        <h4>Incident log triage, 3 turns</h4>
+                        <div class="t-row"><span class="t-label">Without Boiler</span><span class="t-bar"><span style="width: 100.0%; background: var(--bar-base)"></span></span><span class="t-val">68.1 s</span></div>
+                        <div class="t-row is-win"><span class="t-label">With Boiler</span><span class="t-bar"><span style="width: 68.6%; background: var(--accent)"></span></span><span class="t-val">46.7 s</span></div>
+                      </div>
+                      <div>
+                        <h4>Config migration and statistics</h4>
+                        <div class="t-row is-win"><span class="t-label">Without Boiler</span><span class="t-bar"><span style="width: 72.8%; background: var(--bar-base)"></span></span><span class="t-val">49.6 s</span></div>
+                        <div class="t-row"><span class="t-label">With Boiler</span><span class="t-bar"><span style="width: 76.4%; background: var(--accent)"></span></span><span class="t-val">52.0 s</span></div>
+                      </div>
+                      <div>
+                        <h4>Monorepo audit, 2 turns</h4>
+                        <div class="t-row is-win"><span class="t-label">Without Boiler</span><span class="t-bar"><span style="width: 78.7%; background: var(--bar-base)"></span></span><span class="t-val">53.6 s</span></div>
+                        <div class="t-row"><span class="t-label">With Boiler</span><span class="t-bar"><span style="width: 79.3%; background: var(--accent)"></span></span><span class="t-val">54.0 s</span></div>
+                      </div>
+                      <div>
+                        <h4>Static site check</h4>
+                        <div class="t-row is-win"><span class="t-label">Without Boiler</span><span class="t-bar"><span style="width: 37.4%; background: var(--bar-base)"></span></span><span class="t-val">25.5 s</span></div>
+                        <div class="t-row"><span class="t-label">With Boiler</span><span class="t-bar"><span style="width: 51.2%; background: var(--accent)"></span></span><span class="t-val">34.9 s</span></div>
+                      </div>
+                    </div>
+                  </figure>
                 </div>
-
-                <p class="panel-summary">Each row is the median time and mean cost of five sessions per arm. Python on the test machine has no spreadsheet library, so the vanilla arm unpacked the xlsx file by hand, and Boiler read it directly. We ran three further tasks as well; every result and the notes on method are in the <a class="prose-link" href="https://github.com/BALOTIAS/boiler#ai-agent-workflow" target="_blank" rel="noopener noreferrer">README</a>.</p>
+                <details class="bench-more">
+                  <summary>All numbers in a table <span class="drawer-plus" aria-hidden="true">+</span></summary>
+                  <p class="row-sub">Orange marks the best value of a column.</p>
+                  <div tabindex="0" role="region" aria-labelledby="bench-tier-cap" class="table-wrapper">
+                    <table class="bench-table">
+                      <caption id="bench-tier-cap">Five tasks on Fable, five runs per arm <span class="row-sub">Headless Claude Code 2.1.346 with <code>claude-fable-5-2</code>, each task in its own session, arm order alternating. The Boiler arm had the MCP server and skill available; the prompts never mention Boiler. Costs are list price equivalents from the session logs.</span></caption>
+                      <thead>
+                        <tr>
+                          <th scope="col">Arm</th>
+                          <th scope="col">Wall time, median</th>
+                          <th scope="col">Output tokens</th>
+                          <th scope="col">Cost, mean</th>
+                          <th scope="col">With Boiler against vanilla</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr>
+                          <th scope="row">Vanilla</th>
+                          <td data-label="Wall time, median">245.1 s</td>
+                          <td data-label="Output tokens">26,963</td>
+                          <td data-label="Cost, mean">$2.76</td>
+                          <td data-label="With Boiler against vanilla">baseline</td>
+                        </tr>
+                        <tr>
+                          <th scope="row">With Boiler</th>
+                          <td data-label="Wall time, median">223.6 s</td>
+                          <td data-label="Output tokens">22,713</td>
+                          <td data-label="Cost, mean">$2.58</td>
+                          <td data-label="With Boiler against vanilla">9% less time, 16% fewer output tokens, 6.6% lower cost</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                  <div tabindex="0" role="region" aria-labelledby="bench-agent-cap" class="table-wrapper">
+                    <table class="bench-table">
+                      <caption id="bench-agent-cap">Per task, five runs per arm <span class="row-sub">Median wall time and mean cost. Every run of both arms passed all 36 rubric checks.</span></caption>
+                      <thead>
+                        <tr>
+                          <th scope="col">Task</th>
+                          <th scope="col">Vanilla wall time</th>
+                          <th scope="col">Vanilla cost</th>
+                          <th scope="col">With Boiler wall time</th>
+                          <th scope="col">With Boiler cost</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr>
+                          <th scope="row">Excel, PDF and CSV reconciliation</th>
+                          <td data-label="Vanilla wall time">50.7 s</td>
+                          <td data-label="Vanilla cost">$0.54</td>
+                          <td data-label="With Boiler wall time" class="num-win">36.8 s</td>
+                          <td data-label="With Boiler cost" class="num-win">$0.38</td>
+                        </tr>
+                        <tr>
+                          <th scope="row">Incident log triage <span class="row-sub">3 turns</span></th>
+                          <td data-label="Vanilla wall time">68.1 s</td>
+                          <td data-label="Vanilla cost">$0.69</td>
+                          <td data-label="With Boiler wall time" class="num-win">46.7 s</td>
+                          <td data-label="With Boiler cost" class="num-win">$0.53</td>
+                        </tr>
+                        <tr>
+                          <th scope="row">Config migration and anomaly stats</th>
+                          <td data-label="Vanilla wall time" class="num-win">49.6 s</td>
+                          <td data-label="Vanilla cost">$0.55</td>
+                          <td data-label="With Boiler wall time">52.0 s</td>
+                          <td data-label="With Boiler cost" class="num-win">$0.52</td>
+                        </tr>
+                        <tr>
+                          <th scope="row">Monorepo i18n and route audit <span class="row-sub">2 turns; Boiler used in 1 of 5 runs</span></th>
+                          <td data-label="Vanilla wall time" class="num-win">53.6 s</td>
+                          <td data-label="Vanilla cost" class="num-win">$0.68</td>
+                          <td data-label="With Boiler wall time">54.0 s</td>
+                          <td data-label="With Boiler cost">$0.79</td>
+                        </tr>
+                        <tr>
+                          <th scope="row">Static site SEO and asset gate</th>
+                          <td data-label="Vanilla wall time" class="num-win">25.5 s</td>
+                          <td data-label="Vanilla cost" class="num-win">$0.30</td>
+                          <td data-label="With Boiler wall time">34.9 s</td>
+                          <td data-label="With Boiler cost">$0.36</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </details>
               </div>
             </div>
 
             <div role="tabpanel" id="panel-bench-start" aria-labelledby="tab-bench-start" hidden="until-found">
               <div class="bench-stack">
-                <p class="panel-summary">With its daemon running, Boiler runs fresh Rust with crates about 4 to 5 times sooner than <code>cargo +nightly -Zscript</code>. When a library has never been downloaded it finishes in 133 ms, where Bun with an npm package, Deno, and <code>uv run</code> take 345 to 923 ms at the median. The tables list every runtime in each state.</p>
-
-                <div tabindex="0" role="region" aria-labelledby="bench-rt-new-cap" class="table-wrapper">
-                  <table class="bench-table">
-                    <caption id="bench-rt-new-cap">A snippet the runtime has never seen <span class="row-sub">Median wall clock of 20 runs, libraries already cached.</span></caption>
-                    <thead>
-                      <tr>
-                        <th scope="col">Runtime</th>
-                        <th scope="col">Hello</th>
-                        <th scope="col">Data task</th>
-                        <th scope="col">With a library</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <tr>
-                        <th scope="row">Boiler <span class="row-sub">Daemon running</span></th>
-                        <td data-label="Hello">63 ms</td>
-                        <td data-label="Data task">116 ms</td>
-                        <td data-label="With a library">122 ms</td>
-                      </tr>
-                      <tr>
-                        <th scope="row">Boiler <span class="row-sub">No daemon</span></th>
-                        <td data-label="Hello">289 ms</td>
-                        <td data-label="Data task">373 ms</td>
-                        <td data-label="With a library">380 ms</td>
-                      </tr>
-                      <tr>
-                        <th scope="row">Bun</th>
-                        <td data-label="Hello" class="num-win">6.9 ms</td>
-                        <td data-label="Data task" class="num-win">8.9 ms</td>
-                        <td data-label="With a library">93 ms</td>
-                      </tr>
-                      <tr>
-                        <th scope="row">Bun <span class="row-sub">Built in <code>Bun.YAML</code>, no library needed</span></th>
-                        <td data-label="Hello">n/a</td>
-                        <td data-label="Data task">n/a</td>
-                        <td data-label="With a library" class="num-win">12 ms</td>
-                      </tr>
-                      <tr>
-                        <th scope="row">Deno</th>
-                        <td data-label="Hello">12 ms</td>
-                        <td data-label="Data task">24 ms</td>
-                        <td data-label="With a library">134 ms</td>
-                      </tr>
-                      <tr>
-                        <th scope="row">Node.js</th>
-                        <td data-label="Hello">22 ms</td>
-                        <td data-label="Data task">23 ms</td>
-                        <td data-label="With a library">n/a</td>
-                      </tr>
-                      <tr>
-                        <th scope="row">Python 3.11</th>
-                        <td data-label="Hello">15 ms</td>
-                        <td data-label="Data task">19 ms</td>
-                        <td data-label="With a library">n/a</td>
-                      </tr>
-                      <tr>
-                        <th scope="row"><code>uv run</code></th>
-                        <td data-label="Hello">44 ms</td>
-                        <td data-label="Data task">38 ms</td>
-                        <td data-label="With a library">79 ms</td>
-                      </tr>
-                      <tr>
-                        <th scope="row"><code>cargo +nightly -Zscript</code> <span class="row-sub">Same file path each time</span></th>
-                        <td data-label="Hello">316 ms</td>
-                        <td data-label="Data task">453 ms</td>
-                        <td data-label="With a library">518 ms</td>
-                      </tr>
-                    </tbody>
-                  </table>
+                <div>
+                  <h3 class="bench-take">Ready first when a library is missing.</h3>
+                  <p class="panel-summary">Boiler brings its libraries along, so the first run does not wait for a download. Bun, Deno, Node.js, and Python start a small script sooner, because they do not compile it.</p>
                 </div>
-
-                <div tabindex="0" role="region" aria-labelledby="bench-rt-first-cap" class="table-wrapper">
-                  <table class="bench-table">
-                    <caption id="bench-rt-first-cap">First run that needs a library <span class="row-sub">Median and range of 10 runs with nothing cached. Boiler ships the library; the others download it, so their times depend on the network.</span></caption>
-                    <thead>
-                      <tr>
-                        <th scope="col">Runtime</th>
-                        <th scope="col">Median</th>
-                        <th scope="col">Range</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <tr>
-                        <th scope="row">Boiler <span class="row-sub">Daemon running</span></th>
-                        <td data-label="Median">133 ms</td>
-                        <td data-label="Range">132 to 136 ms</td>
-                      </tr>
-                      <tr>
-                        <th scope="row">Boiler <span class="row-sub">No daemon</span></th>
-                        <td data-label="Median">399 ms</td>
-                        <td data-label="Range">359 to 475 ms</td>
-                      </tr>
-                      <tr>
-                        <th scope="row">Bun <span class="row-sub">npm package</span></th>
-                        <td data-label="Median">345 ms</td>
-                        <td data-label="Range">298 to 1,012 ms</td>
-                      </tr>
-                      <tr>
-                        <th scope="row">Bun <span class="row-sub">Built in <code>Bun.YAML</code>, no library needed</span></th>
-                        <td data-label="Median" class="num-win">11 ms</td>
-                        <td data-label="Range">11 to 12 ms</td>
-                      </tr>
-                      <tr>
-                        <th scope="row">Deno</th>
-                        <td data-label="Median">472 ms</td>
-                        <td data-label="Range">396 to 563 ms</td>
-                      </tr>
-                      <tr>
-                        <th scope="row"><code>uv run</code></th>
-                        <td data-label="Median">923 ms</td>
-                        <td data-label="Range">751 to 1,477 ms</td>
-                      </tr>
-                      <tr>
-                        <th scope="row"><code>cargo +nightly -Zscript</code></th>
-                        <td data-label="Median">5,567 ms</td>
-                        <td data-label="Range">4,097 to 8,338 ms</td>
-                      </tr>
-                    </tbody>
-                  </table>
+                <div class="bench-charts">
+                  <figure class="bench-chart">
+                    <figcaption>First run that needs a library <span class="row-sub">Median of 10 runs, nothing cached. <code>cargo -Zscript</code> took 5,567 ms and is only in the table.</span></figcaption>
+                    <div class="t-row is-win"><span class="t-label">Boiler</span><span class="t-bar"><span style="width: 14.4%; background: var(--accent)"></span></span><span class="t-val">133 ms</span></div>
+                    <div class="t-row"><span class="t-label">Bun with npm</span><span class="t-bar"><span style="width: 37.4%; background: var(--bar-base)"></span></span><span class="t-val">345 ms</span></div>
+                    <div class="t-row"><span class="t-label">Deno</span><span class="t-bar"><span style="width: 51.1%; background: var(--bar-base)"></span></span><span class="t-val">472 ms</span></div>
+                    <div class="t-row"><span class="t-label">uv run</span><span class="t-bar"><span style="width: 100.0%; background: var(--bar-base)"></span></span><span class="t-val">923 ms</span></div>
+                  </figure>
+                  <figure class="bench-chart">
+                    <figcaption>A new hello script <span class="row-sub">Median of 20 runs. No library needed.</span></figcaption>
+                    <div class="t-row"><span class="t-label">Boiler</span><span class="t-bar"><span style="width: 100.0%; background: var(--accent)"></span></span><span class="t-val">63 ms</span></div>
+                    <div class="t-row is-win"><span class="t-label">Bun</span><span class="t-bar"><span style="width: 11.0%; background: var(--bar-base)"></span></span><span class="t-val">6.9 ms</span></div>
+                    <div class="t-row"><span class="t-label">Deno</span><span class="t-bar"><span style="width: 19.0%; background: var(--bar-base)"></span></span><span class="t-val">12 ms</span></div>
+                    <div class="t-row"><span class="t-label">Python</span><span class="t-bar"><span style="width: 23.8%; background: var(--bar-base)"></span></span><span class="t-val">15 ms</span></div>
+                  </figure>
                 </div>
-
-                <div tabindex="0" role="region" aria-labelledby="bench-rt-repeat-cap" class="table-wrapper">
-                  <table class="bench-table">
-                    <caption id="bench-rt-repeat-cap">The same snippet again, unchanged <span class="row-sub">Median wall clock of 20 runs.</span></caption>
-                    <thead>
-                      <tr>
-                        <th scope="col">Runtime</th>
-                        <th scope="col">Hello</th>
-                        <th scope="col">Data task</th>
-                        <th scope="col">With a library</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <tr>
-                        <th scope="row">Boiler <span class="row-sub">Daemon running</span></th>
-                        <td data-label="Hello">8.8 ms</td>
-                        <td data-label="Data task">11 ms</td>
-                        <td data-label="With a library">17 ms</td>
-                      </tr>
-                      <tr>
-                        <th scope="row">Bun</th>
-                        <td data-label="Hello" class="num-win">6.4 ms</td>
-                        <td data-label="Data task" class="num-win">8.7 ms</td>
-                        <td data-label="With a library">92 ms</td>
-                      </tr>
-                      <tr>
-                        <th scope="row">Bun <span class="row-sub">Built in <code>Bun.YAML</code></span></th>
-                        <td data-label="Hello">n/a</td>
-                        <td data-label="Data task">n/a</td>
-                        <td data-label="With a library" class="num-win">12 ms</td>
-                      </tr>
-                      <tr>
-                        <th scope="row">Deno</th>
-                        <td data-label="Hello">11 ms</td>
-                        <td data-label="Data task">23 ms</td>
-                        <td data-label="With a library">133 ms</td>
-                      </tr>
-                      <tr>
-                        <th scope="row">Node.js</th>
-                        <td data-label="Hello">20 ms</td>
-                        <td data-label="Data task">23 ms</td>
-                        <td data-label="With a library">n/a</td>
-                      </tr>
-                      <tr>
-                        <th scope="row">Python 3.11</th>
-                        <td data-label="Hello">12 ms</td>
-                        <td data-label="Data task">19 ms</td>
-                        <td data-label="With a library">n/a</td>
-                      </tr>
-                      <tr>
-                        <th scope="row"><code>uv run</code></th>
-                        <td data-label="Hello">20 ms</td>
-                        <td data-label="Data task">25 ms</td>
-                        <td data-label="With a library">79 ms</td>
-                      </tr>
-                      <tr>
-                        <th scope="row"><code>cargo +nightly -Zscript</code></th>
-                        <td data-label="Hello">18 ms</td>
-                        <td data-label="Data task">38 ms</td>
-                        <td data-label="With a library">77 ms</td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
+                <details class="bench-more">
+                  <summary>All numbers in a table <span class="drawer-plus" aria-hidden="true">+</span></summary>
+                  <p class="row-sub">Orange marks the best value of a column.</p>
+                  <div tabindex="0" role="region" aria-labelledby="bench-rt-new-cap" class="table-wrapper">
+                    <table class="bench-table">
+                      <caption id="bench-rt-new-cap">A snippet the runtime has never seen <span class="row-sub">Median wall clock of 20 runs, libraries already cached.</span></caption>
+                      <thead>
+                        <tr>
+                          <th scope="col">Runtime</th>
+                          <th scope="col">Hello</th>
+                          <th scope="col">Data task</th>
+                          <th scope="col">With a library</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr>
+                          <th scope="row">Boiler <span class="row-sub">Daemon running</span></th>
+                          <td data-label="Hello">63 ms</td>
+                          <td data-label="Data task">116 ms</td>
+                          <td data-label="With a library">122 ms</td>
+                        </tr>
+                        <tr>
+                          <th scope="row">Boiler <span class="row-sub">No daemon</span></th>
+                          <td data-label="Hello">289 ms</td>
+                          <td data-label="Data task">373 ms</td>
+                          <td data-label="With a library">380 ms</td>
+                        </tr>
+                        <tr>
+                          <th scope="row">Bun</th>
+                          <td data-label="Hello" class="num-win">6.9 ms</td>
+                          <td data-label="Data task" class="num-win">8.9 ms</td>
+                          <td data-label="With a library">93 ms</td>
+                        </tr>
+                        <tr>
+                          <th scope="row">Bun <span class="row-sub">Built in <code>Bun.YAML</code>, no library needed</span></th>
+                          <td data-label="Hello">n/a</td>
+                          <td data-label="Data task">n/a</td>
+                          <td data-label="With a library" class="num-win">12 ms</td>
+                        </tr>
+                        <tr>
+                          <th scope="row">Deno</th>
+                          <td data-label="Hello">12 ms</td>
+                          <td data-label="Data task">24 ms</td>
+                          <td data-label="With a library">134 ms</td>
+                        </tr>
+                        <tr>
+                          <th scope="row">Node.js</th>
+                          <td data-label="Hello">22 ms</td>
+                          <td data-label="Data task">23 ms</td>
+                          <td data-label="With a library">n/a</td>
+                        </tr>
+                        <tr>
+                          <th scope="row">Python 3.11</th>
+                          <td data-label="Hello">15 ms</td>
+                          <td data-label="Data task">19 ms</td>
+                          <td data-label="With a library">n/a</td>
+                        </tr>
+                        <tr>
+                          <th scope="row"><code>uv run</code></th>
+                          <td data-label="Hello">44 ms</td>
+                          <td data-label="Data task">38 ms</td>
+                          <td data-label="With a library">79 ms</td>
+                        </tr>
+                        <tr>
+                          <th scope="row"><code>cargo +nightly -Zscript</code> <span class="row-sub">Same file path each time</span></th>
+                          <td data-label="Hello">316 ms</td>
+                          <td data-label="Data task">453 ms</td>
+                          <td data-label="With a library">518 ms</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                  <div tabindex="0" role="region" aria-labelledby="bench-rt-first-cap" class="table-wrapper">
+                    <table class="bench-table">
+                      <caption id="bench-rt-first-cap">First run that needs a library <span class="row-sub">Median and range of 10 runs with nothing cached. Boiler ships the library; the others download it, so their times depend on the network.</span></caption>
+                      <thead>
+                        <tr>
+                          <th scope="col">Runtime</th>
+                          <th scope="col">Median</th>
+                          <th scope="col">Range</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr>
+                          <th scope="row">Boiler <span class="row-sub">Daemon running</span></th>
+                          <td data-label="Median">133 ms</td>
+                          <td data-label="Range">132 to 136 ms</td>
+                        </tr>
+                        <tr>
+                          <th scope="row">Boiler <span class="row-sub">No daemon</span></th>
+                          <td data-label="Median">399 ms</td>
+                          <td data-label="Range">359 to 475 ms</td>
+                        </tr>
+                        <tr>
+                          <th scope="row">Bun <span class="row-sub">npm package</span></th>
+                          <td data-label="Median">345 ms</td>
+                          <td data-label="Range">298 to 1,012 ms</td>
+                        </tr>
+                        <tr>
+                          <th scope="row">Bun <span class="row-sub">Built in <code>Bun.YAML</code>, no library needed</span></th>
+                          <td data-label="Median" class="num-win">11 ms</td>
+                          <td data-label="Range">11 to 12 ms</td>
+                        </tr>
+                        <tr>
+                          <th scope="row">Deno</th>
+                          <td data-label="Median">472 ms</td>
+                          <td data-label="Range">396 to 563 ms</td>
+                        </tr>
+                        <tr>
+                          <th scope="row"><code>uv run</code></th>
+                          <td data-label="Median">923 ms</td>
+                          <td data-label="Range">751 to 1,477 ms</td>
+                        </tr>
+                        <tr>
+                          <th scope="row"><code>cargo +nightly -Zscript</code></th>
+                          <td data-label="Median">5,567 ms</td>
+                          <td data-label="Range">4,097 to 8,338 ms</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                  <div tabindex="0" role="region" aria-labelledby="bench-rt-repeat-cap" class="table-wrapper">
+                    <table class="bench-table">
+                      <caption id="bench-rt-repeat-cap">The same snippet again, unchanged <span class="row-sub">Median wall clock of 20 runs.</span></caption>
+                      <thead>
+                        <tr>
+                          <th scope="col">Runtime</th>
+                          <th scope="col">Hello</th>
+                          <th scope="col">Data task</th>
+                          <th scope="col">With a library</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr>
+                          <th scope="row">Boiler <span class="row-sub">Daemon running</span></th>
+                          <td data-label="Hello">8.8 ms</td>
+                          <td data-label="Data task">11 ms</td>
+                          <td data-label="With a library">17 ms</td>
+                        </tr>
+                        <tr>
+                          <th scope="row">Bun</th>
+                          <td data-label="Hello" class="num-win">6.4 ms</td>
+                          <td data-label="Data task" class="num-win">8.7 ms</td>
+                          <td data-label="With a library">92 ms</td>
+                        </tr>
+                        <tr>
+                          <th scope="row">Bun <span class="row-sub">Built in <code>Bun.YAML</code></span></th>
+                          <td data-label="Hello">n/a</td>
+                          <td data-label="Data task">n/a</td>
+                          <td data-label="With a library" class="num-win">12 ms</td>
+                        </tr>
+                        <tr>
+                          <th scope="row">Deno</th>
+                          <td data-label="Hello">11 ms</td>
+                          <td data-label="Data task">23 ms</td>
+                          <td data-label="With a library">133 ms</td>
+                        </tr>
+                        <tr>
+                          <th scope="row">Node.js</th>
+                          <td data-label="Hello">20 ms</td>
+                          <td data-label="Data task">23 ms</td>
+                          <td data-label="With a library">n/a</td>
+                        </tr>
+                        <tr>
+                          <th scope="row">Python 3.11</th>
+                          <td data-label="Hello">12 ms</td>
+                          <td data-label="Data task">19 ms</td>
+                          <td data-label="With a library">n/a</td>
+                        </tr>
+                        <tr>
+                          <th scope="row"><code>uv run</code></th>
+                          <td data-label="Hello">20 ms</td>
+                          <td data-label="Data task">25 ms</td>
+                          <td data-label="With a library">79 ms</td>
+                        </tr>
+                        <tr>
+                          <th scope="row"><code>cargo +nightly -Zscript</code></th>
+                          <td data-label="Hello">18 ms</td>
+                          <td data-label="Data task">38 ms</td>
+                          <td data-label="With a library">77 ms</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </details>
               </div>
             </div>
 
             <div role="tabpanel" id="panel-bench-files" aria-labelledby="tab-bench-files" hidden="until-found">
               <div class="bench-stack">
-                <p class="panel-summary">With a cached release build on every core, Boiler is ahead on the three large workloads: about 4 times quicker than Bun on the 300 MiB log, about 3.7 times on the JSONL, and about 1.4 times on the file tree. The table also has one thread, the default debug build, and compile time included.</p>
-
-                <div tabindex="0" role="region" aria-labelledby="bench-rt-files-cap" class="table-wrapper">
-                  <table class="bench-table">
-                    <caption id="bench-rt-files-cap">Large files <span class="row-sub">Median wall clock of 15 runs. Boiler rows are cached <code>--release</code> builds on every core unless noted.</span></caption>
-                    <thead>
-                      <tr>
-                        <th scope="col">Runtime</th>
-                        <th scope="col">53 KiB JSON</th>
-                        <th scope="col">300 MiB log</th>
-                        <th scope="col">500k row JSONL</th>
-                        <th scope="col">5,000 file tree</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <tr>
-                        <th scope="row">Boiler <span class="row-sub">Cached release build, every core</span></th>
-                        <td data-label="53 KiB JSON">8.2 ms</td>
-                        <td data-label="300 MiB log" class="num-win">47 ms</td>
-                        <td data-label="500k row JSONL" class="num-win">134 ms</td>
-                        <td data-label="5,000 file tree" class="num-win">48 ms</td>
-                      </tr>
-                      <tr>
-                        <th scope="row">Boiler <span class="row-sub">Cached default debug build</span></th>
-                        <td data-label="53 KiB JSON">9.3 ms</td>
-                        <td data-label="300 MiB log">89 ms</td>
-                        <td data-label="500k row JSONL">609 ms</td>
-                        <td data-label="5,000 file tree">54 ms</td>
-                      </tr>
-                      <tr>
-                        <th scope="row">Boiler <span class="row-sub">Cached release build, one thread, no daemon</span></th>
-                        <td data-label="53 KiB JSON">12 ms</td>
-                        <td data-label="300 MiB log">141 ms</td>
-                        <td data-label="500k row JSONL">537 ms</td>
-                        <td data-label="5,000 file tree">75 ms</td>
-                      </tr>
-                      <tr>
-                        <th scope="row">Boiler <span class="row-sub">Compile included, <code>--no-cache --release</code></span></th>
-                        <td data-label="53 KiB JSON">190 ms</td>
-                        <td data-label="300 MiB log">453 ms</td>
-                        <td data-label="500k row JSONL">716 ms</td>
-                        <td data-label="5,000 file tree">512 ms</td>
-                      </tr>
-                      <tr>
-                        <th scope="row">Bun</th>
-                        <td data-label="53 KiB JSON" class="num-win">7.6 ms</td>
-                        <td data-label="300 MiB log">186 ms</td>
-                        <td data-label="500k row JSONL">496 ms</td>
-                        <td data-label="5,000 file tree">69 ms</td>
-                      </tr>
-                      <tr>
-                        <th scope="row">Deno</th>
-                        <td data-label="53 KiB JSON">21 ms</td>
-                        <td data-label="300 MiB log">546 ms</td>
-                        <td data-label="500k row JSONL">988 ms</td>
-                        <td data-label="5,000 file tree">192 ms</td>
-                      </tr>
-                      <tr>
-                        <th scope="row">Python 3.11</th>
-                        <td data-label="53 KiB JSON">17 ms</td>
-                        <td data-label="300 MiB log">375 ms</td>
-                        <td data-label="500k row JSONL">2,561 ms</td>
-                        <td data-label="5,000 file tree">105 ms</td>
-                      </tr>
-                    </tbody>
-                  </table>
+                <div>
+                  <h3 class="bench-take">About 4 times faster than Bun on a large log.</h3>
+                  <p class="panel-summary">Boiler reads large files on every processor core. These are cached release builds. The first run also compiles, which adds about 0.2 to 0.6 seconds, and the table has those times too.</p>
                 </div>
+                <div class="bench-charts">
+                  <figure class="bench-chart">
+                    <figcaption>300 MiB log <span class="row-sub">Median of 15 runs.</span></figcaption>
+                    <div class="t-row is-win"><span class="t-label">Boiler</span><span class="t-bar"><span style="width: 8.6%; background: var(--accent)"></span></span><span class="t-val">47 ms</span></div>
+                    <div class="t-row"><span class="t-label">Bun</span><span class="t-bar"><span style="width: 34.1%; background: var(--bar-base)"></span></span><span class="t-val">186 ms</span></div>
+                    <div class="t-row"><span class="t-label">Deno</span><span class="t-bar"><span style="width: 100.0%; background: var(--bar-base)"></span></span><span class="t-val">546 ms</span></div>
+                    <div class="t-row"><span class="t-label">Python</span><span class="t-bar"><span style="width: 68.7%; background: var(--bar-base)"></span></span><span class="t-val">375 ms</span></div>
+                  </figure>
+                  <figure class="bench-chart">
+                    <figcaption>JSONL with 500,000 rows <span class="row-sub">Median of 15 runs.</span></figcaption>
+                    <div class="t-row is-win"><span class="t-label">Boiler</span><span class="t-bar"><span style="width: 5.2%; background: var(--accent)"></span></span><span class="t-val">134 ms</span></div>
+                    <div class="t-row"><span class="t-label">Bun</span><span class="t-bar"><span style="width: 19.4%; background: var(--bar-base)"></span></span><span class="t-val">496 ms</span></div>
+                    <div class="t-row"><span class="t-label">Deno</span><span class="t-bar"><span style="width: 38.6%; background: var(--bar-base)"></span></span><span class="t-val">988 ms</span></div>
+                    <div class="t-row"><span class="t-label">Python</span><span class="t-bar"><span style="width: 100.0%; background: var(--bar-base)"></span></span><span class="t-val">2,561 ms</span></div>
+                  </figure>
+                  <figure class="bench-chart">
+                    <figcaption>Folder with 5,000 files <span class="row-sub">Median of 15 runs.</span></figcaption>
+                    <div class="t-row is-win"><span class="t-label">Boiler</span><span class="t-bar"><span style="width: 25.0%; background: var(--accent)"></span></span><span class="t-val">48 ms</span></div>
+                    <div class="t-row"><span class="t-label">Bun</span><span class="t-bar"><span style="width: 35.9%; background: var(--bar-base)"></span></span><span class="t-val">69 ms</span></div>
+                    <div class="t-row"><span class="t-label">Deno</span><span class="t-bar"><span style="width: 100.0%; background: var(--bar-base)"></span></span><span class="t-val">192 ms</span></div>
+                    <div class="t-row"><span class="t-label">Python</span><span class="t-bar"><span style="width: 54.7%; background: var(--bar-base)"></span></span><span class="t-val">105 ms</span></div>
+                  </figure>
+                  <figure class="bench-chart">
+                    <figcaption>Small JSON file, 53 KiB <span class="row-sub">Median of 15 runs. Bun is ahead here.</span></figcaption>
+                    <div class="t-row"><span class="t-label">Boiler</span><span class="t-bar"><span style="width: 39.0%; background: var(--accent)"></span></span><span class="t-val">8.2 ms</span></div>
+                    <div class="t-row is-win"><span class="t-label">Bun</span><span class="t-bar"><span style="width: 36.2%; background: var(--bar-base)"></span></span><span class="t-val">7.6 ms</span></div>
+                    <div class="t-row"><span class="t-label">Deno</span><span class="t-bar"><span style="width: 100.0%; background: var(--bar-base)"></span></span><span class="t-val">21 ms</span></div>
+                    <div class="t-row"><span class="t-label">Python</span><span class="t-bar"><span style="width: 81.0%; background: var(--bar-base)"></span></span><span class="t-val">17 ms</span></div>
+                  </figure>
+                </div>
+                <details class="bench-more">
+                  <summary>All numbers in a table <span class="drawer-plus" aria-hidden="true">+</span></summary>
+                  <p class="row-sub">Orange marks the best value of a column.</p>
+                  <div tabindex="0" role="region" aria-labelledby="bench-rt-files-cap" class="table-wrapper">
+                    <table class="bench-table">
+                      <caption id="bench-rt-files-cap">Large files <span class="row-sub">Median wall clock of 15 runs. Boiler rows are cached <code>--release</code> builds on every core unless noted.</span></caption>
+                      <thead>
+                        <tr>
+                          <th scope="col">Runtime</th>
+                          <th scope="col">53 KiB JSON</th>
+                          <th scope="col">300 MiB log</th>
+                          <th scope="col">500k row JSONL</th>
+                          <th scope="col">5,000 file tree</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr>
+                          <th scope="row">Boiler <span class="row-sub">Cached release build, every core</span></th>
+                          <td data-label="53 KiB JSON">8.2 ms</td>
+                          <td data-label="300 MiB log" class="num-win">47 ms</td>
+                          <td data-label="500k row JSONL" class="num-win">134 ms</td>
+                          <td data-label="5,000 file tree" class="num-win">48 ms</td>
+                        </tr>
+                        <tr>
+                          <th scope="row">Boiler <span class="row-sub">Cached default debug build</span></th>
+                          <td data-label="53 KiB JSON">9.3 ms</td>
+                          <td data-label="300 MiB log">89 ms</td>
+                          <td data-label="500k row JSONL">609 ms</td>
+                          <td data-label="5,000 file tree">54 ms</td>
+                        </tr>
+                        <tr>
+                          <th scope="row">Boiler <span class="row-sub">Cached release build, one thread, no daemon</span></th>
+                          <td data-label="53 KiB JSON">12 ms</td>
+                          <td data-label="300 MiB log">141 ms</td>
+                          <td data-label="500k row JSONL">537 ms</td>
+                          <td data-label="5,000 file tree">75 ms</td>
+                        </tr>
+                        <tr>
+                          <th scope="row">Boiler <span class="row-sub">Compile included, <code>--no-cache --release</code></span></th>
+                          <td data-label="53 KiB JSON">190 ms</td>
+                          <td data-label="300 MiB log">453 ms</td>
+                          <td data-label="500k row JSONL">716 ms</td>
+                          <td data-label="5,000 file tree">512 ms</td>
+                        </tr>
+                        <tr>
+                          <th scope="row">Bun</th>
+                          <td data-label="53 KiB JSON" class="num-win">7.6 ms</td>
+                          <td data-label="300 MiB log">186 ms</td>
+                          <td data-label="500k row JSONL">496 ms</td>
+                          <td data-label="5,000 file tree">69 ms</td>
+                        </tr>
+                        <tr>
+                          <th scope="row">Deno</th>
+                          <td data-label="53 KiB JSON">21 ms</td>
+                          <td data-label="300 MiB log">546 ms</td>
+                          <td data-label="500k row JSONL">988 ms</td>
+                          <td data-label="5,000 file tree">192 ms</td>
+                        </tr>
+                        <tr>
+                          <th scope="row">Python 3.11</th>
+                          <td data-label="53 KiB JSON">17 ms</td>
+                          <td data-label="300 MiB log">375 ms</td>
+                          <td data-label="500k row JSONL">2,561 ms</td>
+                          <td data-label="5,000 file tree">105 ms</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </details>
               </div>
             </div>
 
             <div role="tabpanel" id="panel-bench-mcp" aria-labelledby="tab-bench-mcp" hidden="until-found">
               <div class="bench-stack">
-                <p class="panel-summary">Over MCP a warm <code>boiler_run</code> call returns in 3.0 ms measured at the client, because no process starts; the tool itself reports 0.3 ms of execution. Through the CLI the same check takes 8.3 ms. A warm <code>boiler_mem</code> query over a 50,000 row CSV takes 18 ms against 57 ms for Python reading the file again. The first MCP call of a session takes 88 ms for <code>boiler_run</code> and 36 ms for <code>boiler_mem</code>.</p>
-
-                <div tabindex="0" role="region" aria-labelledby="bench-mcp-json-cap" class="table-wrapper">
-                  <table class="bench-table">
-                    <caption id="bench-mcp-json-cap">The 53 KiB JSON check, repeated <span class="row-sub">Median wall clock. Process rows start a new process each time; MCP rows are round trips measured by the client.</span></caption>
-                    <thead>
-                      <tr>
-                        <th scope="col">How it runs</th>
-                        <th scope="col">Median</th>
-                        <th scope="col">Runs</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <tr>
-                        <th scope="row">Python 3.11 <span class="row-sub">New process</span></th>
-                        <td data-label="Median">16 ms</td>
-                        <td data-label="Runs">30</td>
-                      </tr>
-                      <tr>
-                        <th scope="row">Bun <span class="row-sub">New process</span></th>
-                        <td data-label="Median">7.6 ms</td>
-                        <td data-label="Runs">30</td>
-                      </tr>
-                      <tr>
-                        <th scope="row"><code>boiler run</code> <span class="row-sub">New CLI process, cached, daemon running</span></th>
-                        <td data-label="Median">8.3 ms</td>
-                        <td data-label="Runs">30</td>
-                      </tr>
-                      <tr>
-                        <th scope="row"><code>boiler_run</code> over MCP, warm <span class="row-sub">No process starts; the tool reports 0.3 ms of execution</span></th>
-                        <td data-label="Median" class="num-win">3.0 ms</td>
-                        <td data-label="Runs">210</td>
-                      </tr>
-                      <tr>
-                        <th scope="row"><code>boiler_run</code> over MCP, first call <span class="row-sub">Starts the worker and compiles</span></th>
-                        <td data-label="Median">88 ms</td>
-                        <td data-label="Runs">10</td>
-                      </tr>
-                    </tbody>
-                  </table>
+                <div>
+                  <h3 class="bench-take">Repeated calls answer in 3 ms.</h3>
+                  <p class="panel-summary">Your assistant talks to Boiler over MCP, and Boiler keeps running between calls. So a repeated check starts no new process, and a loaded table is not read again. The first call of a session takes 88 ms for <code>boiler_run</code> and 36 ms for <code>boiler_mem</code>.</p>
                 </div>
-
-                <div tabindex="0" role="region" aria-labelledby="bench-mcp-sql-cap" class="table-wrapper">
-                  <table class="bench-table">
-                    <caption id="bench-mcp-sql-cap">SQL over a 50,000 row CSV <span class="row-sub">Group by region and product into 100 rows. Median wall clock.</span></caption>
-                    <thead>
-                      <tr>
-                        <th scope="col">How it runs</th>
-                        <th scope="col">Median</th>
-                        <th scope="col">Runs</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <tr>
-                        <th scope="row">Python 3.11 <span class="row-sub">New process, reads the CSV each time</span></th>
-                        <td data-label="Median">57 ms</td>
-                        <td data-label="Runs">30</td>
-                      </tr>
-                      <tr>
-                        <th scope="row"><code>boiler mem --session</code> <span class="row-sub">New CLI process, CSV loaded once beforehand</span></th>
-                        <td data-label="Median">32 ms</td>
-                        <td data-label="Runs">30</td>
-                      </tr>
-                      <tr>
-                        <th scope="row"><code>boiler_mem</code> over MCP, warm <span class="row-sub">CSV loaded once beforehand</span></th>
-                        <td data-label="Median" class="num-win">18 ms</td>
-                        <td data-label="Runs">210</td>
-                      </tr>
-                      <tr>
-                        <th scope="row"><code>boiler_mem</code> over MCP, first call <span class="row-sub">Starts the worker, loads the CSV, runs the query</span></th>
-                        <td data-label="Median">36 ms</td>
-                        <td data-label="Runs">10</td>
-                      </tr>
-                    </tbody>
-                  </table>
+                <div class="bench-charts">
+                  <figure class="bench-chart">
+                    <figcaption>The same JSON check again <span class="row-sub">Median of 30 process runs or 210 MCP calls.</span></figcaption>
+                    <div class="t-row is-win"><span class="t-label">Boiler over MCP</span><span class="t-bar"><span style="width: 18.8%; background: var(--accent)"></span></span><span class="t-val">3.0 ms</span></div>
+                    <div class="t-row"><span class="t-label">Boiler in the shell</span><span class="t-bar"><span style="width: 51.9%; background: var(--accent)"></span></span><span class="t-val">8.3 ms</span></div>
+                    <div class="t-row"><span class="t-label">Bun</span><span class="t-bar"><span style="width: 47.5%; background: var(--bar-base)"></span></span><span class="t-val">7.6 ms</span></div>
+                    <div class="t-row"><span class="t-label">Python</span><span class="t-bar"><span style="width: 100.0%; background: var(--bar-base)"></span></span><span class="t-val">16 ms</span></div>
+                  </figure>
+                  <figure class="bench-chart">
+                    <figcaption>One SQL question, 50,000 rows <span class="row-sub">Median of 30 process runs or 210 MCP calls.</span></figcaption>
+                    <div class="t-row is-win"><span class="t-label">Boiler over MCP</span><span class="t-bar"><span style="width: 31.6%; background: var(--accent)"></span></span><span class="t-val">18 ms</span></div>
+                    <div class="t-row"><span class="t-label">Boiler in the shell</span><span class="t-bar"><span style="width: 56.1%; background: var(--accent)"></span></span><span class="t-val">32 ms</span></div>
+                    <div class="t-row"><span class="t-label">Python</span><span class="t-bar"><span style="width: 100.0%; background: var(--bar-base)"></span></span><span class="t-val">57 ms</span></div>
+                  </figure>
                 </div>
+                <details class="bench-more">
+                  <summary>All numbers in a table <span class="drawer-plus" aria-hidden="true">+</span></summary>
+                  <p class="row-sub">Orange marks the best value of a column.</p>
+                  <div tabindex="0" role="region" aria-labelledby="bench-mcp-json-cap" class="table-wrapper">
+                    <table class="bench-table">
+                      <caption id="bench-mcp-json-cap">The 53 KiB JSON check, repeated <span class="row-sub">Median wall clock. Process rows start a new process each time; MCP rows are round trips measured by the client.</span></caption>
+                      <thead>
+                        <tr>
+                          <th scope="col">How it runs</th>
+                          <th scope="col">Median</th>
+                          <th scope="col">Runs</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr>
+                          <th scope="row">Python 3.11 <span class="row-sub">New process</span></th>
+                          <td data-label="Median">16 ms</td>
+                          <td data-label="Runs">30</td>
+                        </tr>
+                        <tr>
+                          <th scope="row">Bun <span class="row-sub">New process</span></th>
+                          <td data-label="Median">7.6 ms</td>
+                          <td data-label="Runs">30</td>
+                        </tr>
+                        <tr>
+                          <th scope="row"><code>boiler run</code> <span class="row-sub">New CLI process, cached, daemon running</span></th>
+                          <td data-label="Median">8.3 ms</td>
+                          <td data-label="Runs">30</td>
+                        </tr>
+                        <tr>
+                          <th scope="row"><code>boiler_run</code> over MCP, warm <span class="row-sub">No process starts; the tool reports 0.3 ms of execution</span></th>
+                          <td data-label="Median" class="num-win">3.0 ms</td>
+                          <td data-label="Runs">210</td>
+                        </tr>
+                        <tr>
+                          <th scope="row"><code>boiler_run</code> over MCP, first call <span class="row-sub">Starts the worker and compiles</span></th>
+                          <td data-label="Median">88 ms</td>
+                          <td data-label="Runs">10</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                  <div tabindex="0" role="region" aria-labelledby="bench-mcp-sql-cap" class="table-wrapper">
+                    <table class="bench-table">
+                      <caption id="bench-mcp-sql-cap">SQL over a 50,000 row CSV <span class="row-sub">Group by region and product into 100 rows. Median wall clock.</span></caption>
+                      <thead>
+                        <tr>
+                          <th scope="col">How it runs</th>
+                          <th scope="col">Median</th>
+                          <th scope="col">Runs</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr>
+                          <th scope="row">Python 3.11 <span class="row-sub">New process, reads the CSV each time</span></th>
+                          <td data-label="Median">57 ms</td>
+                          <td data-label="Runs">30</td>
+                        </tr>
+                        <tr>
+                          <th scope="row"><code>boiler mem --session</code> <span class="row-sub">New CLI process, CSV loaded once beforehand</span></th>
+                          <td data-label="Median">32 ms</td>
+                          <td data-label="Runs">30</td>
+                        </tr>
+                        <tr>
+                          <th scope="row"><code>boiler_mem</code> over MCP, warm <span class="row-sub">CSV loaded once beforehand</span></th>
+                          <td data-label="Median" class="num-win">18 ms</td>
+                          <td data-label="Runs">210</td>
+                        </tr>
+                        <tr>
+                          <th scope="row"><code>boiler_mem</code> over MCP, first call <span class="row-sub">Starts the worker, loads the CSV, runs the query</span></th>
+                          <td data-label="Median">36 ms</td>
+                          <td data-label="Runs">10</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </details>
               </div>
             </div>
 
             <div role="tabpanel" id="panel-bench-compact" aria-labelledby="tab-bench-compact" hidden="until-found">
               <div class="bench-stack">
-                <p class="panel-summary"><code>boiler exec</code> drops passing test lines and progress noise and keeps the full log on disk. It returned 88% to 91% fewer bytes for <code>cargo test</code> and <code>git log</code>, and 41% fewer for a verbose pytest run started through <code>uv run</code>, while keeping the failure, its assertion, and the summary. A <code>git diff</code> came back 8% shorter with every changed line and header kept.</p>
-
-                <div tabindex="0" role="region" aria-labelledby="bench-compact-cap" class="table-wrapper">
-                  <table class="bench-table">
-                    <caption id="bench-compact-cap">Output compaction with <code>boiler exec</code> <span class="row-sub">Bytes printed, with identical output on each of three runs per command. The full log is saved under <code>.boiler_cache/outputs/</code> whenever output is truncated or trimmed by 512 bytes or more; Boiler keeps the 20 most recent logs.</span></caption>
-                    <thead>
-                      <tr>
-                        <th scope="col">Command</th>
-                        <th scope="col">Without Boiler</th>
-                        <th scope="col">With <code>boiler exec</code></th>
-                        <th scope="col">Less output</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <tr>
-                        <th scope="row"><code>cargo test -p boiler_cli --bin boiler</code> <span class="row-sub">61 passing tests</span></th>
-                        <td data-label="Without Boiler">4,309 B</td>
-                        <td data-label="With boiler exec">396 B</td>
-                        <td data-label="Less output" class="num-win">90.8%</td>
-                      </tr>
-                      <tr>
-                        <th scope="row"><code>git log -n 40</code> <span class="row-sub">40 commits in this repository</span></th>
-                        <td data-label="Without Boiler">31,470 B</td>
-                        <td data-label="With boiler exec">3,739 B</td>
-                        <td data-label="Less output">88.1%</td>
-                      </tr>
-                      <tr>
-                        <th scope="row"><code>uv run --with pytest pytest -v</code> <span class="row-sub">121 tests, 1 failure, 60 warnings</span></th>
-                        <td data-label="Without Boiler">22,977 B</td>
-                        <td data-label="With boiler exec">13,505 B</td>
-                        <td data-label="Less output">41.2%</td>
-                      </tr>
-                      <tr>
-                        <th scope="row"><code>git diff</code> <span class="row-sub">Between two fixed commits, default context; every changed line kept</span></th>
-                        <td data-label="Without Boiler">51,402 B</td>
-                        <td data-label="With boiler exec">47,560 B</td>
-                        <td data-label="Less output">7.5%</td>
-                      </tr>
-                      <tr>
-                        <th scope="row"><code>uv run --with pytest pytest</code> <span class="row-sub">Same tests without <code>-v</code>; no lines per test to drop</span></th>
-                        <td data-label="Without Boiler">13,357 B</td>
-                        <td data-label="With boiler exec">13,357 B</td>
-                        <td data-label="Less output">0%</td>
-                      </tr>
-                    </tbody>
-                  </table>
+                <div>
+                  <h3 class="bench-take">Up to 91% less output to read.</h3>
+                  <p class="panel-summary"><code>boiler exec</code> drops passing tests and progress lines. Failures, summaries, and every changed line of a diff stay, and the full log is saved on disk.</p>
                 </div>
+                <div class="bench-charts">
+                  <figure class="bench-chart is-wide">
+                    <figcaption>How much shorter the output gets <span class="row-sub">Share of bytes removed. Longer is better.</span></figcaption>
+                    <div class="t-row"><span class="t-label"><code>cargo test</code></span><span class="t-bar"><span style="width: 90.8%; background: var(--accent)"></span></span><span class="t-val">90.8% less</span></div>
+                    <div class="t-row"><span class="t-label"><code>git log</code></span><span class="t-bar"><span style="width: 88.1%; background: var(--accent)"></span></span><span class="t-val">88.1% less</span></div>
+                    <div class="t-row"><span class="t-label"><code>pytest -v</code></span><span class="t-bar"><span style="width: 41.2%; background: var(--accent)"></span></span><span class="t-val">41.2% less</span></div>
+                    <div class="t-row"><span class="t-label"><code>git diff</code></span><span class="t-bar"><span style="width: 7.5%; background: var(--accent)"></span></span><span class="t-val">7.5% less</span></div>
+                    <div class="t-row"><span class="t-label"><code>pytest</code></span><span class="t-bar"><span style="width: 0.0%; background: var(--accent)"></span></span><span class="t-val">0% less</span></div>
+                  </figure>
+                </div>
+                <details class="bench-more">
+                  <summary>All numbers in a table <span class="drawer-plus" aria-hidden="true">+</span></summary>
+                  <p class="row-sub">Orange marks the best value of a column.</p>
+                  <div tabindex="0" role="region" aria-labelledby="bench-compact-cap" class="table-wrapper">
+                    <table class="bench-table">
+                      <caption id="bench-compact-cap">Output compaction with <code>boiler exec</code> <span class="row-sub">Bytes printed, with identical output on each of three runs per command. The full log is saved under <code>.boiler_cache/outputs/</code> whenever output is truncated or trimmed by 512 bytes or more; Boiler keeps the 20 most recent logs.</span></caption>
+                      <thead>
+                        <tr>
+                          <th scope="col">Command</th>
+                          <th scope="col">Without Boiler</th>
+                          <th scope="col">With <code>boiler exec</code></th>
+                          <th scope="col">Less output</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr>
+                          <th scope="row"><code>cargo test -p boiler_cli --bin boiler</code> <span class="row-sub">61 passing tests</span></th>
+                          <td data-label="Without Boiler">4,309 B</td>
+                          <td data-label="With boiler exec">396 B</td>
+                          <td data-label="Less output" class="num-win">90.8%</td>
+                        </tr>
+                        <tr>
+                          <th scope="row"><code>git log -n 40</code> <span class="row-sub">40 commits in this repository</span></th>
+                          <td data-label="Without Boiler">31,470 B</td>
+                          <td data-label="With boiler exec">3,739 B</td>
+                          <td data-label="Less output">88.1%</td>
+                        </tr>
+                        <tr>
+                          <th scope="row"><code>uv run --with pytest pytest -v</code> <span class="row-sub">121 tests, 1 failure, 60 warnings</span></th>
+                          <td data-label="Without Boiler">22,977 B</td>
+                          <td data-label="With boiler exec">13,505 B</td>
+                          <td data-label="Less output">41.2%</td>
+                        </tr>
+                        <tr>
+                          <th scope="row"><code>git diff</code> <span class="row-sub">Between two fixed commits, default context; every changed line kept</span></th>
+                          <td data-label="Without Boiler">51,402 B</td>
+                          <td data-label="With boiler exec">47,560 B</td>
+                          <td data-label="Less output">7.5%</td>
+                        </tr>
+                        <tr>
+                          <th scope="row"><code>uv run --with pytest pytest</code> <span class="row-sub">Same tests without <code>-v</code>; no lines per test to drop</span></th>
+                          <td data-label="Without Boiler">13,357 B</td>
+                          <td data-label="With boiler exec">13,357 B</td>
+                          <td data-label="Less output">0%</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </details>
               </div>
             </div>
           </div>
         </div>
+
+        <details class="bench-more bench-method">
+          <summary>How we measured <span class="drawer-plus" aria-hidden="true">+</span></summary>
+          <dl class="param-list">
+            <div><dt>AI assistant tab</dt><dd>Claude Code 2.1.346 on Fable, without a user at the keyboard, and a development build of Boiler.</dd></div>
+            <div><dt>Other tabs</dt><dd>Boiler 0.1.2 with Rust 1.100.1. The Shorter output tab used a development build with fixes that were not released yet.</dd></div>
+            <div><dt>Machine</dt><dd>Apple M4 with 10 cores, macOS 27.2.1.</dd></div>
+            <div><dt>Compared with</dt><dd><a class="prose-link" href="https://bun.sh/" target="_blank" rel="noopener noreferrer">Bun 1.4.5</a>, <a class="prose-link" href="https://deno.com/" target="_blank" rel="noopener noreferrer">Deno 2.9.7</a>, Node.js v22.14.0, Python 3.11.6, <code>uv run</code> 0.11.23, and <code>cargo +nightly -Zscript</code> 1.102.</dd></div>
+            <div><dt>Not in the repository</dt><dd>The fixtures of the AI tasks and the programs that took the times.</dd></div>
+          </dl>
+        </details>
 
         <div class="fit-grid" aria-label="Choosing between Boiler and Python">
           <div class="fit-pane">
@@ -1021,11 +1167,11 @@ println!("median={}B p95={}B", stats["p50"], stats["p95"]);</code></pre>
       </div>
     </section>
 
-    <!-- Band 7: Warm Stone Plates Lifecycle & Expandable Technical Reference -->
-    <section id="commands" class="band band-stone">
+    <!-- Band 7: Warm Stone Plates Lifecycle -->
+    <section id="plates" class="band band-stone">
       <div class="container">
         <h2 class="band-title">Build once, reuse across your team.</h2>
-        <p class="band-lead">Save a script that works as a plate, and your team and your AI assistant can run it again. The full command and crate lists are below.</p>
+        <p class="band-lead">Save a script that works as a plate, and your team and your AI assistant can run it again.</p>
 
         <div class="flow-strip">
           <div class="flow-card">
@@ -1042,113 +1188,714 @@ println!("median={}B p95={}B", stats["p50"], stats["p95"]);</code></pre>
           </div>
         </div>
 
-        <div class="reference-drawers">
-          <details class="drawer-card">
-            <summary>
-              <span>All 21 CLI commands for <code>boiler</code>, <code>boil</code>, and <code>bl</code></span>
-              <span class="drawer-plus" aria-hidden="true">+</span>
-            </summary>
-            <div class="drawer-body">
-              <dl class="cmd-grid">
-                <div class="cmd-row">
-                  <dt><code>boiler &lt;script.rs | script.py&gt; [args...]</code></dt>
-                  <dd>Run a Rust or Python script directly or from a shebang line, also as <code>boil</code> or <code>bl</code>. Python goes through uv when it needs packages.</dd>
-                </div>
-                <div class="cmd-row">
-                  <dt><code>boiler run &lt;file | - | -e code&gt; [--read-only] [--dry-run] [--no-net]</code></dt>
-                  <dd>Run Rust or <code>--py --with pkg,...</code> scripts with auto heal, safety rails, packs, and <code>--save-as</code>.</dd>
-                </div>
-                <div class="cmd-row">
-                  <dt><code>boiler watch &lt;script | plate&gt; [--on glob] [--once]</code></dt>
-                  <dd>Recompile and rerun a script or a saved plate (<code>--plate</code> or <code>--tool</code>) whenever a file is saved.</dd>
-                </div>
-                <div class="cmd-row">
-                  <dt><code>boiler check &lt;file | - | -e code&gt; [--auto-heal]</code></dt>
-                  <dd>Type check before running, with <code>--auto-heal</code> to apply fixes; line numbers map back to your file.</dd>
-                </div>
-                <div class="cmd-row">
-                  <dt><code>boiler build &lt;file&gt; [-o path]</code></dt>
-                  <dd>Build a standalone native binary, optimized with <code>-O3</code> by default.</dd>
-                </div>
-                <div class="cmd-row">
-                  <dt><code>boiler mem [--session name] &lt;inspect | load | sql | sessions&gt;</code></dt>
-                  <dd>Run SQL with no compile step, in named sessions, over JSONL, CSV, Excel (<code>@*</code>), PowerPoint (<code>pptx:</code>), logs (<code>logs:</code>), PDF, DOCX, env files, nested JSON (<code>file.json@key.path</code>), and git history (<code>git:log</code>).</dd>
-                </div>
-                <div class="cmd-row">
-                  <dt><code>boiler exec [--raw] [--max-output N] [--] &lt;cmd&gt; [args...]</code></dt>
-                  <dd>Run a shell command with ANSI codes stripped, passing test lines dropped, and diffs trimmed, and keep the full log on disk.</dd>
-                </div>
-                <div class="cmd-row">
-                  <dt><code>boiler gain [--since dur] [--json | --reset]</code></dt>
-                  <dd>Report output bytes saved by compaction with estimated tokens, and separately the bytes <code>run</code>, <code>mem</code>, and plates read from files and returned, with cache hits. Bytes read are never counted as saved.</dd>
-                </div>
-                <div class="cmd-row">
-                  <dt><code>boiler hook &lt;status | install [--force] | uninstall | rewrite&gt;</code></dt>
-                  <dd>Claude Code Bash hook that routes noisy commands through <code>boiler exec</code>. <code>boiler init --agents</code> installs it unless <a class="prose-link" href="https://github.com/rtk-ai/rtk" target="_blank" rel="noopener noreferrer"><code>rtk</code></a> is present, in which case Boiler leaves the hook to rtk.</dd>
-                </div>
-                <div class="cmd-row">
-                  <dt><code>boiler plate &lt;catalog | install | list | search | save | run&gt;</code></dt>
-                  <dd>Install built in starter packs (<code>starter</code>, <code>repo</code>, <code>ops</code>, <code>data</code>, <code>security</code>, <code>web</code>), local scripts, GitHub plates, or manage project plates (<code>tool</code> works as alias).</dd>
-                </div>
-                <div class="cmd-row">
-                  <dt><code>boiler pack &lt;list | show | add | build | export | install | rm&gt;</code></dt>
-                  <dd>Build custom Cargo packs or distribute prebuilt compressed binary wheels.</dd>
-                </div>
-                <div class="cmd-row">
-                  <dt><code>boiler upstream &lt;list | search | inspect | add | import | rm | test&gt;</code></dt>
-                  <dd>Register and test external stdio or HTTP MCP servers for in script calls.</dd>
-                </div>
-                <div class="cmd-row">
-                  <dt><code>boiler init [--agents] [--dry-run]</code></dt>
-                  <dd>With <code>--agents</code>, connect the Claude Code, Cursor, Codex, Antigravity, and Gemini CLI setups it finds. Without it, create <code>.boiler/plates/</code>, <code>.boiler/packs/</code>, and a <code>.gitignore</code> entry.</dd>
-                </div>
-                <div class="cmd-row">
-                  <dt><code>boiler state &lt;list | get | set | rm | clear&gt;</code></dt>
-                  <dd>Read and change JSON scratchpad keys that persist across runs.</dd>
-                </div>
-                <div class="cmd-row">
-                  <dt><code>boiler cache &lt;status | clear [--all]&gt;</code></dt>
-                  <dd>Inspect or prune compiled binaries, dynamic libraries, source cache, and session state.</dd>
-                </div>
-                <div class="cmd-row">
-                  <dt><code>boiler mcp</code></dt>
-                  <dd>Start the stdio MCP server, backed by the warm worker. It serves <code>boiler_run</code>, <code>boiler_mem</code>, <code>boiler_plate</code>, and a tool for each plate in <code>.boiler/plates/</code> once you run <code>boiler trust</code>.</dd>
-                </div>
-                <div class="cmd-row">
-                  <dt><code>boiler trust [--revoke | --status]</code></dt>
-                  <dd>Trust this project so its plates show up as MCP tools and its upstream servers and packs load. A project where Boiler saved the first plate is trusted already.</dd>
-                </div>
-                <div class="cmd-row">
-                  <dt><code>boiler daemon &lt;status | start | stop&gt;</code></dt>
-                  <dd>Check, start, or stop the warm Unix worker daemon for this workspace.</dd>
-                </div>
-                <div class="cmd-row">
-                  <dt><code>boiler setup [--auto | --status | --from-file | --url]</code></dt>
-                  <dd>Download the private Boiler toolchain bundle that matches this CLI version and verify its SHA 256 checksum.</dd>
-                </div>
-                <div class="cmd-row">
-                  <dt><code>boiler update</code></dt>
-                  <dd>Rerun the release installer into the folder Boiler is installed in (on Windows, rerun the PowerShell install command). On an interactive terminal Boiler checks once a day and asks first; <code>BOILER_NO_UPDATE_CHECK=1</code> turns the check off.</dd>
-                </div>
-                <div class="cmd-row">
-                  <dt><code>boiler docs [query]</code></dt>
-                  <dd>Search helper signatures and examples across 74 crates and 184 helpers.</dd>
-                </div>
-                <div class="cmd-row">
-                  <dt><code>boiler doctor [--json]</code></dt>
-                  <dd>Verify compiler, prelude alignment, worker binary, uv runtime, a smoke run, and a pack build, and show when an update is available.</dd>
-                </div>
-                <div class="cmd-row">
-                  <dt><code>boiler info [--json]</code></dt>
-                  <dd>Show active toolchain paths, available crates and helpers, and cache sizes.</dd>
-                </div>
-              </dl>
-            </div>
-          </details>
+      </div>
+    </section>
 
+    <!-- Band 8: White command reference, written by `boiler plate landing-reference` -->
+    <section id="commands" class="band band-white">
+      <div class="container">
+        <h2 class="band-title">Every command, with its options.</h2>
+        <p class="band-lead">There are 22 commands, and you need three to start: <code>boiler init</code>, <code>boiler run</code>, and <code>boiler mem</code>. Open a row for its options and an example, or ask in the shell with <code>boiler run --help</code>. <code>boil</code> and <code>bl</code> are short names for <code>boiler</code>.</p>
+        <!-- commands:start -->
+          <h3 class="ref-group">Run and build scripts</h3>
+          <div class="ref-list">
+            <details class="ref-item" id="cmd-run" open>
+              <summary><code>run</code><span class="ref-sum">Run a Rust or Python script from a file, from stdin, or from the command line</span><span class="drawer-plus" aria-hidden="true">+</span></summary>
+              <div class="ref-body">
+                <p><code>boiler script.rs</code> is the short form.</p>
+                <pre class="code-block"><code data-lang="sh">boiler &lt;script.rs | script.py&gt; [args...]
+boiler run &lt;script | - | -e code&gt; [options] [args...]</code></pre>
+                <dl class="param-list">
+                  <div><dt><code>-e</code> <code>--eval &lt;code&gt;</code></dt><dd>Run this code. <code>boiler -e &lt;code&gt;</code> works too.</dd></div>
+                  <div><dt><code>--read-only</code></dt><dd>Block every write to disk, also by programs the script starts.</dd></div>
+                  <div><dt><code>--dry-run</code></dt><dd>Show what the script would write as a diff, and write nothing.</dd></div>
+                  <div><dt><code>--no-net</code></dt><dd>Block network access.</dd></div>
+                  <div><dt><code>--timeout &lt;seconds&gt;</code></dt><dd>Stop the script after this time. Default: 30.</dd></div>
+                  <div><dt><code>--max-output &lt;bytes&gt;</code></dt><dd>Cut longer output and save the full text. Default: no limit.</dd></div>
+                  <div><dt><code>--release</code></dt><dd>Optimize with <code>-O3</code>. Worth it for more than about 50 MB of data.</dd></div>
+                  <div><dt><code>--pack &lt;name&gt;</code></dt><dd>Use a helper or crate pack. Repeat it for more packs.</dd></div>
+                  <div><dt><code>--py</code></dt><dd>Treat the code as Python. Files that end in .py need no flag.</dd></div>
+                  <div><dt><code>--with &lt;pkg,...&gt;</code></dt><dd>Python packages to install for this run, through uv.</dd></div>
+                  <div><dt><code>--save-as &lt;name&gt;</code></dt><dd>Keep the script as a plate. Goes with <code>--scope</code>, <code>--desc</code>, <code>--tags</code> and <code>--usage</code>.</dd></div>
+                  <div><dt><code>--no-heal</code></dt><dd>Do not repair common compile errors.</dd></div>
+                  <div><dt><code>--no-cache</code></dt><dd>Compile again, even when nothing changed.</dd></div>
+                  <div><dt><code>--backend &lt;name&gt;</code></dt><dd>Compiler backend: auto, llvm or cranelift. Default: auto.</dd></div>
+                  <div><dt><code>--timing</code></dt><dd>Print compile and run times as JSON on stderr.</dd></div>
+                  <div><dt><code>-- &lt;args...&gt;</code></dt><dd>Pass everything that follows to the script.</dd></div>
+                </dl>
+                <p class="ref-label">Example</p>
+                <pre class="code-block"><code data-lang="sh">boiler run --read-only -e 'println!("{}", read("README.md")?.lines().count());'</code></pre>
+              </div>
+            </details>
+            <details class="ref-item" id="cmd-check">
+              <summary><code>check</code><span class="ref-sum">Type check a script and do not run it</span><span class="drawer-plus" aria-hidden="true">+</span></summary>
+              <div class="ref-body">
+                <p>Line numbers match your file.</p>
+                <pre class="code-block"><code data-lang="sh">boiler check &lt;script.rs | - | -e code&gt; [options]</code></pre>
+                <dl class="param-list">
+                  <div><dt><code>-e</code> <code>--eval &lt;code&gt;</code></dt><dd>Check this code.</dd></div>
+                  <div><dt><code>--auto-heal</code></dt><dd>Apply the repairs that <code>run</code> would apply, then check.</dd></div>
+                  <div><dt><code>--release</code></dt><dd>Check with release settings.</dd></div>
+                  <div><dt><code>--pack &lt;name&gt;</code></dt><dd>Use a helper or crate pack.</dd></div>
+                  <div><dt><code>--backend &lt;name&gt;</code></dt><dd>Compiler backend: auto, llvm or cranelift.</dd></div>
+                  <div><dt><code>--timing</code></dt><dd>Print the compile time.</dd></div>
+                </dl>
+                <p class="ref-label">Example</p>
+                <pre class="code-block"><code data-lang="sh">boiler check audit.rs --auto-heal</code></pre>
+              </div>
+            </details>
+            <details class="ref-item" id="cmd-build">
+              <summary><code>build</code><span class="ref-sum">Build a native program from a script, optimized by default</span><span class="drawer-plus" aria-hidden="true">+</span></summary>
+              <div class="ref-body">
+                <pre class="code-block"><code data-lang="sh">boiler build &lt;script.rs | - | -e code&gt; [-o path] [options]</code></pre>
+                <dl class="param-list">
+                  <div><dt><code>-e</code> <code>--eval &lt;code&gt;</code></dt><dd>Build this code.</dd></div>
+                  <div><dt><code>-o</code> <code>--output &lt;path&gt;</code></dt><dd>Where to write the program.</dd></div>
+                  <div><dt><code>--dev</code></dt><dd>Build faster and do not optimize.</dd></div>
+                  <div><dt><code>--no-heal</code></dt><dd>Do not repair common compile errors.</dd></div>
+                  <div><dt><code>--pack &lt;name&gt;</code></dt><dd>Use a helper or crate pack.</dd></div>
+                  <div><dt><code>--backend &lt;name&gt;</code></dt><dd>Compiler backend: auto, llvm or cranelift.</dd></div>
+                  <div><dt><code>--timing</code></dt><dd>Print the compile time.</dd></div>
+                </dl>
+                <p class="ref-label">Example</p>
+                <pre class="code-block"><code data-lang="sh">boiler build audit.rs -o bin/audit</code></pre>
+              </div>
+            </details>
+            <details class="ref-item" id="cmd-watch">
+              <summary><code>watch</code><span class="ref-sum">Run a script or a plate again each time a file changes</span><span class="drawer-plus" aria-hidden="true">+</span></summary>
+              <div class="ref-body">
+                <pre class="code-block"><code data-lang="sh">boiler watch &lt;script.rs | plate&gt; [options] [-- args...]</code></pre>
+                <dl class="param-list">
+                  <div><dt><code>--on &lt;glob&gt;</code></dt><dd>Watch these files. Repeat it for more patterns.</dd></div>
+                  <div><dt><code>--debounce &lt;ms&gt;</code></dt><dd>Wait this long after a change. Default: 150.</dd></div>
+                  <div><dt><code>--clear</code></dt><dd>Clear the screen before each run.</dd></div>
+                  <div><dt><code>--once</code></dt><dd>Run one time and stop.</dd></div>
+                  <div><dt><code>--plate</code></dt><dd>Read the name as a plate, not as a file.</dd></div>
+                </dl>
+                <p class="ref-label">Example</p>
+                <pre class="code-block"><code data-lang="sh">boiler watch audit.rs --on 'src/**/*.ts'</code></pre>
+              </div>
+            </details>
+          </div>
+          <h3 class="ref-group">Ask data and shorten output</h3>
+          <div class="ref-list">
+            <details class="ref-item" id="cmd-mem">
+              <summary><code>mem</code><span class="ref-sum">Ask files questions in SQL, with no compile step</span><span class="drawer-plus" aria-hidden="true">+</span></summary>
+              <div class="ref-body">
+                <p>Tables stay loaded in a session.</p>
+                <pre class="code-block"><code data-lang="sh">boiler mem inspect [path]
+boiler mem sql [--load [table=]path]... [options] "&lt;SQL&gt;"
+boiler mem load [table=]path...
+boiler mem &lt;tables | sessions | list | clear&gt;
+boiler mem &lt;get key | set key json | rm key&gt;</code></pre>
+                <dl class="param-list">
+                  <div><dt><code>--session &lt;name&gt;</code></dt><dd>Keep tables and values under this name. Goes before the action.</dd></div>
+                  <div><dt><code>-l</code> <code>--load [table=]path</code></dt><dd>Load a file as a table first. Repeat it for more files.</dd></div>
+                  <div><dt><code>-o</code> <code>--out &lt;file&gt;</code></dt><dd>Write the result as .json, .jsonl or .csv, or as an .svg chart.</dd></div>
+                  <div><dt><code>--title &lt;text&gt;</code></dt><dd>Title of the chart.</dd></div>
+                  <div><dt><code>path</code></dt><dd>jsonl, csv, tsv, json (<code>data.json@key.path</code>), xlsx (<code>book.xlsx@Sheet</code>, or @* for all sheets).</dd></div>
+                  <div><dt><code>path with a prefix</code></dt><dd><code>fs:dir</code>, <code>text:glob</code>, <code>pdf:</code>, <code>docx:</code>, <code>pptx:</code>, <code>logs:</code>, <code>env:</code>, or <code>git:log</code> and <code>git:files</code> with git log arguments.</dd></div>
+                </dl>
+                <p class="ref-label">Example</p>
+                <pre class="code-block"><code data-lang="sh">boiler mem sql --load sales.csv "SELECT region, SUM(total) FROM sales GROUP BY region"</code></pre>
+              </div>
+            </details>
+            <details class="ref-item" id="cmd-exec">
+              <summary><code>exec</code><span class="ref-sum">Run a shell command and print a short version of its output</span><span class="drawer-plus" aria-hidden="true">+</span></summary>
+              <div class="ref-body">
+                <p>The full log stays on disk.</p>
+                <pre class="code-block"><code data-lang="sh">boiler exec [options] [--] &lt;command&gt; [args...]</code></pre>
+                <dl class="param-list">
+                  <div><dt><code>--raw</code></dt><dd>Print the output unchanged.</dd></div>
+                  <div><dt><code>--max-output &lt;bytes&gt;</code></dt><dd>Cut the output at this size. Default: 65536.</dd></div>
+                  <div><dt><code>--</code></dt><dd>Read everything that follows as the command.</dd></div>
+                </dl>
+                <p class="ref-label">Example</p>
+                <pre class="code-block"><code data-lang="sh">boiler exec -- cargo test</code></pre>
+              </div>
+            </details>
+            <details class="ref-item" id="cmd-gain">
+              <summary><code>gain</code><span class="ref-sum">Show how much output the compaction saved, and how many bytes scripts read and returned</span><span class="drawer-plus" aria-hidden="true">+</span></summary>
+              <div class="ref-body">
+                <pre class="code-block"><code data-lang="sh">boiler gain [--since time] [--json | --reset]</code></pre>
+                <dl class="param-list">
+                  <div><dt><code>--since &lt;time&gt;</code></dt><dd>Count only this period, for example 30m, 24h or 7d.</dd></div>
+                  <div><dt><code>--json</code></dt><dd>Print JSON.</dd></div>
+                  <div><dt><code>--reset</code></dt><dd>Delete the records. Set <code>BOILER_NO_GAIN=1</code> to keep none.</dd></div>
+                </dl>
+                <p class="ref-label">Example</p>
+                <pre class="code-block"><code data-lang="sh">boiler gain --since 7d</code></pre>
+              </div>
+            </details>
+            <details class="ref-item" id="cmd-state">
+              <summary><code>state</code><span class="ref-sum">Read and change small JSON values that stay between runs</span><span class="drawer-plus" aria-hidden="true">+</span></summary>
+              <div class="ref-body">
+                <p>Scripts use <code>store()</code> and <code>load()</code>.</p>
+                <pre class="code-block"><code data-lang="sh">boiler state &lt;list | clear&gt;
+boiler state &lt;get key | set key json | rm key&gt;</code></pre>
+                <dl class="param-list">
+                  <div><dt><code>list</code></dt><dd>Show every key.</dd></div>
+                  <div><dt><code>get &lt;key&gt;</code></dt><dd>Print a value.</dd></div>
+                  <div><dt><code>set &lt;key&gt; &lt;json&gt;</code></dt><dd>Store a value.</dd></div>
+                  <div><dt><code>rm &lt;key&gt;</code></dt><dd>Delete one key.</dd></div>
+                  <div><dt><code>clear</code></dt><dd>Delete every key.</dd></div>
+                </dl>
+                <p class="ref-label">Example</p>
+                <pre class="code-block"><code data-lang="sh">boiler state set last_run '{"ok":true}'</code></pre>
+              </div>
+            </details>
+          </div>
+          <h3 class="ref-group">Save and reuse</h3>
+          <div class="ref-list">
+            <details class="ref-item" id="cmd-plate">
+              <summary><code>plate</code><span class="ref-sum">Save scripts as plates and run them by name</span><span class="drawer-plus" aria-hidden="true">+</span></summary>
+              <div class="ref-body">
+                <p><code>tool</code> is an alias.</p>
+                <pre class="code-block"><code data-lang="sh">boiler plate &lt;name&gt; [args...]
+boiler plate run &lt;name&gt; [args...]
+boiler plate save &lt;name&gt; &lt;script.rs | - | -e code&gt; [options]
+boiler plate install &lt;bundle | plate | file.rs | github:owner/repo/plate | url&gt;
+boiler plate &lt;list | catalog | search words&gt;
+boiler plate &lt;show | rm | promote&gt; &lt;name&gt;</code></pre>
+                <dl class="param-list">
+                  <div><dt><code>--scope &lt;scope&gt;</code></dt><dd>project (shared in the repository), local (this copy only) or global (every project).</dd></div>
+                  <div><dt><code>--desc &lt;text&gt;</code></dt><dd>With save: what the plate does.</dd></div>
+                  <div><dt><code>--tags &lt;a,b&gt;</code></dt><dd>With save: words to find it by.</dd></div>
+                  <div><dt><code>--usage &lt;text&gt;</code></dt><dd>With save: how to call it.</dd></div>
+                  <div><dt><code>--dev</code></dt><dd>With save: build without <code>-O3</code>.</dd></div>
+                  <div><dt><code>--name &lt;name&gt;</code></dt><dd>With install: save it under another name.</dd></div>
+                  <div><dt><code>--to &lt;scope&gt;</code></dt><dd>With promote: copy it to project or global.</dd></div>
+                  <div><dt><code>--tag &lt;tag&gt;</code></dt><dd>With search: only plates with this tag.</dd></div>
+                  <div><dt><code>--timeout &lt;seconds&gt;</code></dt><dd>With run: stop after this time.</dd></div>
+                  <div><dt><code>--max-output &lt;bytes&gt;</code></dt><dd>With run: cut longer output.</dd></div>
+                  <div><dt><code>-v</code> <code>--verbose</code></dt><dd>With list: show descriptions too.</dd></div>
+                  <div><dt><code>--json</code></dt><dd>Print JSON.</dd></div>
+                </dl>
+                <p class="ref-label">Example</p>
+                <pre class="code-block"><code data-lang="sh">boiler plate save count-todos todos.rs --scope project --desc 'Count open TODOs'</code></pre>
+              </div>
+            </details>
+            <details class="ref-item" id="cmd-pack">
+              <summary><code>pack</code><span class="ref-sum">Share helper functions and extra crates between scripts</span><span class="drawer-plus" aria-hidden="true">+</span></summary>
+              <div class="ref-body">
+                <p>Helpers can use everything a script can.</p>
+                <pre class="code-block"><code data-lang="sh">boiler pack extend &lt;name&gt; &lt;--helpers file.rs | --helpers-code code&gt;
+boiler pack add &lt;name&gt; [--crates list] [--helpers file.rs]
+boiler pack build &lt;name | --all&gt;
+boiler pack export &lt;name&gt; [-o file.tar.gz]
+boiler pack install &lt;file.tar.gz | url&gt;
+boiler pack &lt;list | show name | rm name&gt;</code></pre>
+                <dl class="param-list">
+                  <div><dt><code>extend</code></dt><dd>Add helpers to a pack, or replace those with the same name. Creates the pack if needed.</dd></div>
+                  <div><dt><code>add</code></dt><dd>Create a pack. It replaces a pack of the same name.</dd></div>
+                  <div><dt><code>--helpers &lt;file.rs&gt;</code></dt><dd>File with the helper functions.</dd></div>
+                  <div><dt><code>--helpers-code &lt;code&gt;</code></dt><dd>The helper functions as text.</dd></div>
+                  <div><dt><code>--crates &lt;name=version,...&gt;</code></dt><dd>Crates to include, also name=version[feature] or name=path:../dir.</dd></div>
+                  <div><dt><code>--scope &lt;scope&gt;</code></dt><dd>project or global. Default: project.</dd></div>
+                  <div><dt><code>--desc &lt;text&gt;</code></dt><dd>What the pack is for. Goes with <code>--tags</code>.</dd></div>
+                  <div><dt><code>--no-build</code></dt><dd>With add: do not compile now.</dd></div>
+                  <div><dt><code>--offline</code></dt><dd>Use only crates that are already downloaded.</dd></div>
+                  <div><dt><code>-o</code> <code>--output &lt;file&gt;</code></dt><dd>With export: where to write the archive.</dd></div>
+                  <div><dt><code>--sha256 &lt;hex&gt;</code></dt><dd>With install: stop if the checksum differs.</dd></div>
+                  <div><dt><code>--json</code></dt><dd>With list: print JSON.</dd></div>
+                </dl>
+                <p class="ref-label">Example</p>
+                <pre class="code-block"><code data-lang="sh">boiler pack extend helpers --helpers-code 'pub fn twice(n: u32) -&gt; u32 { n * 2 }'</code></pre>
+              </div>
+            </details>
+            <details class="ref-item" id="cmd-trust">
+              <summary><code>trust</code><span class="ref-sum">Let boiler use the plates, packs and MCP servers that come with this project</span><span class="drawer-plus" aria-hidden="true">+</span></summary>
+              <div class="ref-body">
+                <pre class="code-block"><code data-lang="sh">boiler trust [--status | --revoke]</code></pre>
+                <dl class="param-list">
+                  <div><dt><code>--status</code></dt><dd>Say whether this project is trusted.</dd></div>
+                  <div><dt><code>--revoke</code></dt><dd>Take the trust back.</dd></div>
+                </dl>
+                <p class="ref-label">Example</p>
+                <pre class="code-block"><code data-lang="sh">boiler trust --status</code></pre>
+              </div>
+            </details>
+          </div>
+          <h3 class="ref-group">Connect your AI assistant</h3>
+          <div class="ref-list">
+            <details class="ref-item" id="cmd-init">
+              <summary><code>init</code><span class="ref-sum">Create the .boiler folders of a project, or connect the AI assistants on this machine</span><span class="drawer-plus" aria-hidden="true">+</span></summary>
+              <div class="ref-body">
+                <pre class="code-block"><code data-lang="sh">boiler init [--agents | --claude | --cursor | --codex | --antigravity | --gemini]</code></pre>
+                <dl class="param-list">
+                  <div><dt><code>--agents</code></dt><dd>Connect every assistant that boiler finds.</dd></div>
+                  <div><dt><code>--claude</code> <code>--cursor</code> <code>--codex</code> <code>--antigravity</code> <code>--gemini</code></dt><dd>Connect only this one.</dd></div>
+                  <div><dt><code>--dry-run</code></dt><dd>Show the changes and make none.</dd></div>
+                  <div><dt><code>--json</code></dt><dd>Print JSON.</dd></div>
+                </dl>
+                <p class="ref-label">Example</p>
+                <pre class="code-block"><code data-lang="sh">boiler init --agents --dry-run</code></pre>
+              </div>
+            </details>
+            <details class="ref-item" id="cmd-mcp">
+              <summary><code>mcp</code><span class="ref-sum">Start the MCP server on stdin and stdout</span><span class="drawer-plus" aria-hidden="true">+</span></summary>
+              <div class="ref-body">
+                <p>Your assistant starts it for you.</p>
+                <pre class="code-block"><code data-lang="sh">boiler mcp</code></pre>
+                <p class="ref-label">Example</p>
+                <pre class="code-block"><code data-lang="sh">claude mcp add boiler -- boiler mcp</code></pre>
+              </div>
+            </details>
+            <details class="ref-item" id="cmd-upstream">
+              <summary><code>upstream</code><span class="ref-sum">Register other MCP servers, so that scripts can call their tools with <code>mcp_call()</code></span><span class="drawer-plus" aria-hidden="true">+</span></summary>
+              <div class="ref-body">
+                <pre class="code-block"><code data-lang="sh">boiler upstream add &lt;name&gt; --command &lt;program&gt; [options] [-- args...]
+boiler upstream add &lt;name&gt; --url &lt;url&gt; [options]
+boiler upstream import [config files...]
+boiler upstream search [words]
+boiler upstream inspect &lt;server&gt; &lt;tool&gt;
+boiler upstream &lt;list | test name | rm name&gt;</code></pre>
+                <dl class="param-list">
+                  <div><dt><code>--command &lt;program&gt;</code></dt><dd>Program that starts the server. Give its arguments with <code>--arg</code> or after <code>--</code>.</dd></div>
+                  <div><dt><code>--env &lt;KEY=value&gt;</code></dt><dd>Environment variable for the server. Repeat it for more.</dd></div>
+                  <div><dt><code>--cwd &lt;dir&gt;</code></dt><dd>Folder to start the server in.</dd></div>
+                  <div><dt><code>--url &lt;url&gt;</code></dt><dd>Address of an HTTP server.</dd></div>
+                  <div><dt><code>--header &lt;Name:value&gt;</code></dt><dd>HTTP header to send. Repeat it for more.</dd></div>
+                  <div><dt><code>--allow &lt;glob,...&gt;</code></dt><dd>Allow only these tools.</dd></div>
+                  <div><dt><code>--deny &lt;glob,...&gt;</code></dt><dd>Block these tools.</dd></div>
+                  <div><dt><code>--max-calls &lt;n&gt;</code></dt><dd>Most calls in one run.</dd></div>
+                  <div><dt><code>--scope &lt;scope&gt;</code></dt><dd>project or global. Default: project.</dd></div>
+                  <div><dt><code>--server &lt;name&gt;</code></dt><dd>With search: look only in this server.</dd></div>
+                  <div><dt><code>--auto</code></dt><dd>With import: read the configurations of the assistants on this machine.</dd></div>
+                  <div><dt><code>--json</code></dt><dd>With list and search: print JSON.</dd></div>
+                </dl>
+                <p class="ref-label">Example</p>
+                <pre class="code-block"><code data-lang="sh">boiler upstream add docs --url https://example.com/mcp</code></pre>
+              </div>
+            </details>
+            <details class="ref-item" id="cmd-hook">
+              <summary><code>hook</code><span class="ref-sum">Claude Code hook that sends noisy shell commands through <code>boiler exec</code></span><span class="drawer-plus" aria-hidden="true">+</span></summary>
+              <div class="ref-body">
+                <pre class="code-block"><code data-lang="sh">boiler hook &lt;status | install | uninstall | rewrite&gt;</code></pre>
+                <dl class="param-list">
+                  <div><dt><code>status</code></dt><dd>Say whether the hook is installed.</dd></div>
+                  <div><dt><code>install</code></dt><dd>Add the hook. With rtk present, boiler leaves the work to rtk.</dd></div>
+                  <div><dt><code>--force</code></dt><dd>With install: add it although rtk is present.</dd></div>
+                  <div><dt><code>uninstall</code></dt><dd>Remove the hook.</dd></div>
+                  <div><dt><code>rewrite</code></dt><dd>What the hook itself calls. You do not need it.</dd></div>
+                </dl>
+                <p class="ref-label">Example</p>
+                <pre class="code-block"><code data-lang="sh">boiler hook install</code></pre>
+              </div>
+            </details>
+          </div>
+          <h3 class="ref-group">Set up and maintain</h3>
+          <div class="ref-list">
+            <details class="ref-item" id="cmd-setup">
+              <summary><code>setup</code><span class="ref-sum">Download the compiler bundle of this version and check its SHA 256 checksum</span><span class="drawer-plus" aria-hidden="true">+</span></summary>
+              <div class="ref-body">
+                <pre class="code-block"><code data-lang="sh">boiler setup [--auto | --status | --from-file file | --url url]</code></pre>
+                <dl class="param-list">
+                  <div><dt><code>--auto</code></dt><dd>Download the bundle that fits this machine.</dd></div>
+                  <div><dt><code>--status</code></dt><dd>Show what is installed.</dd></div>
+                  <div><dt><code>--from-file &lt;file&gt;</code></dt><dd>Install from a .tar.gz file on disk.</dd></div>
+                  <div><dt><code>--url &lt;url&gt;</code></dt><dd>Download from this address.</dd></div>
+                  <div><dt><code>--sha256 &lt;hex&gt;</code></dt><dd>Stop if the checksum differs.</dd></div>
+                  <div><dt><code>--repo &lt;owner/repo&gt;</code></dt><dd>With <code>--auto</code>: take the release of another repository.</dd></div>
+                  <div><dt><code>--version &lt;tag&gt;</code></dt><dd>With <code>--auto</code>: take this release.</dd></div>
+                </dl>
+                <p class="ref-label">Example</p>
+                <pre class="code-block"><code data-lang="sh">boiler setup --status</code></pre>
+              </div>
+            </details>
+            <details class="ref-item" id="cmd-update">
+              <summary><code>update</code><span class="ref-sum">Install the latest release over this one</span><span class="drawer-plus" aria-hidden="true">+</span></summary>
+              <div class="ref-body">
+                <p>boiler also asks once a day in a terminal.</p>
+                <pre class="code-block"><code data-lang="sh">boiler update</code></pre>
+                <dl class="param-list">
+                  <div><dt><code>BOILER_NO_UPDATE_CHECK=1</code></dt><dd>Environment variable that turns the daily question off.</dd></div>
+                </dl>
+                <p class="ref-label">Example</p>
+                <pre class="code-block"><code data-lang="sh">boiler update</code></pre>
+              </div>
+            </details>
+            <details class="ref-item" id="cmd-doctor">
+              <summary><code>doctor</code><span class="ref-sum">Check the compiler, the helpers, the worker, uv, a test run and a pack build</span><span class="drawer-plus" aria-hidden="true">+</span></summary>
+              <div class="ref-body">
+                <pre class="code-block"><code data-lang="sh">boiler doctor [--json]</code></pre>
+                <dl class="param-list">
+                  <div><dt><code>--json</code></dt><dd>Print JSON.</dd></div>
+                </dl>
+                <p class="ref-label">Example</p>
+                <pre class="code-block"><code data-lang="sh">boiler doctor</code></pre>
+              </div>
+            </details>
+            <details class="ref-item" id="cmd-info">
+              <summary><code>info</code><span class="ref-sum">Show paths, crates, helpers, saved plates and cache sizes</span><span class="drawer-plus" aria-hidden="true">+</span></summary>
+              <div class="ref-body">
+                <pre class="code-block"><code data-lang="sh">boiler info [--json]</code></pre>
+                <dl class="param-list">
+                  <div><dt><code>--json</code></dt><dd>Print JSON.</dd></div>
+                </dl>
+                <p class="ref-label">Example</p>
+                <pre class="code-block"><code data-lang="sh">boiler info</code></pre>
+              </div>
+            </details>
+            <details class="ref-item" id="cmd-docs">
+              <summary><code>docs</code><span class="ref-sum">Search helpers, crates and environment variables, with examples</span><span class="drawer-plus" aria-hidden="true">+</span></summary>
+              <div class="ref-body">
+                <pre class="code-block"><code data-lang="sh">boiler docs [words]
+boiler docs --json</code></pre>
+                <dl class="param-list">
+                  <div><dt><code>words</code></dt><dd>Show only entries with this text. Without it, list everything.</dd></div>
+                  <div><dt><code>--json</code></dt><dd>Print commands, helpers and crates as JSON.</dd></div>
+                </dl>
+                <p class="ref-label">Example</p>
+                <pre class="code-block"><code data-lang="sh">boiler docs xlsx</code></pre>
+              </div>
+            </details>
+            <details class="ref-item" id="cmd-cache">
+              <summary><code>cache</code><span class="ref-sum">Show or delete compiled scripts</span><span class="drawer-plus" aria-hidden="true">+</span></summary>
+              <div class="ref-body">
+                <pre class="code-block"><code data-lang="sh">boiler cache &lt;status | clear [--all]&gt;</code></pre>
+                <dl class="param-list">
+                  <div><dt><code>status</code></dt><dd>Show sizes.</dd></div>
+                  <div><dt><code>clear</code></dt><dd>Delete compiled scripts.</dd></div>
+                  <div><dt><code>--all</code></dt><dd>With clear: delete built plates, built packs and session data too.</dd></div>
+                </dl>
+                <p class="ref-label">Example</p>
+                <pre class="code-block"><code data-lang="sh">boiler cache status</code></pre>
+              </div>
+            </details>
+            <details class="ref-item" id="cmd-daemon">
+              <summary><code>daemon</code><span class="ref-sum">Control the background worker that makes repeated runs fast</span><span class="drawer-plus" aria-hidden="true">+</span></summary>
+              <div class="ref-body">
+                <p>It starts on its own.</p>
+                <pre class="code-block"><code data-lang="sh">boiler daemon &lt;status | start | stop&gt;</code></pre>
+                <dl class="param-list">
+                  <div><dt><code>BOILER_NO_DAEMON=1</code></dt><dd>Environment variable that turns the worker off for the command line.</dd></div>
+                </dl>
+                <p class="ref-label">Example</p>
+                <pre class="code-block"><code data-lang="sh">boiler daemon status</code></pre>
+              </div>
+            </details>
+            <details class="ref-item" id="cmd-env">
+              <summary><strong>Environment variables</strong><span class="ref-sum">Settings for every command</span><span class="drawer-plus" aria-hidden="true">+</span></summary>
+              <div class="ref-body">
+                <dl class="param-list">
+                  <div><dt><code>BOILER_NO_GAIN=1</code></dt><dd>Keep no records for <code>boiler gain</code>.</dd></div>
+                  <div><dt><code>BOILER_OFFLINE=1</code></dt><dd>Never use the network to build packs or install plates and bundles.</dd></div>
+                  <div><dt><code>BOILER_NO_DAEMON=1</code></dt><dd>Run each command line script in its own process, without the background worker.</dd></div>
+                  <div><dt><code>BOILER_NO_WORKER=1</code></dt><dd>Turn the warm worker off everywhere, also for MCP. <code>boiler_mem</code> SQL needs the worker.</dd></div>
+                  <div><dt><code>BOILER_NO_UPDATE_CHECK=1</code></dt><dd>Do not ask once a day whether to install a new release.</dd></div>
+                  <div><dt><code>BOILER_BACKEND=auto|llvm|cranelift</code></dt><dd>Default compiler backend.</dd></div>
+                  <div><dt><code>BOILER_ALLOW_MCP_PACK_ADD=1</code></dt><dd>Let an assistant add packs with crates from crates.io over MCP.</dd></div>
+                  <div><dt><code>BOILER_HOME=&lt;dir&gt;</code></dt><dd>Where the compiler bundle lives. Default: ~/.cache/boiler.</dd></div>
+                  <div><dt><code>BOILER_GLOBAL_PLATES_DIR=&lt;dir&gt;</code></dt><dd>Where global plates are saved.</dd></div>
+                  <div><dt><code>BOILER_GLOBAL_PACKS_DIR=&lt;dir&gt;</code></dt><dd>Where global packs are saved.</dd></div>
+                </dl>
+              </div>
+            </details>
+          </div>
+          <!-- commands:end -->
+      </div>
+    </section>
+
+    <!-- Band 9: Stone helper reference, written by `boiler plate landing-reference` -->
+    <section id="helpers" class="band band-stone">
+      <div class="container">
+        <h2 class="band-title">Helpers that come with it.</h2>
+        <p class="band-lead">Boiler brings 186 helpers for everyday jobs, so your assistant calls one instead of writing it again. Open a topic to see what each one does. How to call them is in the <a class="prose-link" href="https://github.com/BALOTIAS/boiler/blob/main/plugin/skills/boiler/references/helpers.md" target="_blank" rel="noopener noreferrer">repository</a>.</p>
+        <!-- helpers:start -->
+          <div class="ref-list">
+            <details class="ref-item" id="helpers-1">
+              <summary><strong>Files and folders</strong><span class="ref-sum">Find, read, write and change files</span><span class="drawer-plus" aria-hidden="true">+</span></summary>
+              <div class="ref-body">
+                <dl class="param-list">
+                  <div><dt><code>read</code></dt><dd>Reads a text file.</dd></div>
+                  <div><dt><code>read_lines</code></dt><dd>Reads a text file as a list of lines.</dd></div>
+                  <div><dt><code>read_bytes</code></dt><dd>Reads a file that is not text.</dd></div>
+                  <div><dt><code>read_text_auto</code></dt><dd>Reads a text file and finds out its encoding, for example from old Windows programs.</dd></div>
+                  <div><dt><code>decode_bytes</code></dt><dd>Turns bytes into text with an encoding you name.</dd></div>
+                  <div><dt><code>mmap_file</code></dt><dd>Opens a very large file without copying it into memory.</dd></div>
+                  <div><dt><code>write</code></dt><dd>Writes a file and creates missing folders.</dd></div>
+                  <div><dt><code>write_text</code></dt><dd>Writes a text file and creates missing folders.</dd></div>
+                  <div><dt><code>write_lines</code></dt><dd>Writes a list of lines to a file.</dd></div>
+                  <div><dt><code>append</code></dt><dd>Adds text to the end of a file.</dd></div>
+                  <div><dt><code>edit_file</code></dt><dd>Replaces exact pieces of text in a file. If one piece does not fit, nothing changes.</dd></div>
+                  <div><dt><code>replace_once</code></dt><dd>Replaces a piece of text that must occur exactly once.</dd></div>
+                  <div><dt><code>with_temp_file</code></dt><dd>Gives you a private temporary file and deletes it afterwards.</dd></div>
+                  <div><dt><code>glob_files</code></dt><dd>Finds files by a name pattern.</dd></div>
+                  <div><dt><code>files</code></dt><dd>Finds files by a name pattern and skips what git ignores.</dd></div>
+                  <div><dt><code>walk_files</code></dt><dd>Lists all files under a folder, filtered by ending.</dd></div>
+                  <div><dt><code>walk_repo</code></dt><dd>Lists the files of a repository and skips what git ignores.</dd></div>
+                  <div><dt><code>rel_path</code></dt><dd>Gives the path from one folder to another.</dd></div>
+                  <div><dt><code>grep</code></dt><dd>Finds the lines of a file that match a pattern.</dd></div>
+                  <div><dt><code>par_read_files</code></dt><dd>Reads many files at once, on all processor cores.</dd></div>
+                </dl>
+              </div>
+            </details>
+            <details class="ref-item" id="helpers-2">
+              <summary><strong>JSON, YAML, TOML and CSV</strong><span class="ref-sum">Read, change and check data files</span><span class="drawer-plus" aria-hidden="true">+</span></summary>
+              <div class="ref-body">
+                <dl class="param-list">
+                  <div><dt><code>json_file</code></dt><dd>Reads a JSON file.</dd></div>
+                  <div><dt><code>json_str</code></dt><dd>Reads JSON from text.</dd></div>
+                  <div><dt><code>write_json</code></dt><dd>Writes data as a readable JSON file.</dd></div>
+                  <div><dt><code>json_edit</code></dt><dd>Changes a JSON file and keeps its order and indentation.</dd></div>
+                  <div><dt><code>json_set</code></dt><dd>Sets one value deep inside JSON data.</dd></div>
+                  <div><dt><code>json_path</code></dt><dd>Finds values inside JSON data with a search path.</dd></div>
+                  <div><dt><code>json_patch_diff</code></dt><dd>Lists the changes between two JSON values.</dd></div>
+                  <div><dt><code>json_patch_apply</code></dt><dd>Applies such a list of changes.</dd></div>
+                  <div><dt><code>json_schema_validate</code></dt><dd>Checks JSON data against a schema and lists the errors.</dd></div>
+                  <div><dt><code>json_stream_file</code></dt><dd>Reads a file with several JSON values one after the other.</dd></div>
+                  <div><dt><code>json_stream_str</code></dt><dd>Does the same for text.</dd></div>
+                  <div><dt><code>jsonl_file</code></dt><dd>Reads a file with one JSON value per line.</dd></div>
+                  <div><dt><code>json5_file</code></dt><dd>Reads JSON with comments and extra commas.</dd></div>
+                  <div><dt><code>json5_str</code></dt><dd>Does the same for text.</dd></div>
+                  <div><dt><code>summarize_json</code></dt><dd>Shows the structure of large JSON data in a few lines.</dd></div>
+                  <div><dt><code>ValExt</code></dt><dd>Short ways to take texts, numbers and lists out of JSON data.</dd></div>
+                  <div><dt><code>yaml_file</code></dt><dd>Reads a YAML file.</dd></div>
+                  <div><dt><code>yaml_str</code></dt><dd>Reads YAML from text.</dd></div>
+                  <div><dt><code>yaml_to_json</code></dt><dd>Turns YAML into JSON data.</dd></div>
+                  <div><dt><code>toml_file</code></dt><dd>Reads a TOML file.</dd></div>
+                  <div><dt><code>toml_str</code></dt><dd>Reads TOML from text.</dd></div>
+                  <div><dt><code>toml_set</code></dt><dd>Changes one value in TOML and keeps the comments.</dd></div>
+                  <div><dt><code>dotenv_file</code></dt><dd>Reads the settings of an env file.</dd></div>
+                  <div><dt><code>csv_rows</code></dt><dd>Reads CSV text as rows.</dd></div>
+                  <div><dt><code>csv_records</code></dt><dd>Reads CSV text as records named after the header row.</dd></div>
+                  <div><dt><code>xml_texts</code></dt><dd>Takes the text out of all XML elements with a given name.</dd></div>
+                </dl>
+              </div>
+            </details>
+            <details class="ref-item" id="helpers-3">
+              <summary><strong>Excel, Word, PowerPoint and PDF</strong><span class="ref-sum">Read office files without an office program</span><span class="drawer-plus" aria-hidden="true">+</span></summary>
+              <div class="ref-body">
+                <dl class="param-list">
+                  <div><dt><code>xlsx_sheets</code></dt><dd>Lists the sheets of a workbook.</dd></div>
+                  <div><dt><code>xlsx_rows</code></dt><dd>Reads the rows of a sheet.</dd></div>
+                  <div><dt><code>xlsx_write</code></dt><dd>Writes a new workbook.</dd></div>
+                  <div><dt><code>docx_text</code></dt><dd>Reads the text of a Word file.</dd></div>
+                  <div><dt><code>pptx_slides</code></dt><dd>Reads slides with their text and speaker notes.</dd></div>
+                  <div><dt><code>pptx_text</code></dt><dd>Reads only the text of all slides.</dd></div>
+                  <div><dt><code>pptx_notes</code></dt><dd>Reads only the speaker notes.</dd></div>
+                  <div><dt><code>pdf_text</code></dt><dd>Reads the text of a PDF.</dd></div>
+                  <div><dt><code>pdf_pages</code></dt><dd>Counts the pages of a PDF.</dd></div>
+                </dl>
+              </div>
+            </details>
+            <details class="ref-item" id="helpers-4">
+              <summary><strong>SQL on your data</strong><span class="ref-sum">Load files as tables and ask questions</span><span class="drawer-plus" aria-hidden="true">+</span></summary>
+              <div class="ref-body">
+                <dl class="param-list">
+                  <div><dt><code>mem_sql_load_file</code></dt><dd>Loads a file as a table, whatever its format.</dd></div>
+                  <div><dt><code>mem_sql_load_csv</code></dt><dd>Loads a CSV file as a table.</dd></div>
+                  <div><dt><code>mem_sql_load_jsonl</code></dt><dd>Loads a JSONL file as a table.</dd></div>
+                  <div><dt><code>mem_sql_load_xlsx</code></dt><dd>Loads an Excel sheet as a table.</dd></div>
+                  <div><dt><code>mem_sql_query</code></dt><dd>Answers a question in SQL.</dd></div>
+                  <div><dt><code>mem_sql_exec</code></dt><dd>Runs SQL that changes tables.</dd></div>
+                  <div><dt><code>sqlite_open</code></dt><dd>Opens or creates a SQLite database file.</dd></div>
+                  <div><dt><code>sqlite_memory</code></dt><dd>Creates a temporary SQLite database in memory.</dd></div>
+                </dl>
+              </div>
+            </details>
+            <details class="ref-item" id="helpers-5">
+              <summary><strong>Keep values between runs</strong><span class="ref-sum">Remember results for the next script</span><span class="drawer-plus" aria-hidden="true">+</span></summary>
+              <div class="ref-body">
+                <dl class="param-list">
+                  <div><dt><code>store</code></dt><dd>Saves a value on disk for later runs.</dd></div>
+                  <div><dt><code>load</code></dt><dd>Reads a saved value.</dd></div>
+                  <div><dt><code>mem_set</code></dt><dd>Keeps a value in memory for this session.</dd></div>
+                  <div><dt><code>mem_get</code></dt><dd>Reads it back.</dd></div>
+                  <div><dt><code>mem_bytes_set</code></dt><dd>Keeps raw bytes in memory for this session.</dd></div>
+                  <div><dt><code>mem_bytes_get</code></dt><dd>Reads them back.</dd></div>
+                  <div><dt><code>mem_mmap</code></dt><dd>Reads large kept bytes without copying them.</dd></div>
+                  <div><dt><code>mem_keys</code></dt><dd>Lists everything kept in this session.</dd></div>
+                  <div><dt><code>mem_rm</code></dt><dd>Deletes one kept value.</dd></div>
+                  <div><dt><code>mem_clear</code></dt><dd>Deletes all kept values and tables.</dd></div>
+                </dl>
+              </div>
+            </details>
+            <details class="ref-item" id="helpers-6">
+              <summary><strong>Run other programs</strong><span class="ref-sum">Start commands, run checks, use Python</span><span class="drawer-plus" aria-hidden="true">+</span></summary>
+              <div class="ref-body">
+                <dl class="param-list">
+                  <div><dt><code>sh</code></dt><dd>Runs a shell command and returns its output.</dd></div>
+                  <div><dt><code>sh_lines</code></dt><dd>Does the same and returns a list of lines.</dd></div>
+                  <div><dt><code>sh_strict</code></dt><dd>Runs a shell command and fails if any part of it fails.</dd></div>
+                  <div><dt><code>checks</code></dt><dd>Runs several checks, shows the result of each, and fails if one failed.</dd></div>
+                  <div><dt><code>cmd</code></dt><dd>Runs a program without a shell.</dd></div>
+                  <div><dt><code>cmd_status</code></dt><dd>Runs a program and returns its exit code, output and errors.</dd></div>
+                  <div><dt><code>cmd_compact</code></dt><dd>Runs a program and removes the noise from its output.</dd></div>
+                  <div><dt><code>shell_quote</code></dt><dd>Makes a text safe to use in a shell command.</dd></div>
+                  <div><dt><code>args</code></dt><dd>Gives the arguments the script was started with.</dd></div>
+                  <div><dt><code>env_var</code></dt><dd>Reads an environment variable.</dd></div>
+                  <div><dt><code>read_stdin</code></dt><dd>Reads what was piped into the script.</dd></div>
+                  <div><dt><code>py_run</code></dt><dd>Runs Python code, with packages if you need them.</dd></div>
+                  <div><dt><code>py_json</code></dt><dd>Sends JSON data to Python and gets JSON back.</dd></div>
+                  <div><dt><code>run_async</code></dt><dd>Runs several waiting tasks side by side.</dd></div>
+                </dl>
+              </div>
+            </details>
+            <details class="ref-item" id="helpers-7">
+              <summary><strong>Git and code</strong><span class="ref-sum">Look at changes, history and source files</span><span class="drawer-plus" aria-hidden="true">+</span></summary>
+              <div class="ref-body">
+                <dl class="param-list">
+                  <div><dt><code>git_status</code></dt><dd>Shows what changed in the working copy.</dd></div>
+                  <div><dt><code>git_diff_files</code></dt><dd>Lists changed files with added and removed lines.</dd></div>
+                  <div><dt><code>git_log</code></dt><dd>Lists commits.</dd></div>
+                  <div><dt><code>git_blame_lines</code></dt><dd>Shows who last changed each line.</dd></div>
+                  <div><dt><code>git_hot_files</code></dt><dd>Finds the files that change most often.</dd></div>
+                  <div><dt><code>changed_lines</code></dt><dd>Tells which lines of a file you changed.</dd></div>
+                  <div><dt><code>only_changed_lines</code></dt><dd>Keeps only the linter messages about lines you changed.</dd></div>
+                  <div><dt><code>new_findings</code></dt><dd>Shows linter messages that were not there in an earlier version.</dd></div>
+                  <div><dt><code>resolve_conflicts</code></dt><dd>Resolves all merge conflicts of a file by your rule.</dd></div>
+                  <div><dt><code>code_symbols</code></dt><dd>Lists the functions and types of source files.</dd></div>
+                  <div><dt><code>code_imports</code></dt><dd>Lists what source files import.</dd></div>
+                  <div><dt><code>code_outline</code></dt><dd>Gives a short overview of the source files in a folder.</dd></div>
+                  <div><dt><code>code_find_refs</code></dt><dd>Finds where a name is used, and ignores comments and texts.</dd></div>
+                  <div><dt><code>diff_text</code></dt><dd>Compares two texts line by line.</dd></div>
+                  <div><dt><code>diff</code></dt><dd>Short name for the same comparison.</dd></div>
+                </dl>
+              </div>
+            </details>
+            <details class="ref-item" id="helpers-8">
+              <summary><strong>Web and network</strong><span class="ref-sum">Fetch pages, call services, test servers</span><span class="drawer-plus" aria-hidden="true">+</span></summary>
+              <div class="ref-body">
+                <dl class="param-list">
+                  <div><dt><code>http_get</code></dt><dd>Fetches a web address as text.</dd></div>
+                  <div><dt><code>http_get_json</code></dt><dd>Fetches JSON from a web address.</dd></div>
+                  <div><dt><code>http_post_json</code></dt><dd>Sends JSON to a web address and returns the answer.</dd></div>
+                  <div><dt><code>http_get_sync</code></dt><dd>Fetches text without async code.</dd></div>
+                  <div><dt><code>http_get_json_sync</code></dt><dd>Fetches JSON without async code.</dd></div>
+                  <div><dt><code>fetch_md</code></dt><dd>Fetches a web page as clean Markdown.</dd></div>
+                  <div><dt><code>html_to_md</code></dt><dd>Turns HTML into clean Markdown.</dd></div>
+                  <div><dt><code>html_select</code></dt><dd>Takes text out of HTML with a CSS selector.</dd></div>
+                  <div><dt><code>html_select_attr</code></dt><dd>Takes links or other attributes out of HTML.</dd></div>
+                  <div><dt><code>html_tables</code></dt><dd>Takes all tables out of HTML.</dd></div>
+                  <div><dt><code>http_bench</code></dt><dd>Measures how fast a server answers under load.</dd></div>
+                  <div><dt><code>port_open</code></dt><dd>Checks whether a port accepts connections.</dd></div>
+                  <div><dt><code>dns_lookup</code></dt><dd>Finds the addresses of a host name.</dd></div>
+                  <div><dt><code>url_encode</code></dt><dd>Makes a text safe to use in a web address.</dd></div>
+                  <div><dt><code>url_decode</code></dt><dd>Turns it back into normal text.</dd></div>
+                  <div><dt><code>ip_in_cidr</code></dt><dd>Checks whether an address belongs to a network range.</dd></div>
+                </dl>
+              </div>
+            </details>
+            <details class="ref-item" id="helpers-9">
+              <summary><strong>Logs, secrets and privacy</strong><span class="ref-sum">Read server logs and hide sensitive text</span><span class="drawer-plus" aria-hidden="true">+</span></summary>
+              <div class="ref-body">
+                <dl class="param-list">
+                  <div><dt><code>parse_log_line</code></dt><dd>Splits a log line into time, level, path and other fields.</dd></div>
+                  <div><dt><code>scan_secrets</code></dt><dd>Finds leaked keys and tokens in a file or folder.</dd></div>
+                  <div><dt><code>redact_secrets</code></dt><dd>Hides keys and tokens in a text.</dd></div>
+                  <div><dt><code>redact_pii</code></dt><dd>Hides email addresses, card numbers and other personal data.</dd></div>
+                  <div><dt><code>jwt_decode</code></dt><dd>Shows what a login token contains. It does not check the signature.</dd></div>
+                  <div><dt><code>x509_inspect_pem</code></dt><dd>Shows owner, issuer and expiry date of a certificate.</dd></div>
+                </dl>
+              </div>
+            </details>
+            <details class="ref-item" id="helpers-10">
+              <summary><strong>Text and patterns</strong><span class="ref-sum">Search, compare and shape text</span><span class="drawer-plus" aria-hidden="true">+</span></summary>
+              <div class="ref-body">
+                <dl class="param-list">
+                  <div><dt><code>clip</code></dt><dd>Shortens a text to a length you choose.</dd></div>
+                  <div><dt><code>regex_cached</code></dt><dd>Searches with a pattern and keeps it ready for the next use.</dd></div>
+                  <div><dt><code>fancy_regex_cached</code></dt><dd>Does the same for patterns that look ahead or behind.</dd></div>
+                  <div><dt><code>multi_match_counts</code></dt><dd>Counts many words in a text in one pass.</dd></div>
+                  <div><dt><code>par_count_regex_matches</code></dt><dd>Counts matches in many files, on all processor cores.</dd></div>
+                  <div><dt><code>fuzzy_score</code></dt><dd>Tells how similar two texts are.</dd></div>
+                  <div><dt><code>strip_accents</code></dt><dd>Removes accents from letters.</dd></div>
+                  <div><dt><code>graphemes</code></dt><dd>Splits text into the characters a reader sees.</dd></div>
+                  <div><dt><code>render_template</code></dt><dd>Fills values into a text template.</dd></div>
+                  <div><dt><code>md_to_html</code></dt><dd>Turns Markdown into HTML.</dd></div>
+                </dl>
+              </div>
+            </details>
+            <details class="ref-item" id="helpers-11">
+              <summary><strong>Numbers, dates and lists</strong><span class="ref-sum">Count, calculate and sort</span><span class="drawer-plus" aria-hidden="true">+</span></summary>
+              <div class="ref-body">
+                <dl class="param-list">
+                  <div><dt><code>counter</code></dt><dd>Counts how often each value occurs.</dd></div>
+                  <div><dt><code>top_n</code></dt><dd>Gives the most frequent values.</dd></div>
+                  <div><dt><code>mean_std</code></dt><dd>Calculates the mean and the standard deviation.</dd></div>
+                  <div><dt><code>percentile</code></dt><dd>Calculates a percentile, such as the median.</dd></div>
+                  <div><dt><code>percentile_nearest</code></dt><dd>Does the same and always returns a value from your data.</dd></div>
+                  <div><dt><code>dec</code></dt><dd>Calculates with exact decimals, for example for money.</dd></div>
+                  <div><dt><code>parse_tz</code></dt><dd>Reads a time zone name such as Europe/Berlin.</dd></div>
+                  <div><dt><code>cron_next</code></dt><dd>Lists the next times a cron schedule runs.</dd></div>
+                  <div><dt><code>rand_range</code></dt><dd>Picks a random whole number in a range.</dd></div>
+                  <div><dt><code>rand_f64</code></dt><dd>Picks a random number between 0 and 1.</dd></div>
+                  <div><dt><code>uuid_v4</code></dt><dd>Creates a random unique ID.</dd></div>
+                  <div><dt><code>uuid_v7</code></dt><dd>Creates a unique ID that sorts by time.</dd></div>
+                  <div><dt><code>Itertools</code></dt><dd>Extra tools for lists, such as group, sort and join.</dd></div>
+                  <div><dt><code>AHashMap</code></dt><dd>A fast lookup table.</dd></div>
+                  <div><dt><code>AHashSet</code></dt><dd>A fast set of unique values.</dd></div>
+                  <div><dt><code>IndexMap</code></dt><dd>A lookup table that keeps its order.</dd></div>
+                  <div><dt><code>IndexSet</code></dt><dd>A set that keeps its order.</dd></div>
+                </dl>
+              </div>
+            </details>
+            <details class="ref-item" id="helpers-12">
+              <summary><strong>Tables, charts and images</strong><span class="ref-sum">Show results and change pictures</span><span class="drawer-plus" aria-hidden="true">+</span></summary>
+              <div class="ref-body">
+                <dl class="param-list">
+                  <div><dt><code>format_table</code></dt><dd>Lines up rows as a readable table.</dd></div>
+                  <div><dt><code>print_table</code></dt><dd>Prints such a table.</dd></div>
+                  <div><dt><code>table</code></dt><dd>Short name for the same.</dd></div>
+                  <div><dt><code>svg_bar_chart</code></dt><dd>Draws a bar chart.</dd></div>
+                  <div><dt><code>svg_line_chart</code></dt><dd>Draws a line chart.</dd></div>
+                  <div><dt><code>qr_svg</code></dt><dd>Creates a QR code as an image.</dd></div>
+                  <div><dt><code>qr_text</code></dt><dd>Shows a QR code in the terminal.</dd></div>
+                  <div><dt><code>img_info</code></dt><dd>Reads the size and format of an image.</dd></div>
+                  <div><dt><code>img_resize</code></dt><dd>Changes the size of an image.</dd></div>
+                  <div><dt><code>img_convert</code></dt><dd>Changes the format of an image.</dd></div>
+                </dl>
+              </div>
+            </details>
+            <details class="ref-item" id="helpers-13">
+              <summary><strong>Archives and checksums</strong><span class="ref-sum">Pack, unpack and compare files</span><span class="drawer-plus" aria-hidden="true">+</span></summary>
+              <div class="ref-body">
+                <dl class="param-list">
+                  <div><dt><code>zip_list</code></dt><dd>Lists the files in a ZIP archive.</dd></div>
+                  <div><dt><code>zip_read_entry</code></dt><dd>Reads one file from a ZIP archive.</dd></div>
+                  <div><dt><code>gzip_compress</code></dt><dd>Packs data with gzip.</dd></div>
+                  <div><dt><code>gzip_decompress</code></dt><dd>Unpacks gzip data.</dd></div>
+                  <div><dt><code>zstd_compress</code></dt><dd>Packs data with Zstandard.</dd></div>
+                  <div><dt><code>zstd_decompress</code></dt><dd>Unpacks Zstandard data.</dd></div>
+                  <div><dt><code>brotli_compress</code></dt><dd>Packs data with Brotli.</dd></div>
+                  <div><dt><code>brotli_decompress</code></dt><dd>Unpacks Brotli data.</dd></div>
+                  <div><dt><code>par_gzip_sizes</code></dt><dd>Shows how small many files get with gzip.</dd></div>
+                  <div><dt><code>sha256_hex</code></dt><dd>Creates a SHA 256 checksum.</dd></div>
+                  <div><dt><code>blake3_hex</code></dt><dd>Creates a BLAKE3 checksum, which is faster.</dd></div>
+                  <div><dt><code>md5_hex</code></dt><dd>Creates an MD5 checksum for older systems.</dd></div>
+                  <div><dt><code>crc32_u32</code></dt><dd>Creates a CRC32 checksum.</dd></div>
+                  <div><dt><code>fnv1a_hex</code></dt><dd>Creates a short, fast checksum that is not for security.</dd></div>
+                  <div><dt><code>hmac_sha256_hex</code></dt><dd>Signs a message with a secret, as webhooks do.</dd></div>
+                  <div><dt><code>hex_encode</code></dt><dd>Writes bytes as hex text.</dd></div>
+                  <div><dt><code>hex_decode</code></dt><dd>Turns hex text back into bytes.</dd></div>
+                  <div><dt><code>b64_encode</code></dt><dd>Writes bytes as Base64 text.</dd></div>
+                  <div><dt><code>b64_decode</code></dt><dd>Turns Base64 text back into bytes.</dd></div>
+                </dl>
+              </div>
+            </details>
+            <details class="ref-item" id="helpers-14">
+              <summary><strong>AI models and other tools</strong><span class="ref-sum">Use a local model or another MCP server</span><span class="drawer-plus" aria-hidden="true">+</span></summary>
+              <div class="ref-body">
+                <dl class="param-list">
+                  <div><dt><code>local_llm</code></dt><dd>Asks an AI model that runs on your machine.</dd></div>
+                  <div><dt><code>local_llm_with</code></dt><dd>Does the same with a model and instructions you name.</dd></div>
+                  <div><dt><code>mcp_servers</code></dt><dd>Lists the other MCP servers you connected.</dd></div>
+                  <div><dt><code>mcp_tools</code></dt><dd>Lists the tools of those servers.</dd></div>
+                  <div><dt><code>mcp_call</code></dt><dd>Calls one of those tools and returns data.</dd></div>
+                  <div><dt><code>mcp_call_text</code></dt><dd>Calls one of those tools and returns text.</dd></div>
+                </dl>
+              </div>
+            </details>
+          </div>
+          <!-- helpers:end -->
+
+        <h3 class="ref-group">Crates</h3>
+        <div class="reference-drawers">
           <details id="crates" class="drawer-card">
             <summary>
-              <span>All 74 precompiled crates (search the 184 helpers with <code>boiler docs</code>)</span>
+              <span>All 74 precompiled crates</span>
               <span class="drawer-plus" aria-hidden="true">+</span>
             </summary>
             <div class="drawer-body">
@@ -1234,7 +1981,7 @@ println!("median={}B p95={}B", stats["p50"], stats["p95"]);</code></pre>
       </div>
     </section>
 
-    <!-- Band 8: White Sticky FAQ (from Obsidian Bento) -->
+    <!-- Band 10: White Sticky FAQ (from Obsidian Bento) -->
     <section id="faq" class="band band-white">
       <div class="container faq-layout">
         <div class="faq-sticky">
@@ -1257,7 +2004,7 @@ println!("median={}B p95={}B", stats["p50"], stats["p95"]);</code></pre>
           </details>
           <details name="faq">
             <summary>Is Boiler faster than Bun or Deno? <span class="faq-plus" aria-hidden="true">+</span></summary>
-            <div class="faq-body">For heavy file work, yes. With a cached release build on every core, Boiler was about 4 times quicker than Bun on a 300 MiB log and about 3.7 times quicker on a 72.7 MiB JSONL file. With its daemon running, a first run that needs a library finishes in 133 ms, where Bun, Deno, and <code>uv run</code> download the package first and take 345 to 923 ms. With the daemon it also runs fresh Rust about 4 to 5 times sooner than <code>cargo +nightly -Zscript</code>. For a small script with nothing to download, Bun and Deno start sooner. The Snippet Start and Large Files benchmark tabs have every figure.</div>
+            <div class="faq-body">For heavy file work, yes. With a cached release build on every core, Boiler was about 4 times quicker than Bun on a 300 MiB log and about 3.7 times quicker on a 72.7 MiB JSONL file. With its daemon running, a first run that needs a library finishes in 133 ms, where Bun, Deno, and <code>uv run</code> download the package first and take 345 to 923 ms. With the daemon it also runs fresh Rust about 4 to 5 times sooner than <code>cargo +nightly -Zscript</code>. For a small script with nothing to download, Bun and Deno start sooner. The Start time and Large files tabs under Benchmarks have every figure.</div>
           </details>
           <details name="faq">
             <summary>Can I still use Python or rtk alongside Boiler? <span class="faq-plus" aria-hidden="true">+</span></summary>
@@ -1279,7 +2026,7 @@ println!("median={}B p95={}B", stats["p50"], stats["p95"]);</code></pre>
       </div>
     </section>
 
-    <!-- Band 9: Deep Obsidian Closing Install Card + Oversized Wordmark Footer -->
+    <!-- Band 11: Deep Obsidian Closing Install Card + Oversized Wordmark Footer -->
     <section id="install" class="band band-dark install-band">
       <div class="container">
         <div class="install-card">

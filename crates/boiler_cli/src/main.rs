@@ -1,3 +1,4 @@
+mod commands;
 mod compact;
 mod docs;
 mod heal;
@@ -281,12 +282,12 @@ fn cmd_run(args: &[String]) -> Result<()> {
         let mut piped_stdin: Option<Vec<u8>> = None;
         // Slurp stdin for the daemon only when the snippet can read it: agent shells hand us a
         // non-TTY stdin that may stay open forever, and waiting for its EOF hangs the run.
-        // ponytail: text match on the source (packs count as "may read"); a snippet reading fd 0
+        // ponytail: text match on the source and on its packs' helpers; a snippet reading fd 0
         // by raw number gets empty stdin here. Pass the fd over the socket if that ever matters.
-        let may_read_stdin = !packs.is_empty()
-            || ["stdin", "/dev/fd/0", "boiler:pack", "boil:pack", "bl:pack"]
-                .iter()
-                .any(|needle| raw_code.contains(needle));
+        let may_read_stdin = ["stdin", "/dev/fd/0"]
+            .iter()
+            .any(|needle| raw_code.contains(needle))
+            || packs::packs_may_read_stdin(&packs, &raw_code);
         #[cfg(unix)]
         if !is_dash_source && may_read_stdin && unsafe { libc::isatty(0) == 0 } {
             let mut buf = Vec::new();
@@ -1915,6 +1916,9 @@ fn cmd_pack(args: &[String]) -> Result<()> {
                 i += 1;
             }
 
+            if let Some(note) = packs::bundled_crates_note(&crates) {
+                eprintln!("{note}");
+            }
             let (meta, resolved) = add_pack(
                 name,
                 scope,
@@ -2088,7 +2092,38 @@ fn cmd_pack(args: &[String]) -> Result<()> {
             println!("removed pack `{name}` from `{}` scope", removed_from.as_str());
             Ok(())
         }
-        other => bail!("Unknown pack subcommand: {other}. Expected list, show, add, build, export, install, or rm"),
+        "extend" => {
+            let usage = "Usage: boiler pack extend <name> <--helpers file.rs | --helpers-code \"...\"> [--scope project|global] [--offline]";
+            let name = args.get(1).ok_or_else(|| anyhow!("{usage}"))?;
+            let mut scope: Option<PackScope> = None;
+            let mut code = String::new();
+            let mut offline = false;
+            let mut rest = args[2..].iter();
+            while let Some(flag) = rest.next() {
+                let mut value = || {
+                    rest.next()
+                        .ok_or_else(|| anyhow!("missing value after {flag}"))
+                };
+                match flag.as_str() {
+                    "--scope" => scope = Some(PackScope::from_str(value()?)?),
+                    "--helpers-code" => code = value()?.clone(),
+                    "--helpers" => {
+                        let path = value()?;
+                        code = fs::read_to_string(path)
+                            .with_context(|| format!("failed to read helpers file {path}"))?;
+                    }
+                    "--offline" => offline = true,
+                    other => bail!("Unknown flag for `boiler pack extend`: {other}\n{usage}"),
+                }
+            }
+            let (meta, _) = packs::extend_pack(name, scope, &code, offline)?;
+            println!("extended pack `{}` ({})", meta.name, meta.scope.as_str());
+            if !packs::pack_active(meta.scope) {
+                eprintln!("{}", tools::TRUST_NOTE);
+            }
+            Ok(())
+        }
+        other => bail!("Unknown pack subcommand: {other}. Expected list, show, add, extend, build, export, install, or rm"),
     }
 }
 
@@ -2738,6 +2773,10 @@ fn cmd_info(args: &[String]) -> Result<()> {
 }
 
 fn cmd_docs(args: &[String]) -> Result<()> {
+    if args == ["--json"] {
+        println!("{}", serde_json::to_string_pretty(&docs::to_json())?);
+        return Ok(());
+    }
     let query = if args.is_empty() {
         None
     } else {
@@ -3717,73 +3756,10 @@ fn cmd_trust(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// `boiler <sub> --help`: the usage lines of that subcommand, taken from the full help.
-fn print_sub_help(sub: &str) {
-    let help = help_text();
-    let sub = if sub == "tool" { "plate" } else { sub };
-    let head = format!("boiler {sub} ");
-    let mut shown = false;
-    let mut in_block = false;
-    for line in help.lines() {
-        let t = line.trim_start();
-        // A continuation line is indented deeper than a `boiler ...` usage line.
-        in_block = t.starts_with(&head) || (in_block && !t.starts_with("boiler "));
-        if in_block {
-            println!("{}", line.trim_end());
-            shown = true;
-        }
-    }
-    if !shown {
-        println!("{help}");
-    } else {
-        println!("\nRun `boiler --help` for all commands and `boiler docs {sub}` for details.");
-    }
-}
-
-fn print_help() {
-    println!("{}", help_text());
-}
-
-fn help_text() -> String {
-    format!(
-        "Boiler (boiler / boil / bl {}) — preheated single-file Rust runner & compounding agent toolbelt\n\n\
-         USAGE:\n\
-           boiler <script.rs | script.py> [args...]     (aliases: `boil`, `bl`; every arg after path goes to script)\n\
-           boiler run [<script> | - | -e <code>] [options] [--read-only] [--no-net] [--dry-run] [--py] [--with pkg,...] [args...] [-- <args...>]\n\
-             (args and unknown flags after the script go to it; `--` forces the rest)\n\
-           boiler --py | --with pkg,... ...             (same as `boiler run --py | --with pkg,... ...`)\n\
-           boiler check [<script.rs> | - | -e <code>] [--release] [--auto-heal] [--timing]\n\
-           boiler build [<script.rs> | - | -e <code>] [-o <path>] [--dev] [--no-heal] [--timing]\n\
-           boiler watch <script.rs | plate-name> [--on <glob>] [--debounce <ms>] [--once] [--clear] [--plate]\n\
-           boiler plate <list | search | show | catalog | install <src> | save | promote | rm | run | name> [args]  (alias: tool)\n\
-           boiler pack <list | show | add | build | export | install | rm> [options]\n\
-           boiler upstream <list | search | inspect | add | import | rm | test> [options]\n\
-           boiler trust [--revoke | --status]            (use this workspace's plates as MCP tools, its upstream servers and its packs)\n\
-           boiler init [--agents | --claude | --cursor | --codex | --antigravity | --gemini] [--dry-run] [--json]\n\
-           boiler state <list | get <k> | set <k> <json> | rm <k> | clear>\n\
-           boiler mem [--session <name>] <list | get | set | rm | clear | tables | inspect | load | sql | sessions>\n\
-             mem inspect [path] | mem load [table=]path[@sheet]... | mem sql [--load [table=]path[@sheet]]... [--out <file>] [--title <t>] \"<SQL>\"\n\
-             (path: jsonl, csv, tsv, json[@key.path], xlsx[@Sheet|@*], fs:, text:, pdf:, docx:, pptx:, logs:, env:, \"git:[log|files] [git log args]\")\n\
-           boiler exec [--raw] [--max-output N] [--] <cmd> [args...]   (run shell command with output compaction)\n\
-           boiler gain [--since 24h|7d] [--json | --reset]              (show output bytes saved by compaction, and bytes read from files vs returned by run/mem/plate)\n\
-           boiler hook <status | install [--force] | uninstall | rewrite>  (Claude Code Bash hook; init --agents installs it unless rtk is present)\n\
-           boiler daemon <status | start | stop>\n\
-           boiler cache <status | clear [--all]>\n\
-           boiler docs [query]\n\
-           boiler doctor [--json]\n\
-           boiler setup [--status | --auto [--repo owner/repo] [--version tag] | --from-file <tar.gz> | --url <url>] [--sha256 <hex>]\n\
-           boiler update                                (install the latest release over this binary)\n\
-           boiler mcp\n\
-           boiler info [--json]\n\
-           boiler --version",
-        docs::VERSION
-    )
-}
-
 fn main() -> Result<()> {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() {
-        print_help();
+        print!("{}", commands::overview());
         return Ok(());
     }
     // Internal: the runner's wrapper for rail-flagged runs. Before anything that might write.
@@ -3794,21 +3770,18 @@ fn main() -> Result<()> {
     update::maybe_prompt(&args);
     match args[0].as_str() {
         "-h" | "--help" | "help" => {
-            print_help();
+            print!("{}", commands::overview());
             Ok(())
         }
         "-V" | "--version" | "version" => {
             println!("boiler {}", docs::VERSION);
             Ok(())
         }
-        // `boiler <sub> --help` prints that subcommand's usage. Not for `run`, `exec` after its
-        // command, `mcp` or a script: there the flag belongs to the program that is started.
-        sub @ ("check" | "build" | "plate" | "tool" | "pack" | "upstream" | "init" | "trust"
-        | "state" | "mem" | "exec" | "gain" | "hook" | "daemon" | "watch" | "cache"
-        | "docs" | "doctor" | "info" | "setup" | "update")
-            if matches!(args.get(1).map(String::as_str), Some("-h" | "--help")) =>
+        // Only directly after the command: later, the flag can belong to the script or program.
+        sub if matches!(args.get(1).map(String::as_str), Some("-h" | "--help"))
+            && commands::help_for(sub).is_some() =>
         {
-            print_sub_help(sub);
+            print!("{}", commands::help_for(sub).unwrap_or_default());
             Ok(())
         }
         "run" => cmd_run(&args[1..]),

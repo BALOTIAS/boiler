@@ -1,0 +1,17 @@
+{
+  "created_at_unix": 1797312000,
+  "description": "Write the command and helper sections of landing/index.html from `boiler docs --json` (--check only compares)",
+  "has_source": true,
+  "last_used_unix": 0,
+  "name": "landing-reference",
+  "release": false,
+  "run_count": 0,
+  "scope": "project",
+  "tags": [
+    "rust",
+    "landing",
+    "docs",
+    "sync"
+  ],
+  "usage": "boiler plate landing-reference [--check]"
+}

@@ -338,10 +338,7 @@ pub fn wrap_snippet(raw_code: &str) -> (String, usize) {
 /// Wrap snippet body with optional companion packs imported via `use boiler_pack_<name>::*;`.
 pub fn wrap_snippet_with_packs(raw_code: &str, packs: &[ResolvedPack]) -> (String, usize) {
     let clean = strip_shebang(raw_code);
-    let mut pack_uses = String::new();
-    for p in packs {
-        pack_uses.push_str(&format!("use {}::*;\n", p.crate_ident));
-    }
+    let pack_uses = crate::packs::pack_imports(packs);
     if contains_fn_main(&clean) {
         // A whole program gets the same imports, appended: item order does not matter in Rust,
         // and leading `#![...]` attributes and every line number stay where the user put them.
@@ -351,7 +348,12 @@ pub fn wrap_snippet_with_packs(raw_code: &str, packs: &[ResolvedPack]) -> (Strin
         } else {
             clean
         };
-        let imports = format!("use boiler_prelude::*;\n{pack_uses}")
+        // Globs only: a named import would clash with an item of the same name in the program.
+        let globs: String = packs
+            .iter()
+            .map(|p| format!("use {}::*;\n", p.crate_ident))
+            .collect();
+        let imports = format!("use boiler_prelude::*;\n{globs}")
             .lines()
             .map(|u| format!("#[allow(unused_imports)] {u}\n"))
             .collect::<String>();
@@ -389,10 +391,7 @@ pub fn wrap_snippet_cdylib(raw_code: &str, packs: &[ResolvedPack]) -> Option<(St
     if contains_fn_main(&clean) || clean.contains("process::exit") {
         return None;
     }
-    let mut pack_uses = String::new();
-    for p in packs {
-        pack_uses.push_str(&format!("use {}::*;\n", p.crate_ident));
-    }
+    let pack_uses = crate::packs::pack_imports(packs);
     if clean.contains(".await") {
         let wrapped = format!(
             "#![allow(unused_imports, dead_code, unused_variables)]\n\

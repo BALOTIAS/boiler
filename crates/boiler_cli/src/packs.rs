@@ -3,7 +3,7 @@ use crate::setup::resolve_toolchain;
 use crate::tools::parse_tags_csv;
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -452,6 +452,8 @@ pub struct ResolvedPack {
     pub deps_dir: PathBuf,
     pub rpath_dir: PathBuf,
     pub fingerprint: String,
+    /// Names a script gets from the pack, see `pack_imports`.
+    pub exports: Vec<String>,
 }
 
 fn now_unix() -> u64 {
@@ -534,6 +536,257 @@ fn dylib_filename(crate_ident: &str, fingerprint: &str) -> String {
     } else {
         format!("lib{crate_ident}-{fingerprint}.so")
     }
+}
+
+/// One top-level item of Rust source: its byte range with the comments above it, a key that is
+/// equal for two items that cannot stand side by side, and its name when it is `pub`.
+struct Item {
+    range: std::ops::Range<usize>,
+    key: String,
+    public_name: Option<String>,
+}
+
+/// Split helper code into its top-level items.
+/// ponytail: a brace matcher, not a parser. It does not expand macros, and `#[cfg]` twins count as
+/// one item; the compiler then reports what is missing, and the caller restores the old file.
+fn top_items(src: &str) -> Vec<Item> {
+    // Same length as `src`, with strings and comments blanked, so that only code is matched.
+    let mut code = String::with_capacity(src.len());
+    for (is_code, text) in crate::runner::code_segments(src) {
+        if is_code {
+            code.push_str(text);
+        } else {
+            code.extend(text.bytes().map(|b| if b == b'\n' { '\n' } else { ' ' }));
+        }
+    }
+    let bytes = code.as_bytes();
+    let mut items = Vec::new();
+    let mut pos = 0;
+    while let Some(skip) = code[pos..].find(|c: char| !c.is_whitespace()) {
+        let start = pos + skip;
+        let mut head = start;
+        while code[head..].starts_with("#[") {
+            let mut depth = 0;
+            let close = code[head..].bytes().position(|b| {
+                depth += i32::from(b == b'[') - i32::from(b == b']');
+                b == b']' && depth == 0
+            });
+            let Some(close) = close else { return items };
+            head += close + 1;
+            head += code[head..].len() - code[head..].trim_start().len();
+        }
+        let header = &code[head..];
+        let stop = header.find(['{', ';', '=']).unwrap_or(header.len());
+        let words: Vec<&str> = header[..stop]
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .filter(|w| !w.is_empty())
+            .collect();
+        const KINDS: [&str; 10] = [
+            "fn", "struct", "enum", "union", "trait", "mod", "type", "const", "static", "use",
+        ];
+        let is_fn = words.iter().take(5).any(|w| *w == "fn") && !header.starts_with("impl");
+        let kind = words.iter().take(4).position(|w| {
+            if is_fn {
+                *w == "fn"
+            } else {
+                *w == "impl" || KINDS.contains(w)
+            }
+        });
+        let kind_word = kind.map(|k| words[k]).unwrap_or("");
+        let to_semicolon = matches!(kind_word, "type" | "const" | "static" | "use");
+        let mut depth = 0;
+        let end = (head..bytes.len()).find(|&i| match bytes[i] {
+            b'{' | b'(' | b'[' => {
+                depth += 1;
+                false
+            }
+            b')' | b']' => {
+                depth -= 1;
+                false
+            }
+            b'}' => {
+                depth -= 1;
+                depth == 0 && !to_semicolon
+            }
+            b';' => depth == 0,
+            _ => false,
+        });
+        let end = end.map_or(src.len(), |e| e + 1);
+        let name = match kind_word {
+            "" | "impl" | "use" => None,
+            _ => kind.and_then(|k| words[k + 1..].iter().find(|w| **w != "mut")),
+        };
+        let key = match (kind_word, name) {
+            ("fn" | "const" | "static", Some(n)) => format!("value {n}"),
+            (_, Some(n)) => format!("type {n}"),
+            ("impl", None) => header[..stop].split_whitespace().collect(),
+            _ => code[head..end].split_whitespace().collect(),
+        };
+        let mut from = start;
+        while let Some(line) = src[pos..from]
+            .trim_end_matches([' ', '\t'])
+            .strip_suffix('\n')
+        {
+            let line_start = pos + line.rfind('\n').map_or(0, |n| n + 1);
+            if !src[line_start..from].trim_start().starts_with("//") {
+                break;
+            }
+            from = line_start;
+        }
+        let public = header.starts_with("pub ");
+        items.push(Item {
+            range: from..end,
+            key,
+            public_name: name.filter(|_| public).map(|n| n.to_string()),
+        });
+        pos = end;
+    }
+    items
+}
+
+/// `old` with the items of `new`: an item that both have is replaced, the others are added.
+fn merge_helpers(old: &str, new: &str) -> String {
+    let keys: HashSet<String> = top_items(new).into_iter().map(|i| i.key).collect();
+    let mut kept = String::new();
+    let mut pos = 0;
+    for item in top_items(old) {
+        if keys.contains(&item.key) {
+            kept.push_str(&old[pos..item.range.start]);
+            pos = item.range.end;
+        }
+    }
+    kept.push_str(&old[pos..]);
+    format!("{}\n\n{}\n", kept.trim(), new.trim())
+        .trim_start()
+        .to_string()
+}
+
+/// Add helpers to a pack, or replace those it has with the same name; the rest of the pack stays.
+/// A pack that does not exist is created. If the pack does not build, its old helpers are restored.
+pub fn extend_pack(
+    name: &str,
+    scope: Option<PackScope>,
+    helpers_code: &str,
+    offline: bool,
+) -> Result<(PackMeta, Option<ResolvedPack>)> {
+    if helpers_code.trim().is_empty() {
+        bail!("pack extend needs the code of at least one helper");
+    }
+    let exists = |s: PackScope| {
+        s.dir()
+            .is_ok_and(|d| d.join(format!("{name}.json")).is_file())
+    };
+    let found = [PackScope::Project, PackScope::Global]
+        .into_iter()
+        .filter(|s| scope.is_none() || scope == Some(*s))
+        .find(|s| exists(*s));
+    let Some(found) = found else {
+        let scope = scope.unwrap_or(PackScope::Project);
+        let none = BTreeMap::new();
+        return add_pack(
+            name,
+            scope,
+            "",
+            vec![],
+            none,
+            Some(helpers_code),
+            true,
+            offline,
+        );
+    };
+    let dir = found.dir()?;
+    let mut meta = PackMeta::load(&dir.join(format!("{name}.json")), found)?;
+    let rs_path = dir.join(format!("{name}.rs"));
+    let old = fs::read_to_string(&rs_path).ok();
+    fs::write(
+        &rs_path,
+        merge_helpers(old.as_deref().unwrap_or(""), helpers_code),
+    )?;
+    meta.helpers_path = Some(rs_path.clone());
+    meta.write_manifest()?;
+    if !pack_active(found) {
+        return Ok((meta, None));
+    }
+    match build_pack(name, Some(found), offline) {
+        Ok(rp) => Ok((meta, Some(rp))),
+        Err(e) => {
+            match old {
+                Some(text) => fs::write(&rs_path, text)?,
+                None => {
+                    fs::remove_file(&rs_path)?;
+                    meta.helpers_path = None;
+                    meta.write_manifest()?;
+                }
+            }
+            Err(e.context(format!("pack `{name}` was not changed")))
+        }
+    }
+}
+
+/// Names that a script gets from a pack: its crates and its `pub` helpers.
+fn pack_exports(meta: &PackMeta) -> Vec<String> {
+    let mut names: Vec<String> = meta.crates.keys().map(|c| c.replace('-', "_")).collect();
+    let src = meta.helpers_path.as_ref().map(fs::read_to_string);
+    if let Some(Ok(src)) = src {
+        names.extend(top_items(&src).into_iter().filter_map(|i| i.public_name));
+    }
+    names
+}
+
+/// The imports of the packs for a script body, one line per pack. A named import wins over the
+/// glob import of the prelude, so a pack can have its own `semver` or its own `clip`. A name that
+/// two packs have stays ambiguous, and the compiler says so when the script uses it.
+pub fn pack_imports(packs: &[ResolvedPack]) -> String {
+    let mut out = String::new();
+    for p in packs {
+        let elsewhere = |n: &String| {
+            packs
+                .iter()
+                .any(|o| o.crate_ident != p.crate_ident && o.exports.contains(n))
+        };
+        let names: BTreeSet<&str> = p
+            .exports
+            .iter()
+            .filter(|n| !elsewhere(n))
+            .map(String::as_str)
+            .collect();
+        out.push_str(&format!("use {}::*;", p.crate_ident));
+        for n in names {
+            out.push_str(&format!(" use {}::{n};", p.crate_ident));
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// Whether the packs of a script can read stdin: their helper code names it, or they contain a
+/// local crate. ponytail: a crate from crates.io that reads stdin on its own is not seen.
+pub fn packs_may_read_stdin(cli_packs: &[String], raw_code: &str) -> bool {
+    let names = merge_pack_names(cli_packs, raw_code).unwrap_or_default();
+    names.iter().any(|n| {
+        let Ok(meta) = locate_pack(n, None) else {
+            return false;
+        };
+        let src = meta.helpers_path.as_ref().map(fs::read_to_string);
+        meta.crates.values().any(|c| !c.is_external())
+            || matches!(src, Some(Ok(s)) if s.contains("stdin") || s.contains("/dev/fd/0"))
+    })
+}
+
+/// A note for a pack that lists crates which the prelude bundles.
+pub fn bundled_crates_note(crates: &BTreeMap<String, CrateDepSpec>) -> Option<String> {
+    let same = |a: &str, b: &str| a.replace('-', "_") == b.replace('-', "_");
+    let dup: Vec<String> = crates
+        .keys()
+        .filter(|c| crate::docs::BUNDLED_CRATES.iter().any(|b| same(c, b)))
+        .map(|c| format!("`{c}`"))
+        .collect();
+    (!dup.is_empty()).then(|| {
+        format!(
+            "note: boiler already bundles {}. Scripts with this pack use the pack's own copy, whose types do not match those of the prelude helpers. Leave it out unless you need another version.",
+            dup.join(", ")
+        )
+    })
 }
 
 /// Remove the libraries of earlier versions of a pack from its own build directory.
@@ -963,6 +1216,7 @@ pub fn build_pack(
         if let Ok(saved_fp) = fs::read_to_string(&fp_file) {
             if saved_fp.trim() == built_stamp(&fingerprint).trim() {
                 return Ok(ResolvedPack {
+                    exports: pack_exports(&meta),
                     name: meta.name,
                     crate_ident,
                     dylib_path: fs::canonicalize(&dylib_path).unwrap_or(dylib_path),
@@ -1049,6 +1303,7 @@ pub fn build_pack(
     fs::write(&fp_file, built_stamp(&fingerprint))?;
     remove_old_dylibs(&target_release, &crate_ident, &dylib_name);
     Ok(ResolvedPack {
+        exports: pack_exports(&meta),
         name: meta.name,
         crate_ident,
         dylib_path: fs::canonicalize(&dylib_path).unwrap_or(dylib_path),
@@ -1480,6 +1735,7 @@ pub fn install_pack_wheel(
         }
         fs::write(cache_dir.join("fingerprint.txt"), built_stamp(&local_fp))?;
         let resolved = ResolvedPack {
+            exports: pack_exports(&meta),
             name: meta.name.clone(),
             crate_ident: meta.crate_ident(),
             dylib_path: fs::canonicalize(&dst_dylib).unwrap_or(dst_dylib),
@@ -1502,6 +1758,33 @@ pub fn parse_pack_tags(raw: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_merge_helpers_replaces_by_name_and_keeps_the_rest() {
+        let old = "//! Pack.\n\nuse std::fs;\n\n/// Doc } of a.\n#[inline]\npub fn a(x: [u8; 2]) -> u8 { x[0] }\n\npub const LIMIT: [u8; 2] = [1, 2];\n\npub struct P(u8);\nimpl P { pub fn get(&self) -> u8 { self.0 } }\n\n// keep\npub fn b() -> &'static str { \"fn a() {\" }\n";
+        let new = "use std::fs;\n/// New a.\npub fn a() -> u8 { 1 }\npub fn c() {}\nimpl P { pub fn get(&self) -> u8 { 2 } }";
+        let got = merge_helpers(old, new);
+        for gone in ["Doc } of a", "#[inline]", "self.0"] {
+            assert!(!got.contains(gone), "{gone} in:\n{got}");
+        }
+        for kept in [
+            "//! Pack.",
+            "LIMIT",
+            "struct P(u8);",
+            "// keep\npub fn b()",
+            "pub fn c()",
+        ] {
+            assert!(got.contains(kept), "{kept} not in:\n{got}");
+        }
+        assert_eq!(got.matches("use std::fs;").count(), 1, "{got}");
+        assert_eq!(got.matches("pub fn a(").count(), 1, "{got}");
+        assert_eq!(merge_helpers("", "pub fn x() {}"), "pub fn x() {}\n");
+        let names: Vec<_> = top_items(&got)
+            .into_iter()
+            .filter_map(|i| i.public_name)
+            .collect();
+        assert_eq!(names, ["LIMIT", "P", "b", "a", "c"]);
+    }
 
     #[test]
     fn test_parse_crate_spec_and_directives() {

@@ -6574,7 +6574,8 @@ pub fn x509_inspect_pem(pem_str: &str) -> Result<Value> {
     }))
 }
 
-fn clip(s: &str, max: usize) -> String {
+/// The first `max` characters of `s`, with `...` at the end when something was cut.
+pub fn clip(s: &str, max: usize) -> String {
     let mut out: String = s.chars().take(max).collect();
     if s.chars().count() > max {
         out.push_str("...");
@@ -6822,6 +6823,76 @@ pub fn only_changed_lines(findings: &str, base: Option<&str>) -> Result<Vec<Stri
         }
     }
     Ok(kept)
+}
+
+/// Findings of a linter that `path` has now and did not have at `base` (default `HEAD`). `cmd`
+/// reads the text of the file from stdin, and `{file}` in it stands for the path, so the linter
+/// keeps its config and its import resolution. It runs twice, once per version. Lines are
+/// compared without their numbers, because an edit moves the findings below it; when a finding
+/// occurs more often than before, the last ones are returned.
+pub fn new_findings(path: impl AsRef<Path>, base: Option<&str>, cmd: &str) -> Result<Vec<String>> {
+    if is_read_only() || is_dry_run() {
+        bail!("blocked by safety mode: new_findings({cmd})");
+    }
+    let p = path.as_ref();
+    let dir = p.parent().unwrap_or(Path::new(""));
+    let name = p
+        .file_name()
+        .with_context(|| format!("new_findings: `{}` has no file name", p.display()))?
+        .to_string_lossy();
+    let base = base
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("HEAD");
+    git_in(
+        dir,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{base}^{{commit}}"),
+        ],
+    )
+    .with_context(|| format!("new_findings: unknown git version `{base}`"))?;
+    let cmd = cmd.replace("{file}", &shell_quote(&p.to_string_lossy()));
+    let lint = |text: String| -> Result<Vec<String>> {
+        with_temp_file(".txt", text, |input| {
+            let out = Command::new("sh")
+                .args(["-c", &cmd])
+                .stdin(fs::File::open(input)?)
+                .output()
+                .with_context(|| format!("failed to run `{cmd}`"))?;
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            // A linter exits 1 when it finds something, so only a failure without output counts.
+            if !out.status.success() && stdout.trim().is_empty() {
+                bail!(
+                    "`{cmd}` exited with {}:\n{}",
+                    out.status,
+                    output_tail(&out, 15)
+                );
+            }
+            Ok(stdout.lines().map(|l| l.trim_end().to_string()).collect())
+        })
+    };
+    // A file that `base` does not have had no findings.
+    let before = match git_in(dir, &["show", &format!("{base}:./{name}")]) {
+        Ok(text) => lint(text)?,
+        Err(_) => Vec::new(),
+    };
+    let digits = regex_cached(r"\d+")?;
+    let key = |line: &str| digits.replace_all(line.trim(), "#").into_owned();
+    let mut known: HashMap<String, usize> = HashMap::new();
+    for line in &before {
+        *known.entry(key(line)).or_default() += 1;
+    }
+    let mut fresh = lint(read(p)?)?;
+    fresh.retain(|line| {
+        let seen = known.entry(key(line)).or_default();
+        let is_new = *seen == 0 && !line.trim().is_empty();
+        *seen = seen.saturating_sub(1);
+        is_new
+    });
+    Ok(fresh)
 }
 
 /// Every item of a text that holds one or more JSON values back to back, as `glab api --paginate`
@@ -7385,8 +7456,18 @@ mod tests {
         let kept = only_changed_lines(&findings, None).unwrap();
         assert_eq!(kept.len(), 2, "{kept:?}");
         assert!(kept[0].ends_with("mine") && kept[1].ends_with("mine too"));
+        // A finding that only moved is not new, a second one of the same kind is.
+        let lint = "grep -n -E 'l3|new' | sed 's|^|{file}:|'";
+        assert_eq!(
+            new_findings(&f, None, lint).unwrap(),
+            vec![format!("{shown}:5:new 5"), format!("{shown}:6:new 6")]
+        );
+        assert!(new_findings(&f, Some("nope"), lint).is_err());
+        let err = new_findings(&f, None, "no-such-linter {file}").unwrap_err();
+        assert!(format!("{err:#}").contains("no-such-linter"), "{err:#}");
         let fresh = dir.join("fresh.txt");
         fs::write(&fresh, "a\nb\n").unwrap();
+        assert_eq!(new_findings(&fresh, None, "grep -n b").unwrap(), ["2:b"]);
         assert_eq!(changed_lines(&fresh, None).unwrap(), vec![(1, 2)]);
 
         git(&["add", "."]);

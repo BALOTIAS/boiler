@@ -12,7 +12,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **JSON helpers:** `json_stream_file` / `json_stream_str` read several JSON values back to back, as `glab api --paginate` writes them; `json_set(&mut v, "a.b", x)` sets a dotted path and `json_edit(path, |v| ...)` changes a file in place and keeps its key order, indentation and final newline, so the diff shows the edit (an array written on one line is expanded).
 - **`boiler_mem` reads git history and nested JSON:** `git:log [git log args]` gives one row per commit and `git:files [args]` one row per commit and path, with authors merged by `.mailmap`. `file.json@key.path` (or `sheet`) loads the rows below a path; arrays on the way are flattened and each row inherits the scalar fields of its parents, so `eslint.json@messages` has `filePath` next to `ruleId`. A `.json` file with several values back to back loads as one table.
 - **`boiler doctor` builds a pack:** an 11th check, `pack_build`, builds a small helper pack for real. Without cargo it passes and says that packs are unavailable.
-- **`boiler <command> --help`** prints the usage of that command, and `boiler -e '<code>'` is short for `boiler run -e '<code>'`.
+- **File edits without Rust strings:** MCP `boiler_run` takes `edits: [{path, old, new}]`. Each `old` must match exactly once, and no file changes unless all edits apply. `code` is optional then and runs after the edits, for example to run the tests and commit. `dry_run` only lists the edits.
+- **`boiler pack extend`** (MCP `boiler_pack` with `action: "extend"`) adds helpers to a pack or replaces those with the same name, and creates the pack if needed. If the new code does not build, the pack stays as it was. `pack add` still replaces the whole pack.
+- **`new_findings(path, base, cmd)`** runs a linter on a file and on its version in git, and returns only the new findings. **`clip(s, max)`** cuts a text after `max` characters.
+- **A note for crates that boiler bundles:** `pack add` says when a listed crate, such as `semver`, is already part of the prelude.
+- **Help for every command:** `boiler --help` lists all 22 commands in groups, and `boiler <command> --help` shows the calls, every option with its default, and an example. `boiler docs --json` prints the same data with all helpers and crates, and `boiler docs environment variables` lists the settings of that kind. `boiler -e '<code>'` is short for `boiler run -e '<code>'`.
 
 ### Changed
 - **Faster runs with a pack (macOS on Apple silicon):** a script that uses a pack now takes the same in-process path as a script without one. A new script takes about 95 ms over MCP instead of about 310 ms, and a repeated one under 1 ms instead of 22 ms.
@@ -24,6 +28,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **`pdf_text` reports a missing text layer:** for an image-only PDF it still returns an empty string, and now writes a note to stderr.
 
 ### Fixed
+- **Buttons and links in the tabs of the landing page:** the hidden tabs lay on top of the open one and caught its clicks.
+- **`boiler run --pack` no longer waits for stdin:** a run with a pack read stdin to its end before it started, so it never finished when the caller kept stdin open. It now reads stdin only when the script or the pack uses it.
+- **Names of a pack win over the prelude:** a pack with its own `semver` or a helper called `clip` made that name ambiguous in scripts, and they did not compile.
+- **`boiler run --help` and `boiler mcp --help` show help:** the first was an unknown flag, and the second started the server.
 - **A changed pack ran its old code:** an MCP session that had used a pack kept running the old helpers after the pack changed, until the session ended. The file name of a pack library now contains its fingerprint, so the new version is loaded.
 - **Packs build inside a Cargo workspace:** in a repository whose root `Cargo.toml` has a `[workspace]`, every project pack failed with "current package believes it's in a workspace when it's not". The generated pack manifest is now its own workspace root.
 - **`save_as` on a Python run is an error:** MCP `boiler_run` with `lang: "python"` ignored `save_as` without saying so, and nothing was saved.

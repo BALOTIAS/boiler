@@ -1210,7 +1210,7 @@ fn test_cli_version_info_json_and_docs() {
     let parsed: Value = serde_json::from_slice(&info_json.stdout).unwrap();
     assert_eq!(parsed["boiler_version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(parsed["crates"].as_array().unwrap().len(), 74);
-    assert_eq!(parsed["helpers"].as_array().unwrap().len(), 184);
+    assert_eq!(parsed["helpers"].as_array().unwrap().len(), 186);
 
     let docs_all = boiler_cmd(&dir).arg("docs").output().unwrap();
     assert!(docs_all.status.success());
@@ -3968,7 +3968,7 @@ fn test_mcp_token_cuts_row_cap_and_info_query() {
         "expected compact boiler_info JSON"
     );
     let full_info: Value = serde_json::from_str(full_info_txt).unwrap();
-    assert_eq!(full_info["helpers"].as_array().unwrap().len(), 184);
+    assert_eq!(full_info["helpers"].as_array().unwrap().len(), 186);
     let filt_info_txt = resps[3]["result"]["content"][0]["text"].as_str().unwrap();
     assert!(
         filt_info_txt.contains("sqlite_open(path) -> Result<rusqlite::Connection>  // ")
@@ -6101,4 +6101,166 @@ fn test_mcp_run_notes_a_repeated_helper() {
         "{}",
         text[5]
     );
+}
+
+#[test]
+fn test_pack_extend_keeps_helpers_and_pack_names_win() {
+    let dir = TempDir::new("pack_extend");
+    let pack = |action: &str, code: &str| {
+        (
+            "boiler_pack",
+            serde_json::json!({"action": action, "name": "kit", "helpers_code": code}),
+        )
+    };
+    let run = |code: &str| {
+        (
+            "boiler_run",
+            serde_json::json!({"code": code, "packs": ["kit"]}),
+        )
+    };
+    let res = mcp_calls(
+        &dir,
+        &[
+            pack("extend", "pub fn a() -> u8 { 1 }\n\n/// Not the one of the prelude.\npub fn clip(n: u8) -> u8 { n }"),
+            pack("extend", "pub fn b() -> u8 { a() + 1 }"),
+            pack("extend", "pub fn a() -> u8 { 10 }"),
+            run("println!(\"<{} {} {}>\", a(), b(), clip(7));"),
+            pack("extend", "pub fn b() -> u8 { \"no\" }"),
+            run("println!(\"<{}>\", b());"),
+        ],
+    );
+    let text: Vec<&str> = res.iter().map(result_text).collect();
+    assert!(text[1].contains("has: a, clip, b"), "{}", text[1]);
+    assert!(text[3].contains("<10 11 7>"), "{}", text[3]);
+    assert_eq!(res[4]["isError"], true);
+    assert!(
+        text[4].contains("pack `kit` was not changed"),
+        "{}",
+        text[4]
+    );
+    assert!(text[5].contains("<11>"), "{}", text[5]);
+
+    // A pack with a crate the prelude bundles: a note, and the pack's crate is the one in scope.
+    let own = dir.path().join("hex");
+    fs::create_dir_all(own.join("src")).unwrap();
+    fs::write(
+        own.join("Cargo.toml"),
+        "[package]\nname = \"hex\"\nversion = \"9.0.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    fs::write(own.join("src/lib.rs"), "pub fn own() -> u32 { 9 }\n").unwrap();
+    let out = boiler_cmd(&dir)
+        .args(["pack", "add", "only", "--crates"])
+        .arg(format!("hex=path:{}", own.display()))
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    assert!(err.contains("boiler already bundles `hex`"), "{err}");
+    let out = boiler_cmd(&dir)
+        .args([
+            "run",
+            "--pack",
+            "only",
+            "-e",
+            "println!(\"{}\", hex::own());",
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "9",
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn test_run_with_pack_does_not_wait_for_an_open_stdin() {
+    let dir = TempDir::new("pack_stdin");
+    let added = boiler_cmd(&dir)
+        .args([
+            "pack",
+            "extend",
+            "one",
+            "--helpers-code",
+            "pub fn one() -> u8 { 1 }",
+        ])
+        .output()
+        .unwrap();
+    assert!(added.status.success());
+    let mut child = boiler_cmd(&dir)
+        .args(["run", "--pack", "one", "-e", "println!(\"{}\", one());"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let held_open = child.stdin.take().unwrap();
+    let start = std::time::Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if start.elapsed().as_secs() > 60 {
+            let _ = child.kill();
+            panic!("boiler run --pack waits for the end of stdin");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    drop(held_open);
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "1");
+}
+
+#[test]
+fn test_mcp_run_edits_files_all_or_none() {
+    let dir = TempDir::new("mcp_edits");
+    let (a, b) = (dir.path().join("a.js"), dir.path().join("b.js"));
+    fs::write(&a, "let s = `${x} \"q\" \\n`;\nlet n = 1;\n").unwrap();
+    fs::write(&b, "dup\ndup\n").unwrap();
+    let edit = |path: &str, old: &str, new: &str| serde_json::json!({"path": path, "old": old, "new": new});
+    let good = [
+        edit("a.js", "`${x} \"q\" \\n`", "`${y} 'q'`"),
+        edit("a.js", "let n = 1;", "let n = 2;"),
+    ];
+    let bad = [
+        edit("a.js", "let n = 2;", "let n = 3;"),
+        edit("b.js", "dup", "x"),
+    ];
+    let res = mcp_calls(
+        &dir,
+        &[
+            (
+                "boiler_run",
+                serde_json::json!({"edits": good, "dry_run": true}),
+            ),
+            ("boiler_run", serde_json::json!({"edits": good})),
+            (
+                "boiler_run",
+                serde_json::json!({"edits": bad, "code": "println!(\"ran\");"}),
+            ),
+            (
+                "boiler_run",
+                serde_json::json!({"edits": [edit("b.js", "dup\ndup", "x")], "code": "println!(\"{}\", read(\"b.js\")?);"}),
+            ),
+            (
+                "boiler_run",
+                serde_json::json!({"edits": good, "read_only": true}),
+            ),
+        ],
+    );
+    let text: Vec<&str> = res.iter().map(result_text).collect();
+    assert_eq!(text[0], "[would edit a.js (2)]");
+    assert_eq!(text[1], "[edited a.js (2)]");
+    assert_eq!(
+        fs::read_to_string(&a).unwrap(),
+        "let s = `${y} 'q'`;\nlet n = 2;\n"
+    );
+    assert_eq!(res[2]["isError"], true);
+    assert!(
+        text[2].contains("edit 2: found 2 matches in b.js") && !text[2].contains("ran"),
+        "{}",
+        text[2]
+    );
+    assert!(text[3].starts_with("[edited b.js (1)]\nx\n"), "{}", text[3]);
+    assert_eq!(res[4]["isError"], true);
 }

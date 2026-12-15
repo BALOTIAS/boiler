@@ -262,6 +262,8 @@ pub const BUNDLED_HELPERS: &[&str] = &[
     "x509_inspect_pem",
     "IndexMap",
     "IndexSet",
+    "clip",
+    "new_findings",
 ];
 
 pub struct DocEntry {
@@ -1656,7 +1658,104 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
         summary: "Insertion-order hash map and set (`indexmap`) plus `bstr`, `petgraph`, `futures_util`, `pem`, `serde_urlencoded`.",
         example: r#"let mut m: IndexMap<&str, i32> = IndexMap::new(); m.insert("b", 1);"#,
     },
+    DocEntry {
+        category: "Parallelism, Collections & State",
+        name: "clip",
+        signature: "clip(s: &str, max: usize) -> String",
+        summary: "The first `max` characters of a text, with `...` at the end when something was cut.",
+        example: "println!(\"{}\", clip(&body, 200));",
+    },
+    DocEntry {
+        category: "Code, Git & Ergonomics",
+        name: "new_findings",
+        signature: "new_findings(path, base: Option<&str>, cmd: &str) -> Result<Vec<String>>",
+        summary: "Linter findings that a file has now and did not have at a git version (default HEAD). The command reads the file text from stdin and runs once per version; `{file}` stands for the path, so config and imports still resolve. Line numbers are ignored in the comparison.",
+        example: "let new = new_findings(\"src/app.ts\", Some(\"main\"), \"npx eslint --stdin --stdin-filename {file}\")?;",
+    },
+    DocEntry {
+        category: "Environment Variables",
+        name: "BOILER_NO_GAIN",
+        signature: "BOILER_NO_GAIN=1",
+        summary: "Keep no records for `boiler gain`.",
+        example: "BOILER_NO_GAIN=1 boiler doctor",
+    },
+    DocEntry {
+        category: "Environment Variables",
+        name: "BOILER_OFFLINE",
+        signature: "BOILER_OFFLINE=1",
+        summary: "Never use the network to build packs or install plates and bundles.",
+        example: "BOILER_OFFLINE=1 boiler doctor",
+    },
+    DocEntry {
+        category: "Environment Variables",
+        name: "BOILER_NO_DAEMON",
+        signature: "BOILER_NO_DAEMON=1",
+        summary: "Run each command line script in its own process, without the background worker.",
+        example: "BOILER_NO_DAEMON=1 boiler doctor",
+    },
+    DocEntry {
+        category: "Environment Variables",
+        name: "BOILER_NO_WORKER",
+        signature: "BOILER_NO_WORKER=1",
+        summary: "Turn the warm worker off everywhere, also for MCP. `boiler_mem` SQL needs the worker.",
+        example: "BOILER_NO_WORKER=1 boiler doctor",
+    },
+    DocEntry {
+        category: "Environment Variables",
+        name: "BOILER_NO_UPDATE_CHECK",
+        signature: "BOILER_NO_UPDATE_CHECK=1",
+        summary: "Do not ask once a day whether to install a new release.",
+        example: "BOILER_NO_UPDATE_CHECK=1 boiler doctor",
+    },
+    DocEntry {
+        category: "Environment Variables",
+        name: "BOILER_BACKEND",
+        signature: "BOILER_BACKEND=auto|llvm|cranelift",
+        summary: "Default compiler backend.",
+        example: "BOILER_BACKEND=auto boiler doctor",
+    },
+    DocEntry {
+        category: "Environment Variables",
+        name: "BOILER_ALLOW_MCP_PACK_ADD",
+        signature: "BOILER_ALLOW_MCP_PACK_ADD=1",
+        summary: "Let an assistant add packs with crates from crates.io over MCP.",
+        example: "BOILER_ALLOW_MCP_PACK_ADD=1 boiler doctor",
+    },
+    DocEntry {
+        category: "Environment Variables",
+        name: "BOILER_HOME",
+        signature: "BOILER_HOME=<dir>",
+        summary: "Where the compiler bundle lives. Default: ~/.cache/boiler.",
+        example: "BOILER_HOME=/tmp/boiler boiler doctor",
+    },
+    DocEntry {
+        category: "Environment Variables",
+        name: "BOILER_GLOBAL_PLATES_DIR",
+        signature: "BOILER_GLOBAL_PLATES_DIR=<dir>",
+        summary: "Where global plates are saved.",
+        example: "BOILER_GLOBAL_PLATES_DIR=/tmp/boiler boiler doctor",
+    },
+    DocEntry {
+        category: "Environment Variables",
+        name: "BOILER_GLOBAL_PACKS_DIR",
+        signature: "BOILER_GLOBAL_PACKS_DIR=<dir>",
+        summary: "Where global packs are saved.",
+        example: "BOILER_GLOBAL_PACKS_DIR=/tmp/boiler boiler doctor",
+    },
 ];
+
+/// Everything the landing page and other tools need: commands, helpers and crates.
+pub fn to_json() -> serde_json::Value {
+    let entries: Vec<serde_json::Value> = DOC_ENTRIES
+        .iter()
+        .map(|e| {
+            serde_json::json!({"category": e.category, "name": e.name, "signature": e.signature,
+                "summary": e.summary, "example": e.example})
+        })
+        .collect();
+    serde_json::json!({"commands": crate::commands::to_json(), "entries": entries,
+        "helpers": BUNDLED_HELPERS, "crates": BUNDLED_CRATES})
+}
 
 /// Compact one-line-per-entry search for `boiler_info(query=...)`: best matches first (name, then signature, then text).
 pub fn format_docs_brief(query: &str) -> String {
@@ -1793,7 +1892,7 @@ mod tests {
     #[test]
     fn test_bundled_crate_count() {
         assert_eq!(BUNDLED_CRATES.len(), 74);
-        assert_eq!(BUNDLED_HELPERS.len(), 184);
+        assert_eq!(BUNDLED_HELPERS.len(), 186);
     }
 
     #[test]

@@ -113,6 +113,12 @@ for f in count_files {
     }
 }
 
+// The command and helper sections of the landing page come from `boiler docs --json`.
+let (code, _, err) = cmd_status("./target/release/boiler", &["plate", "landing-reference", "--check"])?;
+if code != 0 {
+    errors.push(format!("landing reference: {}", err.trim()));
+}
+
 // 5. Verify version parity across workspace Cargo.toml, plugin.json, and Formula/boiler.rb
 let mut versions: BTreeMap<String, String> = BTreeMap::new();
 for p in [

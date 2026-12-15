@@ -50,6 +50,7 @@ http_bench(url, reqs, conc)? -> Value | port_open(host, port, ms)? | dns_lookup(
 code_symbols(p)? | code_imports(p)? | code_outline(dir, &[])? | code_find_refs(dir, sym, &[])?
 git_status()? | git_diff_files(None)? | git_log(10, None)? | git_blame_lines(p)? | git_hot_files(30, 10)?
 changed_lines(p, Some("main"))? -> Vec<(first, last)> | only_changed_lines(&lint_out, None)? -> Vec<String>   // `file:line` findings on changed lines
+new_findings(p, Some("main"), "npx eslint --stdin --stdin-filename {file}")? -> Vec<String>   // findings the git version did not have
 resolve_conflicts(p, |ours, theirs| format!("{ours}{theirs}"))? -> usize   // rewrites every conflict block
 // text, stats, html, hashing
 regex_cached(r"(\w+)=(\d+)")? -> Regex | grep(r"pat", p)? -> Vec<(usize, String)> | diff(a, b)
@@ -72,6 +73,8 @@ append("CHANGELOG.md", "- Shape has a name\n")?;
 checks(&["vendor/bin/phpstan analyse --no-progress 2>&1", "vendor/bin/pest --compact 2>&1"])?;
 println!("{}", sh("git commit -qam 'Shape has a name' && git log --oneline -1")?);
 ```
+
+When the old or new text has quotes or backslashes, send it as `edits` next to `code`, so it needs no Rust escaping: `boiler_run(edits=[{path, old, new}], code="checks(&[...])?;")`. Each `old` must match once, or no file changes and `code` does not run.
 
 `sh`, `sh_strict` and `checks` wait as long as the run's `timeout_secs` (default 30): raise it for a slow command. A subagent does not use boiler unless its brief says so; paste this line into the brief: "Use the boiler MCP tools (`boiler_run`, `boiler_mem`) for scripts, file edits and data questions, not python3, node or jq."
 
@@ -110,4 +113,4 @@ boiler exec -- cargo test      # compact noisy CLI output when rtk is not instal
 - Saved plates & starter bundles (`plate` primary, `tool` alias): `boiler_plate(action="search", query=...)`; `boiler_run(save_as="name")` saves one; `boiler plate install <bundle>` installs `starter`, `repo`, `ops`, `data`, `security`, or `web`. A workspace's own plates become `boiler_user_*` tools, and its project upstreams and packs are used, only after a person runs `boiler trust` there; `boiler_plate(action="run")` works either way.
 - Named memory sessions: `boiler mem --session <name> ...` isolates SQLite/KV state across workflows (`boiler mem sessions` lists them).
 - Python only for PyPI/ML: `boiler_run(lang="python", py_packages=["numpy"])` or `boiler --py --with numpy`.
-- Full list (74 crates, 184 helpers), packs, and `mcp_call`: [references/helpers.md](references/helpers.md).
+- Full list (74 crates, 186 helpers), packs, and `mcp_call`: [references/helpers.md](references/helpers.md).

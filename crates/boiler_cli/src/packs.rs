@@ -1266,6 +1266,11 @@ pub fn build_pack(
     if cfg!(target_os = "macos") {
         cmd.arg("-C")
             .arg(format!("link-arg=-Wl,-install_name,@rpath/{dylib_name}"));
+    } else if cfg!(unix) {
+        // rustc sets a soname without the fingerprint, and the loader takes a library it already
+        // loaded for every later one with the same soname. The last `-soname` wins.
+        cmd.arg("-C")
+            .arg(format!("link-arg=-Wl,-soname,{dylib_name}"));
     }
     if lib_rs.lines().any(|l| l == USE_PRELUDE) {
         // Cargo runs rustc in the build directory, so the paths must be absolute.

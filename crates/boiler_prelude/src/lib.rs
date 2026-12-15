@@ -6799,11 +6799,14 @@ pub fn changed_lines(path: impl AsRef<Path>, base: Option<&str>) -> Result<Vec<(
         .collect())
 }
 
+/// `file:line` at the start of a finding; the file can begin with a Windows drive (`D:\`).
+const FINDING_RE: &str = r"^\s*((?:[A-Za-z]:[\\/])?[^\s:][^:]*):(\d+)\b";
+
 /// Keep the lines of a `file:line...` listing (ESLint `-f unix`, PHPStan `--error-format=raw`,
 /// rustc short, grep -n) whose line is one that `changed_lines(file, base)` reports. Lines
 /// without a `file:line` prefix are dropped.
 pub fn only_changed_lines(findings: &str, base: Option<&str>) -> Result<Vec<String>> {
-    let re = regex_cached(r"^\s*([^\s:][^:]*):(\d+)\b")?;
+    let re = regex_cached(FINDING_RE)?;
     let mut cache: HashMap<String, Vec<(usize, usize)>> = HashMap::new();
     let mut kept = Vec::new();
     for line in findings.lines() {
@@ -7456,8 +7459,11 @@ mod tests {
         let kept = only_changed_lines(&findings, None).unwrap();
         assert_eq!(kept.len(), 2, "{kept:?}");
         assert!(kept[0].ends_with("mine") && kept[1].ends_with("mine too"));
+        let re = regex_cached(FINDING_RE).unwrap();
+        let c = re.captures(r"D:\a b\c.ts:12:3: unused").unwrap();
+        assert_eq!((&c[1], &c[2]), (r"D:\a b\c.ts", "12"));
         // A finding that only moved is not new, a second one of the same kind is.
-        let lint = "grep -n -E 'l3|new' | sed 's|^|{file}:|'";
+        let lint = "grep -H -n -E --label={file} 'l3|new'";
         assert_eq!(
             new_findings(&f, None, lint).unwrap(),
             vec![format!("{shown}:5:new 5"), format!("{shown}:6:new 6")]

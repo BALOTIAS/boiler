@@ -32,7 +32,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **`boiler run --pack` no longer waits for stdin:** a run with a pack read stdin to its end before it started, so it never finished when the caller kept stdin open. It now reads stdin only when the script or the pack uses it.
 - **Names of a pack win over the prelude:** a pack with its own `semver` or a helper called `clip` made that name ambiguous in scripts, and they did not compile.
 - **`boiler run --help` and `boiler mcp --help` show help:** the first was an unknown flag, and the second started the server.
-- **A changed pack ran its old code:** an MCP session that had used a pack kept running the old helpers after the pack changed, until the session ended. The file name of a pack library now contains its fingerprint, so the new version is loaded.
+- **A changed pack ran its old code:** an MCP session that had used a pack kept running the old helpers after the pack changed, until the session ended. The name of a pack library now contains its fingerprint, on Linux also the name inside the file (soname), so the new version is loaded.
 - **Packs build inside a Cargo workspace:** in a repository whose root `Cargo.toml` has a `[workspace]`, every project pack failed with "current package believes it's in a workspace when it's not". The generated pack manifest is now its own workspace root.
 - **`save_as` on a Python run is an error:** MCP `boiler_run` with `lang: "python"` ignored `save_as` without saying so, and nothing was saved.
 

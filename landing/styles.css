@@ -26,7 +26,9 @@
   --accent-bright-hover: #ff8052;
   --accent-bright-soft: rgba(255, 107, 53, 0.14);
 
-  --bar-base: #c7c1b6;
+  --bar-base: #a8a195;
+  /* Inline <code>: a light tint over whatever surface it sits on. */
+  --code-tint: rgba(20, 19, 17, 0.075);
 
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-mono: "SF Mono", ui-monospace, "Cascadia Mono", "Menlo", "Consolas", monospace;
@@ -87,6 +89,28 @@ a {
 
 code, pre {
   font-family: var(--font-mono);
+}
+
+code {
+  padding: 0.12em 0.36em;
+  border-radius: 5px;
+  background: var(--code-tint);
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+.band-dark code,
+.site-footer code {
+  --code-tint: rgba(255, 255, 255, 0.12);
+}
+
+/* These sit in a box of their own already. */
+pre code,
+.quiet-copy code,
+code.cmd-code {
+  padding: 0;
+  border-radius: 0;
+  background: none;
 }
 
 :where(p, li, dd, summary) code {
@@ -717,6 +741,11 @@ code, pre {
   display: grid;
 }
 
+/* Hidden panels share the grid cell with the open one: they must not catch its clicks. */
+[role="tabpanel"][hidden] {
+  pointer-events: none;
+}
+
 [role="tabpanel"] {
   grid-area: 1 / 1;
   min-width: 0;
@@ -738,7 +767,7 @@ code, pre {
   color: var(--ink-muted);
 }
 
-/* Code Blocks (Strictly Monochrome + Boiler Orange) */
+/* Code Blocks */
 .code-wrap {
   border-radius: var(--radius-md);
   overflow: hidden;
@@ -787,14 +816,15 @@ pre.heal-log {
 .heal-fix { color: #ff7849; }
 .heal-out { color: #f4f2ed; }
 
-/* Strict Monochrome + Orange Syntax Highlighting */
-.hl-kw { color: #ff7849; font-weight: 600; }
-.hl-mac { color: #ffa07a; }
-.hl-fn { color: #f4f2ed; font-weight: 600; }
-.hl-str { color: #d5d1c8; }
-.hl-ty { color: #e8e4da; }
-.hl-num { color: #ff9a72; }
-.hl-com { color: #8c877e; font-style: italic; }
+/* Syntax colors: one clearly different hue per kind of word, all above 5:1 on --obsidian */
+.hl-kw { color: #ff7849; }
+.hl-mac { color: #e39ad0; }
+.hl-fn { color: #86c1f0; }
+.hl-str { color: #a8cc8c; }
+.hl-esc { color: #f0d08a; }
+.hl-ty { color: #e6bd6a; }
+.hl-num { color: #c8a6f5; }
+.hl-com { color: #958f85; font-style: italic; }
 
 /* Timing Bars */
 .timing-bars {
@@ -808,7 +838,7 @@ pre.heal-log {
 
 .t-row {
   display: grid;
-  grid-template-columns: minmax(10.5rem, auto) 1fr minmax(5.5rem, auto);
+  grid-template-columns: 13.5rem 1fr 5.5rem;
   align-items: center;
   gap: 0.9rem;
   font-family: var(--font-mono);
@@ -849,7 +879,121 @@ pre.heal-log {
 .bench-stack {
   display: flex;
   flex-direction: column;
-  gap: 2.5rem;
+  gap: 1.75rem;
+}
+
+.bench-take {
+  font-size: clamp(1.4rem, 2.6vw, 1.85rem);
+  font-weight: 750;
+  letter-spacing: -0.025em;
+  line-height: 1.2;
+  margin-bottom: 0.5rem;
+}
+
+.bench-charts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+}
+
+.bench-chart {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+  margin: 0;
+  padding: 1.35rem 1.45rem 1.45rem;
+  border-radius: var(--radius-md);
+  background: var(--stone);
+}
+
+.bench-chart.is-wide {
+  grid-column: 1 / -1;
+}
+
+.bench-chart figcaption {
+  margin-bottom: 0.35rem;
+  font-size: 1.02rem;
+  font-weight: 700;
+}
+
+.bench-chart .t-row {
+  grid-template-columns: 9.5rem 1fr 5rem;
+  font-family: var(--font-sans);
+  font-size: 0.92rem;
+}
+
+.bench-chart .t-label {
+  color: var(--ink);
+}
+
+.bench-chart .t-label code {
+  font-size: 0.9em;
+}
+
+.bench-chart .t-bar {
+  height: 12px;
+  border-radius: 4px;
+  background: var(--stone-deep);
+}
+
+.bench-chart .t-bar > span {
+  border-radius: 0 4px 4px 0;
+}
+
+.bench-chart .t-val {
+  font-weight: 600;
+}
+
+.bench-chart .is-win .t-val {
+  font-weight: 750;
+}
+
+.bench-pairs {
+  display: grid;
+  gap: 1.15rem;
+}
+
+.bench-pairs h4 {
+  margin-bottom: 0.3rem;
+  font-size: 0.95rem;
+  font-weight: 650;
+}
+
+.bench-more {
+  border-block: 1px solid var(--hairline);
+}
+
+.bench-more > summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding-block: 0.9rem;
+  font-size: 0.98rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.bench-more > summary::-webkit-details-marker {
+  display: none;
+}
+
+.bench-more[open] .drawer-plus,
+.ref-item[open] > summary .drawer-plus {
+  transform: rotate(45deg);
+}
+
+.bench-more .table-wrapper {
+  margin-block: 1.25rem 2rem;
+}
+
+.bench-method {
+  margin-top: 1.75rem;
+}
+
+.bench-method .param-list {
+  padding-bottom: 1.25rem;
 }
 
 .table-wrapper {
@@ -1070,29 +1214,113 @@ pre.heal-log {
   padding: 0 1.5rem 1.5rem;
 }
 
-.cmd-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 1.15rem 2.25rem;
-}
-
-.cmd-row {
-  padding-bottom: 0.95rem;
-  border-bottom: 1px solid var(--hairline);
-}
-
-.cmd-row dt {
-  font-family: var(--font-mono);
-  font-size: 0.84rem;
+/* Command and helper reference */
+.ref-group {
+  margin: 2.5rem 0 0.75rem;
+  font-size: 1.15rem;
   font-weight: 700;
-  color: var(--ink);
-  margin-bottom: 0.2rem;
+  letter-spacing: -0.015em;
 }
 
-.cmd-row dd {
-  font-size: 0.88rem;
+.band-lead + .ref-group {
+  margin-top: 0;
+}
+
+.ref-list {
+  border-radius: var(--radius-md);
+  background: var(--stone);
+}
+
+.band-stone .ref-list {
+  background: var(--white);
+}
+
+.ref-item + .ref-item {
+  border-top: 1px solid var(--hairline);
+}
+
+.ref-item > summary {
+  list-style: none;
+  display: grid;
+  grid-template-columns: 7.5rem 1fr auto;
+  align-items: baseline;
+  gap: 1rem;
+  padding: 0.85rem 1.35rem;
+  cursor: pointer;
+}
+
+.ref-item > summary::-webkit-details-marker {
+  display: none;
+}
+
+.ref-item > summary > code {
+  justify-self: start;
+  font-size: 0.94rem;
+  font-weight: 700;
+}
+
+.ref-item > summary > strong {
+  font-weight: 650;
+}
+
+#helpers .ref-item > summary,
+#cmd-env > summary {
+  grid-template-columns: 17.5rem 1fr auto;
+}
+
+.ref-sum {
+  font-size: 0.95rem;
   color: var(--ink-muted);
 }
+
+.ref-body {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  padding: 0.35rem 1.35rem 1.6rem;
+}
+
+.ref-body > p {
+  max-width: 44rem;
+  font-size: 0.95rem;
+}
+
+.ref-body > .ref-label {
+  margin-bottom: -0.6rem;
+  font-size: 0.88rem;
+  font-weight: 650;
+}
+
+.ref-body pre.code-block {
+  padding: 0.85rem 1.05rem;
+  border-radius: var(--radius-sm);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.param-list > div {
+  display: grid;
+  grid-template-columns: 17rem 1fr;
+  gap: 0.3rem 1.5rem;
+  padding-block: 0.6rem;
+}
+
+.param-list > div + div {
+  border-top: 1px solid var(--hairline);
+}
+
+.param-list dt {
+  font-size: 0.9rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.param-list dd {
+  overflow-wrap: anywhere;
+  font-size: 0.94rem;
+  color: var(--ink-muted);
+}
+
 
 .crates-list {
   list-style: none;
@@ -1364,13 +1592,38 @@ pre.heal-log {
   .eco-grid,
   .fit-grid,
   .flow-strip,
-  .cmd-grid,
+  .bench-charts,
   .faq-layout {
     grid-template-columns: 1fr;
   }
 
   .faq-sticky {
     position: static;
+  }
+}
+
+@media (max-width: 760px) {
+  .ref-item > summary,
+  #helpers .ref-item > summary,
+  #cmd-env > summary {
+    grid-template-columns: 1fr auto;
+    gap: 0.25rem 1rem;
+  }
+
+  .ref-sum {
+    grid-row: 2;
+    grid-column: 1 / -1;
+  }
+
+  .param-list > div {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* A flag such as --no-net must not break at its dashes. Narrow screens still may. */
+@media (min-width: 761px) {
+  :where(p, li, dd, .faq-body) code {
+    white-space: nowrap;
   }
 }
 
@@ -1382,8 +1635,10 @@ pre.heal-log {
 }
 
 @media (max-width: 560px) {
-  .t-row {
+  .t-row,
+  .bench-chart .t-row {
     grid-template-columns: 1fr auto;
+    row-gap: 0.2rem;
   }
 
   .t-bar {

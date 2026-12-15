@@ -166,6 +166,19 @@ pub const BUNDLED_HELPERS: &[&str] = &[
     "cmd",
     "cmd_status",
     "cmd_compact",
+    "sh_strict",
+    "checks",
+    "replace_once",
+    "edit_file",
+    "append",
+    "with_temp_file",
+    "changed_lines",
+    "only_changed_lines",
+    "resolve_conflicts",
+    "json_stream_str",
+    "json_stream_file",
+    "json_set",
+    "json_edit",
     "glob_files",
     "read_lines",
     "write_json",
@@ -249,6 +262,8 @@ pub const BUNDLED_HELPERS: &[&str] = &[
     "x509_inspect_pem",
     "IndexMap",
     "IndexSet",
+    "clip",
+    "new_findings",
 ];
 
 pub struct DocEntry {
@@ -328,7 +343,7 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
         category: "File, Repo & Mmap",
         name: "sh",
         signature: "sh(cmd) -> Result<String>",
-        summary: "Run a shell command via `sh -c` and return trimmed stdout.",
+        summary: "Run a shell command via `sh -c` and return trimmed stdout. A pipe hides the failure of its first command: use sh_strict or checks for that. It can wait as long as the run's timeout_secs (default 30), so raise timeout_secs for a slow command.",
         example: r#"let branch = sh("git branch --show-current")?;"#,
     },
     DocEntry {
@@ -790,7 +805,7 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
         category: "Office, PDF & Docs",
         name: "pdf_text",
         signature: "pdf_text(path) -> Result<String>",
-        summary: "Extract text across all pages of a PDF file using lopdf.",
+        summary: "Extract text across all pages of a PDF file using lopdf. For a PDF with no text layer (image only) it returns an empty string and writes a note to stderr.",
         example: r#"let text = pdf_text("invoice.pdf")?;"#,
     },
     DocEntry {
@@ -996,6 +1011,97 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
         signature: "mcp_call_text(server, tool, &args) -> Result<String>",
         summary: "Call an upstream MCP tool over the warm loopback bridge and return plain text.",
         example: r#"let txt = mcp_call_text("postgres", "query", &json!({"sql": "SELECT 1"}))?;"#,
+    },
+    DocEntry {
+        category: "File, Repo & Mmap",
+        name: "sh_strict",
+        signature: "sh_strict(cmd) -> Result<String>",
+        summary: "Like sh, but with pipefail: `a | tail -2` fails when `a` fails. The error has the exit status and the last 20 output lines.",
+        example: r#"let last = sh_strict("npm test 2>&1 | tail -3")?;"#,
+    },
+    DocEntry {
+        category: "File, Repo & Mmap",
+        name: "checks",
+        signature: "checks(&[cmd]) -> Result<()>",
+        summary: "Run every shell command with pipefail and print one line per command (ok or FAIL, exit code, time) plus its last output lines. All commands run; the result is an error if one failed, so a later step such as a commit does not run.",
+        example: r#"edit_file("src/a.rs", &[("old", "new")])?; checks(&["cargo fmt --check", "cargo test -q 2>&1"])?; sh("git commit -qam 'fix a'")?;"#,
+    },
+    DocEntry {
+        category: "File, Repo & Mmap",
+        name: "replace_once",
+        signature: "replace_once(&mut String, from, to) -> Result<()>",
+        summary: "Replace exactly one occurrence of a literal text (no regex, no escaping). Errors and names the count on 0 or 2+ matches.",
+        example: r#"let mut s = read("a.md")?; replace_once(&mut s, "v1.2", "v1.3")?; write("a.md", s)?;"#,
+    },
+    DocEntry {
+        category: "File, Repo & Mmap",
+        name: "edit_file",
+        signature: "edit_file(path, &[(from, to)]) -> Result<()>",
+        summary: "Apply literal (from, to) edits to a file; each must match exactly once. Nothing is written unless all apply. Multi-line texts work as they are: use r#\"...\"# literals. To insert after a line, replace the anchor with anchor + new text.",
+        example: r##"edit_file("app/Shape.php", &[("array{id: int}", "array{id: int, name: string}"), ("    // tail\n", "    // tail\n    // added\n")])?;"##,
+    },
+    DocEntry {
+        category: "File, Repo & Mmap",
+        name: "append",
+        signature: "append(path, data) -> Result<()>",
+        summary: "Append a string or bytes to a file; creates the file and its parent directories.",
+        example: r#"append("notes.md", "\n- one more line\n")?;"#,
+    },
+    DocEntry {
+        category: "File, Repo & Mmap",
+        name: "with_temp_file",
+        signature: "with_temp_file(suffix, content, |path| ...) -> Result<T>",
+        summary: "Write content to a private temp file (mode 0600), call the closure with its path, and delete the file when the closure returns, fails or panics. For a script or input that holds a secret.",
+        example: r#"let out = with_temp_file(".mjs", &script, |p| sh(&format!("node {}", p.display())))?;"#,
+    },
+    DocEntry {
+        category: "File, Repo & Mmap",
+        name: "changed_lines",
+        signature: "changed_lines(path, base: Option<&str>) -> Result<Vec<(usize, usize)>>",
+        summary: "1-based inclusive line ranges that the working copy of a file adds or changes against base (default HEAD), from git diff -U0. An untracked file is one range over all lines.",
+        example: r#"for (a, b) in changed_lines("src/app.js", Some("main"))? { println!("{a}-{b}"); }"#,
+    },
+    DocEntry {
+        category: "File, Repo & Mmap",
+        name: "only_changed_lines",
+        signature: "only_changed_lines(findings, base: Option<&str>) -> Result<Vec<String>>",
+        summary: "Keep the lines of a `file:line...` listing (eslint -f unix, phpstan --error-format=raw, rustc --error-format=short, grep -n) that point at a line changed against base. Answers \"are there new problems on my lines\".",
+        example: r#"let (_, out, _) = cmd_status("npx", &["eslint", "-f", "unix", "src"])?; for l in only_changed_lines(&out, Some("main"))? { println!("{l}"); }"#,
+    },
+    DocEntry {
+        category: "File, Repo & Mmap",
+        name: "resolve_conflicts",
+        signature: "resolve_conflicts(path, |ours, theirs| -> String) -> Result<usize>",
+        summary: "Replace every git conflict block of a file with the closure's text and return the number of blocks. ours/theirs keep their line ends; the base part of a diff3 block is dropped.",
+        example: r#"let n = resolve_conflicts("src/a.js", |ours, theirs| format!("{ours}{theirs}"))?;"#,
+    },
+    DocEntry {
+        category: "Structured Data",
+        name: "json_stream_str",
+        signature: "json_stream_str(s) -> Result<Vec<Value>>",
+        summary: "All items of a text with one or more JSON values back to back; top-level arrays are flattened, so `[1,2][3]` gives 3 items.",
+        example: r#"let items = json_stream_str(&sh("glab api --paginate projects/1/merge_requests")?)?;"#,
+    },
+    DocEntry {
+        category: "Structured Data",
+        name: "json_stream_file",
+        signature: "json_stream_file(path) -> Result<Vec<Value>>",
+        summary: "json_stream_str on a file: reads the pages that `glab api --paginate` or `cat a.json b.json` write into one file.",
+        example: r#"let mrs = json_stream_file("mrs.json")?; println!("{}", mrs.len());"#,
+    },
+    DocEntry {
+        category: "Structured Data",
+        name: "json_set",
+        signature: "json_set(&mut Value, path, value) -> Result<()>",
+        summary: "Set the value at a dotted path (\"hooks.Stop\", \"items.0.name\"), creating missing objects. A number indexes an existing array element.",
+        example: r#"let mut v = json!({}); json_set(&mut v, "server.port", 8081)?;"#,
+    },
+    DocEntry {
+        category: "Structured Data",
+        name: "json_edit",
+        signature: "json_edit(path, |v| ...) -> Result<()>",
+        summary: "Read a JSON file, change it in the closure and write it back pretty-printed. Key order, indentation and the final newline of the file stay; a new key goes to the end of its object (to its sorted place if the keys were sorted). Nothing is written when nothing changed.",
+        example: r#"json_edit("settings.json", |v| json_set(v, "hooks.Stop", json!([])))?;"#,
     },
     DocEntry {
         category: "File, Repo & Mmap",
@@ -1263,6 +1369,20 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
         signature: "path=\"docx:<file|glob>\" -> (path, name, bytes, content)",
         summary: "Load Word .docx text, one row per file.",
         example: r#"boiler_mem(action="sql", path="docx:contracts", sql="SELECT name FROM contracts WHERE content LIKE '%renewal%'")"#,
+    },
+    DocEntry {
+        category: "boiler_mem SQL",
+        name: "git:",
+        signature: "path=\"git:[log|files] [git log args]\" -> log: (hash, date, author, email, subject, merge, files, insertions, deletions) | files: (hash, date, author, path, insertions, deletions)",
+        summary: "Load git history: one row per commit (git:log, table git_log) or per commit and path (git:files, table git_files). Extra words go to git log (--since=2026-01-01, main..HEAD, -- src). Author and email follow .mailmap, so one person is one row.",
+        example: r#"boiler_mem(action="sql", path="git:log --since=2026-01-01", sql="SELECT strftime('%Y-%m', date) m, author, COUNT(*) n, SUM(merge) merges FROM git_log GROUP BY 1, 2 ORDER BY 1, n DESC")"#,
+    },
+    DocEntry {
+        category: "boiler_mem SQL",
+        name: "json@path",
+        signature: "path=\"file.json@key.path\" (or sheet=\"key.path\") -> one row per item below the path",
+        summary: "Load nested JSON rows. Arrays on the way are flattened and each row inherits the scalar fields of its parents (strings up to 512 bytes). A file with several JSON values back to back (glab api --paginate) loads as one table.",
+        example: r#"boiler_mem(action="sql", path="eslint.json@messages", table="lint", sql="SELECT ruleId, COUNT(*) n, COUNT(DISTINCT filePath) files FROM lint GROUP BY 1 ORDER BY n DESC")"#,
     },
     DocEntry {
         category: "boiler_mem SQL",
@@ -1538,7 +1658,104 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
         summary: "Insertion-order hash map and set (`indexmap`) plus `bstr`, `petgraph`, `futures_util`, `pem`, `serde_urlencoded`.",
         example: r#"let mut m: IndexMap<&str, i32> = IndexMap::new(); m.insert("b", 1);"#,
     },
+    DocEntry {
+        category: "Parallelism, Collections & State",
+        name: "clip",
+        signature: "clip(s: &str, max: usize) -> String",
+        summary: "The first `max` characters of a text, with `...` at the end when something was cut.",
+        example: "println!(\"{}\", clip(&body, 200));",
+    },
+    DocEntry {
+        category: "Code, Git & Ergonomics",
+        name: "new_findings",
+        signature: "new_findings(path, base: Option<&str>, cmd: &str) -> Result<Vec<String>>",
+        summary: "Linter findings that a file has now and did not have at a git version (default HEAD). The command reads the file text from stdin and runs once per version; `{file}` stands for the path, so config and imports still resolve. Line numbers are ignored in the comparison.",
+        example: "let new = new_findings(\"src/app.ts\", Some(\"main\"), \"npx eslint --stdin --stdin-filename {file}\")?;",
+    },
+    DocEntry {
+        category: "Environment Variables",
+        name: "BOILER_NO_GAIN",
+        signature: "BOILER_NO_GAIN=1",
+        summary: "Keep no records for `boiler gain`.",
+        example: "BOILER_NO_GAIN=1 boiler doctor",
+    },
+    DocEntry {
+        category: "Environment Variables",
+        name: "BOILER_OFFLINE",
+        signature: "BOILER_OFFLINE=1",
+        summary: "Never use the network to build packs or install plates and bundles.",
+        example: "BOILER_OFFLINE=1 boiler doctor",
+    },
+    DocEntry {
+        category: "Environment Variables",
+        name: "BOILER_NO_DAEMON",
+        signature: "BOILER_NO_DAEMON=1",
+        summary: "Run each command line script in its own process, without the background worker.",
+        example: "BOILER_NO_DAEMON=1 boiler doctor",
+    },
+    DocEntry {
+        category: "Environment Variables",
+        name: "BOILER_NO_WORKER",
+        signature: "BOILER_NO_WORKER=1",
+        summary: "Turn the warm worker off everywhere, also for MCP. `boiler_mem` SQL needs the worker.",
+        example: "BOILER_NO_WORKER=1 boiler doctor",
+    },
+    DocEntry {
+        category: "Environment Variables",
+        name: "BOILER_NO_UPDATE_CHECK",
+        signature: "BOILER_NO_UPDATE_CHECK=1",
+        summary: "Do not ask once a day whether to install a new release.",
+        example: "BOILER_NO_UPDATE_CHECK=1 boiler doctor",
+    },
+    DocEntry {
+        category: "Environment Variables",
+        name: "BOILER_BACKEND",
+        signature: "BOILER_BACKEND=auto|llvm|cranelift",
+        summary: "Default compiler backend.",
+        example: "BOILER_BACKEND=auto boiler doctor",
+    },
+    DocEntry {
+        category: "Environment Variables",
+        name: "BOILER_ALLOW_MCP_PACK_ADD",
+        signature: "BOILER_ALLOW_MCP_PACK_ADD=1",
+        summary: "Let an assistant add packs with crates from crates.io over MCP.",
+        example: "BOILER_ALLOW_MCP_PACK_ADD=1 boiler doctor",
+    },
+    DocEntry {
+        category: "Environment Variables",
+        name: "BOILER_HOME",
+        signature: "BOILER_HOME=<dir>",
+        summary: "Where the compiler bundle lives. Default: ~/.cache/boiler.",
+        example: "BOILER_HOME=/tmp/boiler boiler doctor",
+    },
+    DocEntry {
+        category: "Environment Variables",
+        name: "BOILER_GLOBAL_PLATES_DIR",
+        signature: "BOILER_GLOBAL_PLATES_DIR=<dir>",
+        summary: "Where global plates are saved.",
+        example: "BOILER_GLOBAL_PLATES_DIR=/tmp/boiler boiler doctor",
+    },
+    DocEntry {
+        category: "Environment Variables",
+        name: "BOILER_GLOBAL_PACKS_DIR",
+        signature: "BOILER_GLOBAL_PACKS_DIR=<dir>",
+        summary: "Where global packs are saved.",
+        example: "BOILER_GLOBAL_PACKS_DIR=/tmp/boiler boiler doctor",
+    },
 ];
+
+/// Everything the landing page and other tools need: commands, helpers and crates.
+pub fn to_json() -> serde_json::Value {
+    let entries: Vec<serde_json::Value> = DOC_ENTRIES
+        .iter()
+        .map(|e| {
+            serde_json::json!({"category": e.category, "name": e.name, "signature": e.signature,
+                "summary": e.summary, "example": e.example})
+        })
+        .collect();
+    serde_json::json!({"commands": crate::commands::to_json(), "entries": entries,
+        "helpers": BUNDLED_HELPERS, "crates": BUNDLED_CRATES})
+}
 
 /// Compact one-line-per-entry search for `boiler_info(query=...)`: best matches first (name, then signature, then text).
 pub fn format_docs_brief(query: &str) -> String {
@@ -1675,7 +1892,7 @@ mod tests {
     #[test]
     fn test_bundled_crate_count() {
         assert_eq!(BUNDLED_CRATES.len(), 74);
-        assert_eq!(BUNDLED_HELPERS.len(), 171);
+        assert_eq!(BUNDLED_HELPERS.len(), 186);
     }
 
     #[test]

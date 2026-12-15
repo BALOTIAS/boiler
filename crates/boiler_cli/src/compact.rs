@@ -894,6 +894,8 @@ pub fn read_gain_summary_since(cache_root: &Path, since_secs: Option<u64>) -> Re
             let cmd = v.get("cmd").and_then(|c| c.as_str()).unwrap_or("unknown");
             let cmd = match cmd.strip_prefix("tool:") {
                 Some(name) => format!("plate:{name}"),
+                // Label of MCP runs up to 0.2.0.
+                None if cmd == "<mcp>" => "boiler_run".to_string(),
                 None => cmd.to_string(),
             };
             let num = |k: &str| v.get(k).and_then(|n| n.as_u64()).unwrap_or(0);

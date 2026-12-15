@@ -6,6 +6,37 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- **Edit, check and commit in one run:** `edit_file(path, &[(from, to)])` applies literal edits that must each match exactly once, writes nothing unless all apply, and names the edit that failed with its match count; `replace_once` does the same on a `String`, and `append` adds to a file. `checks(&["cmd a", "cmd b"])` runs each command with `pipefail`, prints one line per command (`ok` or `FAIL`, exit code, time, last output lines) and is an error when one failed, so a later `git commit` does not run. `sh_strict` is `sh` with `pipefail`: in `sh("npm test | tail -3")` a failed test goes unnoticed.
+- **Helpers for changed lines, conflicts and secrets:** `changed_lines(path, base)` gives the line ranges the working copy adds or changes, `only_changed_lines(findings, base)` keeps the `file:line` findings of a linter that point at those lines, `resolve_conflicts(path, |ours, theirs| ...)` rewrites every conflict block of a file, and `with_temp_file(suffix, content, |path| ...)` writes a private temp file that is deleted when the closure returns, fails or panics.
+- **JSON helpers:** `json_stream_file` / `json_stream_str` read several JSON values back to back, as `glab api --paginate` writes them; `json_set(&mut v, "a.b", x)` sets a dotted path and `json_edit(path, |v| ...)` changes a file in place and keeps its key order, indentation and final newline, so the diff shows the edit (an array written on one line is expanded).
+- **`boiler_mem` reads git history and nested JSON:** `git:log [git log args]` gives one row per commit and `git:files [args]` one row per commit and path, with authors merged by `.mailmap`. `file.json@key.path` (or `sheet`) loads the rows below a path; arrays on the way are flattened and each row inherits the scalar fields of its parents, so `eslint.json@messages` has `filePath` next to `ruleId`. A `.json` file with several values back to back loads as one table.
+- **`llms.txt` on the website:** https://boiler.sh/llms.txt tells AI assistants what Boiler is, how to install it, and what every command and helper does.
+- **`boiler doctor` builds a pack:** an 11th check, `pack_build`, builds a small helper pack for real. Without cargo it passes and says that packs are unavailable.
+- **File edits without Rust strings:** MCP `boiler_run` takes `edits: [{path, old, new}]`. Each `old` must match exactly once, and no file changes unless all edits apply. `code` is optional then and runs after the edits, for example to run the tests and commit. `dry_run` only lists the edits.
+- **`boiler pack extend`** (MCP `boiler_pack` with `action: "extend"`) adds helpers to a pack or replaces those with the same name, and creates the pack if needed. If the new code does not build, the pack stays as it was. `pack add` still replaces the whole pack.
+- **`new_findings(path, base, cmd)`** runs a linter on a file and on its version in git, and returns only the new findings. **`clip(s, max)`** cuts a text after `max` characters.
+- **A note for crates that boiler bundles:** `pack add` says when a listed crate, such as `semver`, is already part of the prelude.
+- **Help for every command:** `boiler --help` lists all 22 commands in groups, and `boiler <command> --help` shows the calls, every option with its default, and an example. `boiler docs --json` prints the same data with all helpers and crates, and `boiler docs environment variables` lists the settings of that kind. `boiler -e '<code>'` is short for `boiler run -e '<code>'`.
+
+### Changed
+- **Faster runs with a pack (macOS on Apple silicon):** a script that uses a pack now takes the same in-process path as a script without one. A new script takes about 95 ms over MCP instead of about 310 ms, and a repeated one under 1 ms instead of 22 ms.
+- **A note for repeated helpers:** when `boiler_run` runs a script with a helper `fn` that an earlier successful script of the workspace also had (same name and signature), the result says how to keep it in a pack. If a pack has the helper already, the result names that pack.
+- **Pack helpers can use the prelude:** the helper code of a pack (`helpers_code`, `--helpers`) saw only `std` and the pack's own crates, so a function copied from a script failed with "cannot find macro `bail`". It now has the same names in scope as a script, and the pack links the prelude. A crate the pack lists itself wins over the prelude's crate of the same name. A name that a pack takes from a glob import of another crate and that the prelude also has must now be imported by name. Packs without helper code are unchanged.
+- **`healed=true` says what was healed:** an MCP `boiler_run` that auto-heal repaired now lists the corrected lines, so the next script can be written right the first time.
+- **Runs no longer change tracked plate files:** the run counter of a project plate moved from `.boiler/plates/<name>.json` to `.boiler_cache/plate_runs/`, so running a plate leaves the git status clean.
+- **`boiler gain` names MCP runs `boiler_run`** instead of `<mcp>`, also for old records.
+- **`pdf_text` reports a missing text layer:** for an image-only PDF it still returns an empty string, and now writes a note to stderr.
+
+### Fixed
+- **Buttons and links in the tabs of the landing page:** the hidden tabs lay on top of the open one and caught its clicks.
+- **`boiler run --pack` no longer waits for stdin:** a run with a pack read stdin to its end before it started, so it never finished when the caller kept stdin open. It now reads stdin only when the script or the pack uses it.
+- **Names of a pack win over the prelude:** a pack with its own `semver` or a helper called `clip` made that name ambiguous in scripts, and they did not compile.
+- **`boiler run --help` and `boiler mcp --help` show help:** the first was an unknown flag, and the second started the server.
+- **A changed pack ran its old code:** an MCP session that had used a pack kept running the old helpers after the pack changed, until the session ended. The name of a pack library now contains its fingerprint, on Linux also the name inside the file (soname), so the new version is loaded.
+- **Packs build inside a Cargo workspace:** in a repository whose root `Cargo.toml` has a `[workspace]`, every project pack failed with "current package believes it's in a workspace when it's not". The generated pack manifest is now its own workspace root.
+- **`save_as` on a Python run is an error:** MCP `boiler_run` with `lang: "python"` ignored `save_as` without saying so, and nothing was saved.
+
 ## [0.2.0] - 2026-12-13
 
 ### Security

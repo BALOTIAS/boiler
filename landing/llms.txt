@@ -1,0 +1,317 @@
+# Boiler
+
+> Boiler (`boiler`, short names `boil` and `bl`) is a command line tool and MCP server that lets AI assistants and people run short Rust or Python scripts, ask files questions in SQL, and shorten long command output. Everything runs on the local machine. It is MIT licensed, sends no telemetry, and runs on macOS, Linux and Windows.
+
+Use Boiler when a task needs a quick script or an answer from files: CSV, JSON, JSONL, YAML, TOML, Excel, PDF, Word, PowerPoint, HTML, logs, SQLite or git history. Keep Python for PyPI and machine learning packages; Boiler can run those scripts through uv with `boiler run --py --with <packages>`.
+
+Scripts are Rust statements with helpers already in scope. They need no `main`, no imports and no Cargo project, and `?` works. The first run of a new script compiles it; a repeated run is cached.
+
+## Install
+
+- macOS and Linux: `curl -fsSL https://boiler.sh/install.sh | sh`
+- Windows PowerShell: `irm https://boiler.sh/install.ps1 | iex`
+- Connect the AI assistants on this machine: `boiler init --agents` (Claude Code, Cursor, Codex, Antigravity, Gemini CLI)
+- Any other MCP client: start the server with `boiler mcp` over stdio
+- Update: `boiler update`
+- Needed on the machine: a C toolchain (Xcode Command Line Tools on macOS; gcc and glibc 2.34 or newer on Linux; MSVC Build Tools and rustup on Windows)
+
+## Examples
+
+```sh
+# Ask a file a question, with no compile step
+boiler mem inspect sales.csv
+boiler mem sql --load sales.csv "SELECT region, SUM(total) FROM sales GROUP BY region"
+
+# Run a script that cannot write to disk
+boiler run --read-only -e 'for f in glob_files("src/**/*.rs")? { println!("{} {}", f.display(), read_lines(&f)?.len()); }'
+
+# Shorten test output and keep the full log on disk
+boiler exec -- cargo test
+```
+
+## MCP tools
+
+- `boiler_run`: run a Rust or Python script, with exact file edits (`edits`) before it if needed
+- `boiler_mem`: inspect files and query them in SQL, with no compile step
+- `boiler_plate`: save, find and run reusable scripts
+- `boiler_pack`: share helper functions and crates between scripts
+- `boiler_upstream`: call tools of other MCP servers from a script
+- `boiler_state`: small JSON values that stay between runs
+- `boiler_info`: search helpers, crates and saved plates
+
+## Documentation
+
+- [README](https://raw.githubusercontent.com/BALOTIAS/boiler/main/README.md): overview, benchmarks with the cases where Boiler loses, and reference
+- [Skill for AI assistants](https://raw.githubusercontent.com/BALOTIAS/boiler/main/plugin/skills/boiler/SKILL.md): how to write good Boiler scripts
+- [Helper reference](https://raw.githubusercontent.com/BALOTIAS/boiler/main/plugin/skills/boiler/references/helpers.md): signatures of the helpers, packs and `mcp_call`
+- [Assistant setup](https://raw.githubusercontent.com/BALOTIAS/boiler/main/plugin/README.md): configuration for each assistant
+- [Changelog](https://raw.githubusercontent.com/BALOTIAS/boiler/main/CHANGELOG.md): what changed in each version
+
+## Commands
+
+`boiler <command> --help` shows the options and an example.
+
+<!-- commands:start -->
+- `boiler run`: Run a Rust or Python script from a file, from stdin, or from the command line. `boiler script.rs` is the short form.
+- `boiler check`: Type check a script and do not run it. Line numbers match your file.
+- `boiler build`: Build a native program from a script, optimized by default.
+- `boiler watch`: Run a script or a plate again each time a file changes.
+- `boiler mem`: Ask files questions in SQL, with no compile step. Tables stay loaded in a session.
+- `boiler exec`: Run a shell command and print a short version of its output. The full log stays on disk.
+- `boiler gain`: Show how much output the compaction saved, and how many bytes scripts read and returned.
+- `boiler state`: Read and change small JSON values that stay between runs. Scripts use store() and load().
+- `boiler plate`: Save scripts as plates and run them by name. `tool` is an alias.
+- `boiler pack`: Share helper functions and extra crates between scripts. Helpers can use everything a script can.
+- `boiler trust`: Let boiler use the plates, packs and MCP servers that come with this project.
+- `boiler init`: Create the .boiler folders of a project, or connect the AI assistants on this machine.
+- `boiler mcp`: Start the MCP server on stdin and stdout. Your assistant starts it for you.
+- `boiler upstream`: Register other MCP servers, so that scripts can call their tools with mcp_call().
+- `boiler hook`: Claude Code hook that sends noisy shell commands through `boiler exec`.
+- `boiler setup`: Download the compiler bundle of this version and check its SHA 256 checksum.
+- `boiler update`: Install the latest release over this one. boiler also asks once a day in a terminal.
+- `boiler doctor`: Check the compiler, the helpers, the worker, uv, a test run and a pack build.
+- `boiler info`: Show paths, crates, helpers, saved plates and cache sizes.
+- `boiler docs`: Search helpers, crates and environment variables, with examples.
+- `boiler cache`: Show or delete compiled scripts.
+- `boiler daemon`: Control the background worker that makes repeated runs fast. It starts on its own.
+<!-- commands:end -->
+
+## Helpers
+
+Boiler brings 186 helpers. `boiler docs <words>` shows their signatures and examples.
+
+<!-- helpers:start -->
+### Files and folders
+
+- `read`: Reads a text file.
+- `read_lines`: Reads a text file as a list of lines.
+- `read_bytes`: Reads a file that is not text.
+- `read_text_auto`: Reads a text file and finds out its encoding, for example from old Windows programs.
+- `decode_bytes`: Turns bytes into text with an encoding you name.
+- `mmap_file`: Opens a very large file without copying it into memory.
+- `write`: Writes a file and creates missing folders.
+- `write_text`: Writes a text file and creates missing folders.
+- `write_lines`: Writes a list of lines to a file.
+- `append`: Adds text to the end of a file.
+- `edit_file`: Replaces exact pieces of text in a file. If one piece does not fit, nothing changes.
+- `replace_once`: Replaces a piece of text that must occur exactly once.
+- `with_temp_file`: Gives you a private temporary file and deletes it afterwards.
+- `glob_files`: Finds files by a name pattern.
+- `files`: Finds files by a name pattern and skips what git ignores.
+- `walk_files`: Lists all files under a folder, filtered by ending.
+- `walk_repo`: Lists the files of a repository and skips what git ignores.
+- `rel_path`: Gives the path from one folder to another.
+- `grep`: Finds the lines of a file that match a pattern.
+- `par_read_files`: Reads many files at once, on all processor cores.
+
+### JSON, YAML, TOML and CSV
+
+- `json_file`: Reads a JSON file.
+- `json_str`: Reads JSON from text.
+- `write_json`: Writes data as a readable JSON file.
+- `json_edit`: Changes a JSON file and keeps its order and indentation.
+- `json_set`: Sets one value deep inside JSON data.
+- `json_path`: Finds values inside JSON data with a search path.
+- `json_patch_diff`: Lists the changes between two JSON values.
+- `json_patch_apply`: Applies such a list of changes.
+- `json_schema_validate`: Checks JSON data against a schema and lists the errors.
+- `json_stream_file`: Reads a file with several JSON values one after the other.
+- `json_stream_str`: Does the same for text.
+- `jsonl_file`: Reads a file with one JSON value per line.
+- `json5_file`: Reads JSON with comments and extra commas.
+- `json5_str`: Does the same for text.
+- `summarize_json`: Shows the structure of large JSON data in a few lines.
+- `ValExt`: Short ways to take texts, numbers and lists out of JSON data.
+- `yaml_file`: Reads a YAML file.
+- `yaml_str`: Reads YAML from text.
+- `yaml_to_json`: Turns YAML into JSON data.
+- `toml_file`: Reads a TOML file.
+- `toml_str`: Reads TOML from text.
+- `toml_set`: Changes one value in TOML and keeps the comments.
+- `dotenv_file`: Reads the settings of an env file.
+- `csv_rows`: Reads CSV text as rows.
+- `csv_records`: Reads CSV text as records named after the header row.
+- `xml_texts`: Takes the text out of all XML elements with a given name.
+
+### Excel, Word, PowerPoint and PDF
+
+- `xlsx_sheets`: Lists the sheets of a workbook.
+- `xlsx_rows`: Reads the rows of a sheet.
+- `xlsx_write`: Writes a new workbook.
+- `docx_text`: Reads the text of a Word file.
+- `pptx_slides`: Reads slides with their text and speaker notes.
+- `pptx_text`: Reads only the text of all slides.
+- `pptx_notes`: Reads only the speaker notes.
+- `pdf_text`: Reads the text of a PDF.
+- `pdf_pages`: Counts the pages of a PDF.
+
+### SQL on your data
+
+- `mem_sql_load_file`: Loads a file as a table, whatever its format.
+- `mem_sql_load_csv`: Loads a CSV file as a table.
+- `mem_sql_load_jsonl`: Loads a JSONL file as a table.
+- `mem_sql_load_xlsx`: Loads an Excel sheet as a table.
+- `mem_sql_query`: Answers a question in SQL.
+- `mem_sql_exec`: Runs SQL that changes tables.
+- `sqlite_open`: Opens or creates a SQLite database file.
+- `sqlite_memory`: Creates a temporary SQLite database in memory.
+
+### Keep values between runs
+
+- `store`: Saves a value on disk for later runs.
+- `load`: Reads a saved value.
+- `mem_set`: Keeps a value in memory for this session.
+- `mem_get`: Reads it back.
+- `mem_bytes_set`: Keeps raw bytes in memory for this session.
+- `mem_bytes_get`: Reads them back.
+- `mem_mmap`: Reads large kept bytes without copying them.
+- `mem_keys`: Lists everything kept in this session.
+- `mem_rm`: Deletes one kept value.
+- `mem_clear`: Deletes all kept values and tables.
+
+### Run other programs
+
+- `sh`: Runs a shell command and returns its output.
+- `sh_lines`: Does the same and returns a list of lines.
+- `sh_strict`: Runs a shell command and fails if any part of it fails.
+- `checks`: Runs several checks, shows the result of each, and fails if one failed.
+- `cmd`: Runs a program without a shell.
+- `cmd_status`: Runs a program and returns its exit code, output and errors.
+- `cmd_compact`: Runs a program and removes the noise from its output.
+- `shell_quote`: Makes a text safe to use in a shell command.
+- `args`: Gives the arguments the script was started with.
+- `env_var`: Reads an environment variable.
+- `read_stdin`: Reads what was piped into the script.
+- `py_run`: Runs Python code, with packages if you need them.
+- `py_json`: Sends JSON data to Python and gets JSON back.
+- `run_async`: Runs several waiting tasks side by side.
+
+### Git and code
+
+- `git_status`: Shows what changed in the working copy.
+- `git_diff_files`: Lists changed files with added and removed lines.
+- `git_log`: Lists commits.
+- `git_blame_lines`: Shows who last changed each line.
+- `git_hot_files`: Finds the files that change most often.
+- `changed_lines`: Tells which lines of a file you changed.
+- `only_changed_lines`: Keeps only the linter messages about lines you changed.
+- `new_findings`: Shows linter messages that were not there in an earlier version.
+- `resolve_conflicts`: Resolves all merge conflicts of a file by your rule.
+- `code_symbols`: Lists the functions and types of source files.
+- `code_imports`: Lists what source files import.
+- `code_outline`: Gives a short overview of the source files in a folder.
+- `code_find_refs`: Finds where a name is used, and ignores comments and texts.
+- `diff_text`: Compares two texts line by line.
+- `diff`: Short name for the same comparison.
+
+### Web and network
+
+- `http_get`: Fetches a web address as text.
+- `http_get_json`: Fetches JSON from a web address.
+- `http_post_json`: Sends JSON to a web address and returns the answer.
+- `http_get_sync`: Fetches text without async code.
+- `http_get_json_sync`: Fetches JSON without async code.
+- `fetch_md`: Fetches a web page as clean Markdown.
+- `html_to_md`: Turns HTML into clean Markdown.
+- `html_select`: Takes text out of HTML with a CSS selector.
+- `html_select_attr`: Takes links or other attributes out of HTML.
+- `html_tables`: Takes all tables out of HTML.
+- `http_bench`: Measures how fast a server answers under load.
+- `port_open`: Checks whether a port accepts connections.
+- `dns_lookup`: Finds the addresses of a host name.
+- `url_encode`: Makes a text safe to use in a web address.
+- `url_decode`: Turns it back into normal text.
+- `ip_in_cidr`: Checks whether an address belongs to a network range.
+
+### Logs, secrets and privacy
+
+- `parse_log_line`: Splits a log line into time, level, path and other fields.
+- `scan_secrets`: Finds leaked keys and tokens in a file or folder.
+- `redact_secrets`: Hides keys and tokens in a text.
+- `redact_pii`: Hides email addresses, card numbers and other personal data.
+- `jwt_decode`: Shows what a login token contains. It does not check the signature.
+- `x509_inspect_pem`: Shows owner, issuer and expiry date of a certificate.
+
+### Text and patterns
+
+- `clip`: Shortens a text to a length you choose.
+- `regex_cached`: Searches with a pattern and keeps it ready for the next use.
+- `fancy_regex_cached`: Does the same for patterns that look ahead or behind.
+- `multi_match_counts`: Counts many words in a text in one pass.
+- `par_count_regex_matches`: Counts matches in many files, on all processor cores.
+- `fuzzy_score`: Tells how similar two texts are.
+- `strip_accents`: Removes accents from letters.
+- `graphemes`: Splits text into the characters a reader sees.
+- `render_template`: Fills values into a text template.
+- `md_to_html`: Turns Markdown into HTML.
+
+### Numbers, dates and lists
+
+- `counter`: Counts how often each value occurs.
+- `top_n`: Gives the most frequent values.
+- `mean_std`: Calculates the mean and the standard deviation.
+- `percentile`: Calculates a percentile, such as the median.
+- `percentile_nearest`: Does the same and always returns a value from your data.
+- `dec`: Calculates with exact decimals, for example for money.
+- `parse_tz`: Reads a time zone name such as Europe/Berlin.
+- `cron_next`: Lists the next times a cron schedule runs.
+- `rand_range`: Picks a random whole number in a range.
+- `rand_f64`: Picks a random number between 0 and 1.
+- `uuid_v4`: Creates a random unique ID.
+- `uuid_v7`: Creates a unique ID that sorts by time.
+- `Itertools`: Extra tools for lists, such as group, sort and join.
+- `AHashMap`: A fast lookup table.
+- `AHashSet`: A fast set of unique values.
+- `IndexMap`: A lookup table that keeps its order.
+- `IndexSet`: A set that keeps its order.
+
+### Tables, charts and images
+
+- `format_table`: Lines up rows as a readable table.
+- `print_table`: Prints such a table.
+- `table`: Short name for the same.
+- `svg_bar_chart`: Draws a bar chart.
+- `svg_line_chart`: Draws a line chart.
+- `qr_svg`: Creates a QR code as an image.
+- `qr_text`: Shows a QR code in the terminal.
+- `img_info`: Reads the size and format of an image.
+- `img_resize`: Changes the size of an image.
+- `img_convert`: Changes the format of an image.
+
+### Archives and checksums
+
+- `zip_list`: Lists the files in a ZIP archive.
+- `zip_read_entry`: Reads one file from a ZIP archive.
+- `gzip_compress`: Packs data with gzip.
+- `gzip_decompress`: Unpacks gzip data.
+- `zstd_compress`: Packs data with Zstandard.
+- `zstd_decompress`: Unpacks Zstandard data.
+- `brotli_compress`: Packs data with Brotli.
+- `brotli_decompress`: Unpacks Brotli data.
+- `par_gzip_sizes`: Shows how small many files get with gzip.
+- `sha256_hex`: Creates a SHA 256 checksum.
+- `blake3_hex`: Creates a BLAKE3 checksum, which is faster.
+- `md5_hex`: Creates an MD5 checksum for older systems.
+- `crc32_u32`: Creates a CRC32 checksum.
+- `fnv1a_hex`: Creates a short, fast checksum that is not for security.
+- `hmac_sha256_hex`: Signs a message with a secret, as webhooks do.
+- `hex_encode`: Writes bytes as hex text.
+- `hex_decode`: Turns hex text back into bytes.
+- `b64_encode`: Writes bytes as Base64 text.
+- `b64_decode`: Turns Base64 text back into bytes.
+
+### AI models and other tools
+
+- `local_llm`: Asks an AI model that runs on your machine.
+- `local_llm_with`: Does the same with a model and instructions you name.
+- `mcp_servers`: Lists the other MCP servers you connected.
+- `mcp_tools`: Lists the tools of those servers.
+- `mcp_call`: Calls one of those tools and returns data.
+- `mcp_call_text`: Calls one of those tools and returns text.
+<!-- helpers:end -->
+
+## Optional
+
+- [Source code](https://github.com/BALOTIAS/boiler)
+- [Releases](https://github.com/BALOTIAS/boiler/releases/latest)
+- [Example scripts](https://github.com/BALOTIAS/boiler/tree/main/examples)

@@ -1210,7 +1210,7 @@ fn test_cli_version_info_json_and_docs() {
     let parsed: Value = serde_json::from_slice(&info_json.stdout).unwrap();
     assert_eq!(parsed["boiler_version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(parsed["crates"].as_array().unwrap().len(), 74);
-    assert_eq!(parsed["helpers"].as_array().unwrap().len(), 171);
+    assert_eq!(parsed["helpers"].as_array().unwrap().len(), 186);
 
     let docs_all = boiler_cmd(&dir).arg("docs").output().unwrap();
     assert!(docs_all.status.success());
@@ -1416,7 +1416,7 @@ fn test_cli_doctor() {
     assert!(stdout.contains("[ok  ] toolchain"));
     assert!(stdout.contains("[ok  ] worker"));
     assert!(stdout.contains("[ok  ] smoke_run"));
-    assert!(stdout.contains("doctor: 10/10 checks passed"));
+    assert!(stdout.contains("doctor: 11/11 checks passed"));
 
     let out_json = boiler_cmd(&dir)
         .args(["doctor", "--json"])
@@ -1425,9 +1425,9 @@ fn test_cli_doctor() {
     assert!(out_json.status.success());
     let report: Value = serde_json::from_slice(&out_json.stdout).unwrap();
     assert_eq!(report["ok"], true);
-    assert_eq!(report["passed"], 10);
-    assert_eq!(report["total"], 10);
-    assert_eq!(report["checks"].as_array().unwrap().len(), 10);
+    assert_eq!(report["passed"], 11);
+    assert_eq!(report["total"], 11);
+    assert_eq!(report["checks"].as_array().unwrap().len(), 11);
 }
 
 /// The test binary lives in cargo's `target/`, so `boiler update` must refuse before any download
@@ -3968,7 +3968,7 @@ fn test_mcp_token_cuts_row_cap_and_info_query() {
         "expected compact boiler_info JSON"
     );
     let full_info: Value = serde_json::from_str(full_info_txt).unwrap();
-    assert_eq!(full_info["helpers"].as_array().unwrap().len(), 171);
+    assert_eq!(full_info["helpers"].as_array().unwrap().len(), 186);
     let filt_info_txt = resps[3]["result"]["content"][0]["text"].as_str().unwrap();
     assert!(
         filt_info_txt.contains("sqlite_open(path) -> Result<rusqlite::Connection>  // ")
@@ -5744,4 +5744,523 @@ fn test_fn_main_programs_get_the_prelude() {
         "{}",
         result_text(&r[1])
     );
+}
+
+#[test]
+fn test_mcp_edit_check_batch_heal_note_and_python_save_as() {
+    let dir = TempDir::new("edit_batch");
+    fs::write(dir.path().join("a.txt"), "one two\n").unwrap();
+    let batch = r#"edit_file("a.txt", &[("one", "1")])?;
+append("log.txt", "x\n")?;
+checks(&["grep -q 1 a.txt", "(echo broken; exit 3) | tail -1"])?;
+write("committed.txt", "yes")?;"#;
+    let res = mcp_calls(
+        &dir,
+        &[
+            ("boiler_run", serde_json::json!({"code": batch})),
+            (
+                "boiler_run",
+                serde_json::json!({"code": "edit_file(\"a.txt\", &[(\"two\", \"2\"), (\"none\", \"x\")])?;"}),
+            ),
+            (
+                "boiler_run",
+                serde_json::json!({"code": "let text = read(\"a.txt\");\nprintln!(\"{}\", text.trim());"}),
+            ),
+            (
+                "boiler_run",
+                serde_json::json!({"code": "print(1)", "lang": "python", "save_as": "lost"}),
+            ),
+        ],
+    );
+    let text = |i: usize| res[i]["content"][0]["text"].as_str().unwrap().to_string();
+    // The failing part of a pipe stops the script before its last step, and the table shows why.
+    assert_eq!(res[0]["isError"], true, "{}", text(0));
+    assert!(text(0).contains("ok   exit=0"), "{}", text(0));
+    assert!(text(0).contains("FAIL exit=3"), "{}", text(0));
+    assert!(text(0).contains("1 of 2 checks failed"), "{}", text(0));
+    assert!(text(0).contains("broken"), "{}", text(0));
+    assert!(!dir.path().join("committed.txt").exists());
+    assert_eq!(
+        fs::read_to_string(dir.path().join("log.txt")).unwrap(),
+        "x\n"
+    );
+    // One edit that does not match leaves the file as it was.
+    assert!(text(1).contains("edit 2 of 2") && text(1).contains("found 0 matches"));
+    assert_eq!(
+        fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+        "1 two\n"
+    );
+    // `healed=true` comes with the corrected line.
+    assert!(text(2).contains("healed=true"), "{}", text(2));
+    assert!(
+        text(2).contains("write them this way next time"),
+        "{}",
+        text(2)
+    );
+    assert!(text(2).contains("read(\"a.txt\")?"), "{}", text(2));
+    // A save that cannot happen is an error, not silence.
+    assert_eq!(res[3]["isError"], true);
+    assert!(text(3).contains("save_as is not supported for Python runs"));
+
+    // MCP runs appear under the tool's name in the ledger.
+    let ledger = fs::read_to_string(dir.path().join(".boiler_cache/gain.jsonl")).unwrap();
+    assert!(
+        ledger.contains("\"cmd\":\"boiler_run\"") && !ledger.contains("<mcp>"),
+        "{ledger}"
+    );
+}
+
+#[test]
+fn test_mem_sql_nested_json_concatenated_json_and_git_log() {
+    let dir = TempDir::new("mem_sources");
+    fs::write(
+        dir.path().join("lint.json"),
+        r#"[{"filePath":"a.js","messages":[{"ruleId":"semi"},{"ruleId":"semi"}]},{"filePath":"b.js","messages":[{"ruleId":"eqeqeq"}]}]"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("pages.json"),
+        r#"[{"id":1},{"id":2}][{"id":3}]"#,
+    )
+    .unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(dir.path())
+            .args(["-c", "user.name=Ann", "-c", "user.email=ann@example.com"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-q"]);
+    git(&["add", "lint.json", "pages.json"]);
+    git(&["commit", "-q", "-m", "first"]);
+
+    let res = mcp_calls(
+        &dir,
+        &[
+            (
+                "boiler_mem",
+                serde_json::json!({"action": "sql", "path": "lint.json@messages", "sql": "SELECT filePath || ':' || ruleId || ':' || COUNT(*) AS r FROM lint GROUP BY filePath, ruleId ORDER BY r"}),
+            ),
+            (
+                "boiler_mem",
+                serde_json::json!({"action": "sql", "path": "pages.json", "sql": "SELECT SUM(id) AS s FROM pages"}),
+            ),
+            (
+                "boiler_mem",
+                serde_json::json!({"action": "sql", "path": "git:log --since=2000-01-01", "sql": "SELECT author || '/' || subject || '/' || files AS r FROM git_log"}),
+            ),
+        ],
+    );
+    let text = |i: usize| res[i]["content"][0]["text"].as_str().unwrap().to_string();
+    assert!(
+        text(0).contains("a.js:semi:2") && text(0).contains("b.js:eqeqeq:1"),
+        "{}",
+        text(0)
+    );
+    assert!(text(1).contains('6'), "{}", text(1));
+    assert!(text(2).contains("Ann/first/2"), "{}", text(2));
+
+    // The CLI takes the same specs; `=` inside git arguments is not a table name.
+    let out = boiler_cmd(&dir)
+        .args(["mem", "sql", "--load", "git:files --since=2000-01-01"])
+        .arg("SELECT COUNT(*) AS n FROM git_files")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && stdout.contains('2'),
+        "{stdout}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn test_subcommand_help_short_eval_plate_counter_and_pack_in_cargo_workspace() {
+    let dir = TempDir::new("cli_small");
+    let run = |args: &[&str]| {
+        let out = boiler_cmd(&dir).args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let help = run(&["mem", "--help"]);
+    assert!(help.contains("mem sql [--load"), "{help}");
+    assert!(!help.contains("boiler daemon"), "{help}");
+    assert!(run(&["exec", "--help"]).contains("boiler exec"));
+    assert_eq!(run(&["-e", "println!(\"{}\", 6 * 7);"]).trim(), "42");
+
+    // A run of a project plate counts in the cache and leaves the tracked file alone.
+    fs::write(dir.path().join("hi.rs"), "println!(\"hi\");").unwrap();
+    run(&["plate", "save", "hi", "hi.rs", "--scope", "project"]);
+    let tracked = dir.path().join(".boiler/plates/hi.json");
+    let before = fs::read_to_string(&tracked).unwrap();
+    run(&["plate", "run", "hi"]);
+    run(&["plate", "run", "hi"]);
+    assert_eq!(fs::read_to_string(&tracked).unwrap(), before);
+    assert!(run(&["plate", "show", "hi"]).contains("run_count:   2"));
+
+    // A pack builds in a repository that is a Cargo workspace.
+    fs::write(dir.path().join("Cargo.toml"), "[workspace]\nmembers = []\n").unwrap();
+    run(&[
+        "pack",
+        "add",
+        "tiny",
+        "--scope",
+        "project",
+        "--helpers-code",
+        "pub fn tiny() -> u32 { 7 }",
+    ]);
+}
+
+#[test]
+fn test_pack_helpers_use_the_prelude_and_own_crates_win() {
+    let dir = TempDir::new("pack_prelude");
+    let helpers = r#"#[derive(Serialize, Deserialize)]
+pub struct Row { pub id: u32 }
+pub fn once(t: &mut String, from: &str, to: &str) -> Result<()> {
+    if t.matches(from).count() != 1 { bail!("not once: {from}"); }
+    *t = t.replacen(from, to, 1);
+    Ok(())
+}
+pub fn ids(v: &Value) -> Result<Vec<Row>> { Ok(serde_json::from_value(v.clone())?) }"#;
+    let code = r#"let mut s = "a b".to_string();
+once(&mut s, "a", "z")?;
+println!("{s} {}", ids(&json!([{"id": 7}]))?[0].id);
+once(&mut s, "q", "z")?;"#;
+    let res = mcp_calls(
+        &dir,
+        &[
+            (
+                "boiler_pack",
+                serde_json::json!({"action": "add", "name": "edits", "scope": "project", "helpers_code": helpers}),
+            ),
+            (
+                "boiler_run",
+                serde_json::json!({"code": code, "packs": ["edits"]}),
+            ),
+        ],
+    );
+    assert_eq!(res[0]["isError"], false, "{}", result_text(&res[0]));
+    let text = result_text(&res[1]);
+    assert!(
+        text.contains("z b 7") && text.contains("not once: q"),
+        "{text}"
+    );
+
+    // A crate of the pack with the name of a prelude crate (`hex`) is the one its helpers see.
+    let own = dir.path().join("hex");
+    fs::create_dir_all(own.join("src")).unwrap();
+    fs::write(
+        own.join("Cargo.toml"),
+        "[package]\nname = \"hex\"\nversion = \"9.0.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    fs::write(own.join("src/lib.rs"), "pub fn own() -> u32 { 9 }\n").unwrap();
+    let out = boiler_cmd(&dir)
+        .args(["pack", "add", "ownhex", "--scope", "project", "--crates"])
+        .arg(format!("hex=path:{}", own.display()))
+        .args([
+            "--helpers-code",
+            "pub fn nine() -> Result<u32> { Ok(hex::own()) }",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let out = boiler_cmd(&dir)
+        .args([
+            "run",
+            "--pack",
+            "ownhex",
+            "-e",
+            "println!(\"{}\", nine()?);",
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "9",
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn test_changed_pack_runs_its_new_code_in_the_same_session() {
+    let dir = TempDir::new("pack_changed");
+    let add = |word: &str| {
+        (
+            "boiler_pack",
+            serde_json::json!({"action": "add", "name": "st", "scope": "project",
+                "helpers_code": format!("pub fn who() -> Result<String> {{ Ok(\"{word}\".into()) }}")}),
+        )
+    };
+    let run = |code: &str| {
+        (
+            "boiler_run",
+            serde_json::json!({"code": code, "packs": ["st"]}),
+        )
+    };
+    let print = "println!(\"<{}>\", who()?);";
+    let res = mcp_calls(
+        &dir,
+        &[
+            add("old"),
+            run(print),
+            add("new"),
+            run(print),
+            run("bail!(\"failed {}\", who()?);"),
+        ],
+    );
+    assert!(
+        result_text(&res[1]).contains("<old>"),
+        "{}",
+        result_text(&res[1])
+    );
+    assert!(
+        result_text(&res[3]).contains("<new>"),
+        "{}",
+        result_text(&res[3])
+    );
+    assert!(
+        result_text(&res[4]).contains("failed new"),
+        "{}",
+        result_text(&res[4])
+    );
+    let lib_dir = dir
+        .path()
+        .join(".boiler_cache/packs/project/st/build/target/release");
+    if lib_dir.is_dir() {
+        let libs = fs::read_dir(lib_dir).unwrap().flatten();
+        let libs = libs.filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("libboiler_pack_st-")
+        });
+        assert_eq!(
+            libs.count(),
+            1,
+            "the library of the old version stays behind"
+        );
+    }
+}
+
+#[test]
+fn test_mcp_run_notes_a_repeated_helper() {
+    let dir = TempDir::new("helper_note");
+    let script = |body: &str, print: &str| {
+        (
+            "boiler_run",
+            serde_json::json!({"code": format!("fn twice(n: u32) -> u32 {{ {body} }}\n{print}")}),
+        )
+    };
+    let res = mcp_calls(
+        &dir,
+        &[
+            script("n * 2", "println!(\"{}\", twice(1)); bail!(\"no\");"),
+            script("n * 2", "println!(\"{}\", twice(2));"),
+            script("n + n", "println!(\"{}\", twice(3));"),
+            (
+                "boiler_run",
+                serde_json::json!({"code": "// fn twice(n: u32) -> u32 {\nfn twice(n: u64) -> u64 { n * 2 }\nprintln!(\"{}\", twice(4));"}),
+            ),
+            (
+                "boiler_pack",
+                serde_json::json!({"action": "add", "name": "nums", "scope": "project",
+                    "helpers_code": "/// Doubles.\npub fn twice(n: u32) -> u32 { n * 2 }"}),
+            ),
+            script("2 * n", "println!(\"{}\", twice(5));"),
+        ],
+    );
+    let text: Vec<&str> = res.iter().map(result_text).collect();
+    assert!(!text[0].contains("boiler note"), "{}", text[0]);
+    assert!(!text[1].contains("boiler note"), "a retry: {}", text[1]);
+    assert!(
+        text[2].contains("`twice` was also in an earlier script"),
+        "{}",
+        text[2]
+    );
+    assert!(!text[3].contains("boiler note"), "{}", text[3]);
+    assert!(
+        text[5].contains("pack `nums` already has `twice`"),
+        "{}",
+        text[5]
+    );
+}
+
+#[test]
+fn test_pack_extend_keeps_helpers_and_pack_names_win() {
+    let dir = TempDir::new("pack_extend");
+    let pack = |action: &str, code: &str| {
+        (
+            "boiler_pack",
+            serde_json::json!({"action": action, "name": "kit", "helpers_code": code}),
+        )
+    };
+    let run = |code: &str| {
+        (
+            "boiler_run",
+            serde_json::json!({"code": code, "packs": ["kit"]}),
+        )
+    };
+    let res = mcp_calls(
+        &dir,
+        &[
+            pack("extend", "pub fn a() -> u8 { 1 }\n\n/// Not the one of the prelude.\npub fn clip(n: u8) -> u8 { n }"),
+            pack("extend", "pub fn b() -> u8 { a() + 1 }"),
+            pack("extend", "pub fn a() -> u8 { 10 }"),
+            run("println!(\"<{} {} {}>\", a(), b(), clip(7));"),
+            pack("extend", "pub fn b() -> u8 { \"no\" }"),
+            run("println!(\"<{}>\", b());"),
+        ],
+    );
+    let text: Vec<&str> = res.iter().map(result_text).collect();
+    assert!(text[1].contains("has: a, clip, b"), "{}", text[1]);
+    assert!(text[3].contains("<10 11 7>"), "{}", text[3]);
+    assert_eq!(res[4]["isError"], true);
+    assert!(
+        text[4].contains("pack `kit` was not changed"),
+        "{}",
+        text[4]
+    );
+    assert!(text[5].contains("<11>"), "{}", text[5]);
+
+    // A pack with a crate the prelude bundles: a note, and the pack's crate is the one in scope.
+    let own = dir.path().join("hex");
+    fs::create_dir_all(own.join("src")).unwrap();
+    fs::write(
+        own.join("Cargo.toml"),
+        "[package]\nname = \"hex\"\nversion = \"9.0.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    fs::write(own.join("src/lib.rs"), "pub fn own() -> u32 { 9 }\n").unwrap();
+    let out = boiler_cmd(&dir)
+        .args(["pack", "add", "only", "--crates"])
+        .arg(format!("hex=path:{}", own.display()))
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    assert!(err.contains("boiler already bundles `hex`"), "{err}");
+    let out = boiler_cmd(&dir)
+        .args([
+            "run",
+            "--pack",
+            "only",
+            "-e",
+            "println!(\"{}\", hex::own());",
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "9",
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn test_run_with_pack_does_not_wait_for_an_open_stdin() {
+    let dir = TempDir::new("pack_stdin");
+    let added = boiler_cmd(&dir)
+        .args([
+            "pack",
+            "extend",
+            "one",
+            "--helpers-code",
+            "pub fn one() -> u8 { 1 }",
+        ])
+        .output()
+        .unwrap();
+    assert!(added.status.success());
+    let mut child = boiler_cmd(&dir)
+        .args(["run", "--pack", "one", "-e", "println!(\"{}\", one());"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let held_open = child.stdin.take().unwrap();
+    let start = std::time::Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if start.elapsed().as_secs() > 60 {
+            let _ = child.kill();
+            panic!("boiler run --pack waits for the end of stdin");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    drop(held_open);
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "1");
+}
+
+#[test]
+fn test_mcp_run_edits_files_all_or_none() {
+    let dir = TempDir::new("mcp_edits");
+    let (a, b) = (dir.path().join("a.js"), dir.path().join("b.js"));
+    fs::write(&a, "let s = `${x} \"q\" \\n`;\nlet n = 1;\n").unwrap();
+    fs::write(&b, "dup\ndup\n").unwrap();
+    let edit = |path: &str, old: &str, new: &str| serde_json::json!({"path": path, "old": old, "new": new});
+    let good = [
+        edit("a.js", "`${x} \"q\" \\n`", "`${y} 'q'`"),
+        edit("a.js", "let n = 1;", "let n = 2;"),
+    ];
+    let bad = [
+        edit("a.js", "let n = 2;", "let n = 3;"),
+        edit("b.js", "dup", "x"),
+    ];
+    let res = mcp_calls(
+        &dir,
+        &[
+            (
+                "boiler_run",
+                serde_json::json!({"edits": good, "dry_run": true}),
+            ),
+            ("boiler_run", serde_json::json!({"edits": good})),
+            (
+                "boiler_run",
+                serde_json::json!({"edits": bad, "code": "println!(\"ran\");"}),
+            ),
+            (
+                "boiler_run",
+                serde_json::json!({"edits": [edit("b.js", "dup\ndup", "x")], "code": "println!(\"{}\", read(\"b.js\")?);"}),
+            ),
+            (
+                "boiler_run",
+                serde_json::json!({"edits": good, "read_only": true}),
+            ),
+        ],
+    );
+    let text: Vec<&str> = res.iter().map(result_text).collect();
+    assert_eq!(text[0], "[would edit a.js (2)]");
+    assert_eq!(text[1], "[edited a.js (2)]");
+    assert_eq!(
+        fs::read_to_string(&a).unwrap(),
+        "let s = `${y} 'q'`;\nlet n = 2;\n"
+    );
+    assert_eq!(res[2]["isError"], true);
+    assert!(
+        text[2].contains("edit 2: found 2 matches in b.js") && !text[2].contains("ran"),
+        "{}",
+        text[2]
+    );
+    assert!(text[3].starts_with("[edited b.js (1)]\nx\n"), "{}", text[3]);
+    assert_eq!(res[4]["isError"], true);
 }

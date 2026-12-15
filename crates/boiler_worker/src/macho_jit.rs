@@ -245,9 +245,31 @@ fn get_search_handles() -> &'static [usize] {
         .0
 }
 
-fn dlsym_resolve(macho_sym_name: &str) -> Option<usize> {
+/// Load the libraries of the packs a script uses. They stay local to their handles: two versions
+/// of a pack have the same symbol names.
+fn open_packs(packs: &[&str]) -> Result<Vec<usize>, JitError> {
+    packs
+        .iter()
+        .map(|path| {
+            let c_path = CString::new(*path).map_err(|e| JitError::Io(format!("{path}: {e}")))?;
+            let h = unsafe { libc::dlopen(c_path.as_ptr(), RTLD_NOW | libc::RTLD_LOCAL) };
+            if h.is_null() {
+                return Err(JitError::Unsupported(format!("cannot load pack `{path}`")));
+            }
+            Ok(h as usize)
+        })
+        .collect()
+}
+
+fn dlsym_resolve(macho_sym_name: &str, packs: &[usize]) -> Option<usize> {
     let lookup_name = macho_sym_name.strip_prefix('_').unwrap_or(macho_sym_name);
     let c_name = CString::new(lookup_name).ok()?;
+    for &h in packs {
+        let p = unsafe { libc::dlsym(h as *mut libc::c_void, c_name.as_ptr()) };
+        if !p.is_null() {
+            return Some(p as usize);
+        }
+    }
     let ptr = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c_name.as_ptr()) };
     if !ptr.is_null() {
         return Some(ptr as usize);
@@ -273,13 +295,13 @@ fn is_skipped_section(segname: &str, sectname: &str, flags: u32) -> bool {
         || segname == "__DWARF"
 }
 
-pub fn load_object(obj_path: &Path) -> Result<LoadedJit, JitError> {
+pub fn load_object(obj_path: &Path, packs: &[&str]) -> Result<LoadedJit, JitError> {
     let data = std::fs::read(obj_path)
         .map_err(|e| JitError::Io(format!("read {}: {e}", obj_path.display())))?;
-    load_object_bytes(&data)
+    load_object_bytes(&data, &open_packs(packs)?)
 }
 
-pub fn load_object_bytes(data: &[u8]) -> Result<LoadedJit, JitError> {
+pub fn load_object_bytes(data: &[u8], packs: &[usize]) -> Result<LoadedJit, JitError> {
     if data.len() < 32 {
         return Err(JitError::Io("object too small for Mach-O header".into()));
     }
@@ -440,7 +462,7 @@ pub fn load_object_bytes(data: &[u8]) -> Result<LoadedJit, JitError> {
                 let ty = sym.ntype & N_TYPE_MASK;
                 if ty == N_UNDF && !ext_addrs.contains_key(&sym_idx) {
                     let name = cstr_from_bytes(strtab, sym.strx as usize);
-                    if let Some(addr) = dlsym_resolve(name) {
+                    if let Some(addr) = dlsym_resolve(name, packs) {
                         ext_addrs.insert(sym_idx, addr);
                     } else if (sym.ntype & N_EXT) != 0 && sym.nsect == 0 && sym.value > 0 {
                         common_allocs.push((sym_idx, sym.value as usize));

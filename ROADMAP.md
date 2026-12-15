@@ -1,6 +1,6 @@
 # Boiler (`boiler` / `boil` / `bl`) Roadmap
 
-**Boiler (`boiler` / `boil` / `bl`)** is a self-contained, multi-core single-file Rust runtime and MCP server (`boiler.sh`) — as easy to run as Python (`boiler script.rs`, `boil script.rs`, `bl script.rs`), with a preheated `74`-crate / `171`-helper standard library already compiled.
+**Boiler (`boiler` / `boil` / `bl`)** is a self-contained, multi-core single-file Rust runtime and MCP server (`boiler.sh`) — as easy to run as Python (`boiler script.rs`, `boil script.rs`, `bl script.rs`), with a preheated `74`-crate / `186`-helper standard library already compiled.
 
 ---
 
@@ -25,7 +25,7 @@ boiler/
 │   ├── plates/                # Project boilerplate tools (git-tracked)
 │   └── packs/                 # Shared companion crate packs
 ├── crates/
-│   ├── boiler_prelude/        # Pre-compiled dylib "stdlib + web dev" batteries (74 crates, 171 helpers)
+│   ├── boiler_prelude/        # Pre-compiled dylib "stdlib + web dev" batteries (74 crates, 186 helpers)
 │   ├── boiler_worker/         # Warm resident worker process + Mach-O MAP_JIT runner
 │   └── boiler_cli/            # Single CLI binary (`boiler` / `boil` / `bl`: run, mcp, setup, plate, pack, mem, exec, gain, hook, watch, doctor)
 ├── landing/                   # boiler.sh landing page & GitHub Pages site
@@ -47,7 +47,7 @@ boiler/
 - [x] Workspace split (`crates/boiler_prelude`, `crates/boiler_worker`, `crates/boiler_cli`) with `boiler`, `boil`, and `bl` CLI entrypoints.
 - [x] Shebang support (`#!/usr/bin/env boiler`), piped stdin (`boiler run -`), inline expressions (`-e`), and pass-through arguments (`args()`).
 - [x] Boilerplate workflow (`--save-as <name>` + `boiler plate <catalog|install|list|search|save|run|show|promote|rm>`, with `tool` alias) backed by `.boiler/plates/` and starter bundles (`starter`, `repo`, `ops`, `data`, `security`, `web`).
-- [x] Full `boiler_prelude` battery pack (**74 crates**, **171 helpers** covering Office/PDF/Word/PPTX, images, Jinja2, TOML comments, XML/HTML, JSONPath/JSON-Patch/JSON-Schema, X.509/PEM, SQLite, logs, secrets/PII, AST-light code/git queries, HTTP+TLS, crypto, Brotli/zstd/tar/zip archives, graphs, Unicode, and parallel Rayon iterators).
+- [x] Full `boiler_prelude` battery pack (**74 crates**, **186 helpers** covering Office/PDF/Word/PPTX, images, Jinja2, TOML comments, XML/HTML, JSONPath/JSON-Patch/JSON-Schema, X.509/PEM, SQLite, logs, secrets/PII, AST-light code/git queries, HTTP+TLS, crypto, Brotli/zstd/tar/zip archives, graphs, Unicode, and parallel Rayon iterators).
 
 ### Phase 2 — AI Agent MCP Server (`boiler mcp`) & Skill Bundle
 - [x] Stdio JSON-RPC MCP server (`boiler mcp`) backed by warm `boiler_worker` (`boiler_run`, `boiler_mem`, `boiler_plate` / `boiler_tool`, `boiler_pack`, `boiler_upstream`, `boiler_state`, `boiler_info`, plus dynamic `boiler_user_*` plates).

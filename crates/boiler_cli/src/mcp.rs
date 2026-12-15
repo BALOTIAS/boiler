@@ -74,12 +74,12 @@ fn tools_schema_with_dynamic(dynamic: &[ToolMeta]) -> Value {
         json!({
             "name": "boiler_run",
             "_meta": { "anthropic/alwaysLoad": true },
-            "description": "Run a Rust script instead of python3/node/bash: boiler_prelude in scope, fn main optional, paths relative to the session dir. Fallible helpers return Result: `read(p)?`, `glob_files(pat)?`.",
+            "description": "Run a Rust script instead of python3/node/bash: boiler_prelude in scope, fn main optional. Fallible helpers need `?`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "code": { "type": "string", "description": "Statements (fns allowed). Required unless run_id." },
-                    "run_id": { "type": "string", "description": "Prior run ID (run_id=rN ending each result, errors too) to rerun/patch." },
+                    "code": { "type": "string", "description": "Statements." },
+                    "run_id": { "type": "string", "description": "Prior run ID (rN, ends each result, errors too) to rerun/patch." },
                     "patch": {
                         "type": "array",
                         "items": {
@@ -92,18 +92,31 @@ fn tools_schema_with_dynamic(dynamic: &[ToolMeta]) -> Value {
                         },
                         "description": "Edits applied to run_id."
                     },
-                    "release": { "type": "boolean", "description": "-O3 for >50MB (default: false)." },
-                    "save_as": { "type": "string" },
+                    "edits": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "path": { "type": "string" },
+                                "old": { "type": "string" },
+                                "new": { "type": "string" }
+                            },
+                            "required": ["path", "old", "new"]
+                        },
+                        "description": "Exact file edits before `code` (then optional). Each `old` must match once, or no file is written."
+                    },
+                    "release": { "type": "boolean", "description": "-O3 for >50MB." },
+                    "save_as": { "type": "string", "description": "Save as a reusable plate." },
                     "save_scope": { "type": "string", "enum": ["local", "project", "global"] },
                     "save_description": { "type": "string" },
                     "save_tags": { "type": "array", "items": { "type": "string" } },
                     "save_usage": { "type": "string" },
                     "timeout_secs": { "type": "integer" },
                     "max_output": { "type": "integer" },
-                    "compact": { "type": "boolean", "description": "Compact noisy output (default: true)." },
+                    "compact": { "type": "boolean", "description": "Default: true." },
                     "stdin": { "type": "string" },
                     "args": { "type": "array", "items": { "type": "string" } },
-                    "packs": { "type": "array", "items": { "type": "string" } },
+                    "packs": { "type": "array", "items": { "type": "string" }, "description": "boiler_pack names." },
                     "lang": { "type": "string", "enum": ["rust", "python"], "description": "python only for PyPI/ML." },
                     "py_packages": { "type": "array", "items": { "type": "string" } },
                     "read_only": { "type": "boolean" },
@@ -142,19 +155,19 @@ fn tools_schema_with_dynamic(dynamic: &[ToolMeta]) -> Value {
                     "stdin": { "type": "string" },
                     "timeout_secs": { "type": "integer" },
                     "max_output": { "type": "integer" },
-                    "compact": { "type": "boolean", "description": "Compact noisy output (default: true)." }
+                    "compact": { "type": "boolean" }
                 }
             }
         }),
         json!({
             "name": "boiler_pack",
-            "description": "Manage helper/crate packs (pure helpers/path crates allowed; crates.io needs BOILER_ALLOW_MCP_PACK_ADD=1).",
+            "description": "Helper/crate packs. extend adds helpers (or creates the pack), add replaces it. crates.io needs BOILER_ALLOW_MCP_PACK_ADD=1.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["list", "show", "build", "add", "rm"]
+                        "enum": ["list", "show", "build", "extend", "add", "rm"]
                     },
                     "name": { "type": "string" },
                     "scope": {
@@ -164,7 +177,7 @@ fn tools_schema_with_dynamic(dynamic: &[ToolMeta]) -> Value {
                     "description": { "type": "string" },
                     "tags": { "type": "array", "items": { "type": "string" } },
                     "crates": { "type": "object" },
-                    "helpers_code": { "type": "string" },
+                    "helpers_code": { "type": "string", "description": "`pub fn`s; prelude in scope." },
                     "offline": { "type": "boolean" }
                 },
                 "required": ["action"]
@@ -172,7 +185,7 @@ fn tools_schema_with_dynamic(dynamic: &[ToolMeta]) -> Value {
         }),
         json!({
             "name": "boiler_upstream",
-            "description": "List/search/inspect configured upstream MCP tools for mcp_call() inside boiler_run.",
+            "description": "Upstream MCP tools for mcp_call() in boiler_run.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -206,7 +219,7 @@ fn tools_schema_with_dynamic(dynamic: &[ToolMeta]) -> Value {
         json!({
             "name": "boiler_mem",
             "_meta": { "anthropic/alwaysLoad": true },
-            "description": "Zero-compile SQLite & inspector over jsonl/csv/tsv/xlsx(@*)/json/fs:/text:/pdf:/docx:/env:. Built-in percentile, median, stddev, REGEXP, sha256, html_select/attr/count, multi-query JSON & .svg out.",
+            "description": "SQLite & inspector over data files, dirs, docs and git, no compile. Multi-query JSON & .svg out.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -216,7 +229,7 @@ fn tools_schema_with_dynamic(dynamic: &[ToolMeta]) -> Value {
                     "sql": { "type": "string" },
                     "queries": { "type": "object", "additionalProperties": { "type": "string" }, "description": "{k: SELECT...}, run in order; errors per query." },
                     "flatten": { "type": "boolean", "description": "Flatten 1-col queries (default: true)." },
-                    "path": { "type": "string", "description": "File/dir/glob or fs:|text:|pdf:|docx:|env: (xlsx@*=all sheets)." },
+                    "path": { "type": "string", "description": "File/dir/glob or fs:|text:|pdf:|docx:|env:|git: (xlsx@*=all sheets, json@a.b)." },
                     "table": { "type": "string" },
                     "sheet": { "type": "string" },
                     "filter_regex": { "type": "string", "description": "Parallel regex pre-filter." },
@@ -244,11 +257,11 @@ fn tools_schema_with_dynamic(dynamic: &[ToolMeta]) -> Value {
         }),
         json!({
             "name": "boiler_info",
-            "description": "With query: one-line signatures. Without: toolchain, stack, saved tools, cache stats (JSON).",
+            "description": "Signatures for `query`; else toolchain, stack, saved tools, cache stats.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "query": { "type": "string", "description": "Search signatures: helpers, SQL functions, loaders, crates." }
+                    "query": { "type": "string", "description": "Helpers, SQL functions, loaders, crates." }
                 }
             }
         }),
@@ -441,12 +454,33 @@ mod run_store {
         ids
     }
 
+    /// `r<N>.ok` marks a run whose stored source exited 0.
+    fn ok_marker(n: u64) -> PathBuf {
+        dir().join(format!("r{n}.ok"))
+    }
+
+    pub fn mark_ok(id: &str) {
+        if let Some(n) = num(id) {
+            let _ = fs::write(ok_marker(n), "");
+        }
+    }
+
+    /// Sources of the successful runs other than `id`, oldest first.
+    pub fn successful_except(id: &str) -> Vec<String> {
+        ids()
+            .into_iter()
+            .filter(|&n| Some(n) != num(id) && ok_marker(n).exists())
+            .filter_map(|n| load(&format!("r{n}")))
+            .collect()
+    }
+
     pub fn load(id: &str) -> Option<String> {
         fs::read_to_string(dir().join(format!("r{}.rs", num(id)?))).ok()
     }
 
     pub fn save(id: &str, src: &str) {
         if let Some(n) = num(id) {
+            let _ = fs::remove_file(ok_marker(n));
             let _ = fs::write(dir().join(format!("r{n}.rs")), src);
         }
     }
@@ -458,6 +492,7 @@ mod run_store {
         let ids = ids();
         for stale in &ids[..ids.len().saturating_sub(KEEP - 1)] {
             let _ = fs::remove_file(dir().join(format!("r{stale}.rs")));
+            let _ = fs::remove_file(ok_marker(*stale));
         }
         let mut n = ids.last().copied().unwrap_or(0) + 1;
         loop {
@@ -477,7 +512,149 @@ mod run_store {
     }
 }
 
-fn handle_boiler_run(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Value, bool) {
+/// Name and signature (without whitespace) of each `fn` at the start of a line.
+fn helper_signatures(src: &str) -> Vec<(String, String)> {
+    let code: String = crate::runner::code_segments(src)
+        .into_iter()
+        .filter_map(|(is_code, text)| is_code.then_some(text))
+        .collect();
+    let mut out = Vec::new();
+    let mut at = 0;
+    for line in code.split_inclusive('\n') {
+        let rest = &code[at..];
+        at += line.len();
+        let rest = rest.strip_prefix("pub ").unwrap_or(rest);
+        let Some((sig, _)) = rest.strip_prefix("fn ").and_then(|r| r.split_once('{')) else {
+            continue;
+        };
+        let name = sig.split(['(', '<']).next().unwrap_or("").trim();
+        if name != "main" {
+            out.push((name.to_string(), sig.split_whitespace().collect()));
+        }
+    }
+    out
+}
+
+/// A note for a script that writes a helper again which a pack or an earlier successful script of
+/// this workspace has, with the same name and signature.
+fn repeated_helper_note(code: &str, run_id: &str) -> Option<String> {
+    let helpers = helper_signatures(code);
+    if helpers.is_empty() {
+        return None;
+    }
+    let names_in = |src: &str| -> Vec<String> {
+        let there = helper_signatures(src);
+        let common = helpers.iter().filter(|h| there.contains(h));
+        common.map(|(name, _)| format!("`{name}`")).collect()
+    };
+    for (pack, _) in list_packs(None).unwrap_or_default() {
+        if !crate::packs::pack_active(pack.scope) {
+            continue;
+        }
+        let src = pack
+            .helpers_path
+            .and_then(|p| std::fs::read_to_string(p).ok());
+        let names = names_in(&src.unwrap_or_default());
+        if !names.is_empty() {
+            return Some(format!(
+                "[boiler note: pack `{0}` already has {1}; pass packs=[\"{0}\"] and leave the fn out]",
+                pack.name,
+                names.join(", ")
+            ));
+        }
+    }
+    let earlier = run_store::successful_except(run_id);
+    let repeats: Vec<Vec<String>> = earlier.iter().map(|s| names_in(s)).collect();
+    let repeats: Vec<_> = repeats.into_iter().filter(|n| !n.is_empty()).collect();
+    // At the 2nd, 3rd, 5th, 9th ... script with the helper, so that an ignored note does not nag.
+    if !repeats.len().is_power_of_two() {
+        return None;
+    }
+    Some(format!(
+        "[boiler note: {} was also in an earlier script; keep it with boiler_pack(action=\"extend\", name=\"helpers\", helpers_code=\"pub fn ...\"), then pass packs=[\"helpers\"]]",
+        repeats.last()?.join(", ")
+    ))
+}
+
+/// Apply `edits` of `boiler_run`: all of them, or none. Returns a line that names the files.
+fn apply_file_edits(edits: &[Value], dry_run: bool) -> Result<String, String> {
+    let mut files: Vec<(&str, String, usize)> = Vec::new();
+    for (i, e) in edits.iter().enumerate() {
+        let n = i + 1;
+        let field = |k: &str| {
+            e.get(k)
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| format!("edit {n}: missing string `{k}`"))
+        };
+        let (path, old, new) = (field("path")?, field("old")?, field("new")?);
+        if old.is_empty() {
+            return Err(format!("edit {n}: `old` is empty"));
+        }
+        let at = match files.iter().position(|f| f.0 == path) {
+            Some(at) => at,
+            None => {
+                let text = std::fs::read_to_string(path)
+                    .map_err(|err| format!("edit {n}: cannot read {path}: {err}"))?;
+                files.push((path, text, 0));
+                files.len() - 1
+            }
+        };
+        let text = &mut files[at].1;
+        let found = text.matches(old).count();
+        if found != 1 {
+            let start: String = old.chars().take(80).collect();
+            return Err(format!(
+                "edit {n}: found {found} matches in {path}, expected exactly 1, for {start:?}. No file was changed."
+            ));
+        }
+        *text = text.replacen(old, new, 1);
+        files[at].2 += 1;
+    }
+    let mut done = Vec::new();
+    for (path, text, count) in &files {
+        if !dry_run {
+            std::fs::write(path, text).map_err(|e| {
+                format!(
+                    "cannot write {path}: {e}. Written before: {}",
+                    done.join(", ")
+                )
+            })?;
+        }
+        done.push(format!("{path} ({count})"));
+    }
+    let verb = if dry_run { "would edit" } else { "edited" };
+    Ok(format!("[{verb} {}]", done.join(", ")))
+}
+
+fn handle_boiler_run(args: &Value, ctx: Option<&mut SessionContext>) -> (Value, bool) {
+    let flag = |k: &str| args.get(k).and_then(|v| v.as_bool()) == Some(true);
+    let edits = args.get("edits").and_then(|v| v.as_array());
+    let Some(edits) = edits.filter(|e| !e.is_empty()) else {
+        return run_script(args, ctx);
+    };
+    if flag("read_only") {
+        let text = "`edits` writes files, so it does not work with read_only".to_string();
+        return (tool_text_result(text, true), false);
+    }
+    let note = match apply_file_edits(edits, flag("dry_run")) {
+        Ok(note) => note,
+        Err(e) => return (tool_text_result(e, true), false),
+    };
+    let has = |k: &str| {
+        args.get(k)
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| !s.trim().is_empty())
+    };
+    if !has("code") && !has("run_id") {
+        return (tool_text_result(note, false), false);
+    }
+    let (mut res, changed) = run_script(args, ctx);
+    let text = res["content"][0]["text"].as_str().unwrap_or("");
+    res["content"][0]["text"] = Value::String(format!("{note}\n{text}"));
+    (res, changed)
+}
+
+fn run_script(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Value, bool) {
     let explicit_code = args.get("code").and_then(|v| v.as_str());
     let req_run_id = args
         .get("run_id")
@@ -563,7 +740,8 @@ fn handle_boiler_run(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Val
         (None, None) => {
             return (
                 tool_text_result(
-                    "missing required argument `code` (or existing `run_id`)".to_string(),
+                    "missing required argument `code` (or `edits`, or an existing `run_id`)"
+                        .to_string(),
                     true,
                 ),
                 false,
@@ -641,6 +819,11 @@ fn handle_boiler_run(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Val
     let py_packages = extract_str_array(args.get("py_packages"));
 
     if lang == "python" || lang == "py" {
+        if save_as.is_some() {
+            return err_result(
+                "save_as is not supported for Python runs: nothing was run or saved. Save a Rust plate that calls py_run(code, &[packages]), or drop save_as".to_string(),
+            );
+        }
         if ["read_only", "no_net", "dry_run"]
             .iter()
             .any(|k| args.get(*k).and_then(|v| v.as_bool()) == Some(true))
@@ -795,7 +978,7 @@ fn handle_boiler_run(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Val
             crate::compact::record_gain_event(
                 Path::new(".boiler_cache"),
                 "run",
-                "<mcp>",
+                "boiler_run",
                 res.input_bytes,
                 Some((raw_b, stdout.len() + stderr.len())),
                 res.total_ms,
@@ -825,6 +1008,17 @@ fn handle_boiler_run(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Val
                 res.exec_ms,
                 res.total_ms,
             ));
+            if let Some(note) = crate::runner::take_heal_note().filter(|_| res.healed) {
+                text.push_str(&format!("\n{note}"));
+            }
+            if let Some(id) = active_run_id.as_deref().filter(|_| res.exit_code == 0) {
+                if !res.cache_hit {
+                    if let Some(note) = repeated_helper_note(&code, id) {
+                        text.push_str(&format!("\n{note}"));
+                    }
+                }
+                run_store::mark_ok(id);
+            }
             if let Some(name) = &saved_name {
                 text.push_str(&format!("\n{}", crate::tools::rerun_hint(name)));
                 if let Some(note) = crate::tools::trust_note(saved_scope) {
@@ -1212,6 +1406,7 @@ fn handle_boiler_pack(args: &Value) -> Value {
                 );
             }
 
+            let bundled = crate::packs::bundled_crates_note(&crates);
             match add_pack(name, scope, desc, tags, crates, helpers_code, true, offline) {
                 Ok((meta, rp)) => {
                     let mut out = meta.to_json_value(rp.is_some());
@@ -1219,12 +1414,40 @@ fn handle_boiler_pack(args: &Value) -> Value {
                         out["dylib_path"] = Value::String(built.dylib_path.display().to_string());
                     }
                     let mut text = serde_json::to_string_pretty(&out).unwrap();
+                    if let Some(note) = bundled {
+                        text.push_str(&format!("\n{note}"));
+                    }
                     if !crate::packs::pack_active(meta.scope) {
                         text.push_str(&format!("\n{}", crate::tools::TRUST_NOTE));
                     }
                     tool_text_result(text, false)
                 }
                 Err(e) => tool_text_result(format!("{e}"), true),
+            }
+        }
+        "extend" => {
+            let text = |k: &str| args.get(k).and_then(|v| v.as_str());
+            let (Some(name), Some(code)) = (text("name"), text("helpers_code")) else {
+                let e = "boiler_pack extend needs `name` and `helpers_code`";
+                return tool_text_result(e.to_string(), true);
+            };
+            let scope = match parse_optional_pack_scope(args.get("scope")) {
+                Ok(s) => s,
+                Err(e) => return tool_text_result(format!("{e}"), true),
+            };
+            match crate::packs::extend_pack(name, scope, code, offline) {
+                Ok((meta, built)) => {
+                    let has = built.map(|b| b.exports.join(", ")).unwrap_or_default();
+                    let mut text = format!(
+                        "pack `{name}` ({}) has: {has}. Use it with packs=[\"{name}\"].",
+                        meta.scope.as_str()
+                    );
+                    if !crate::packs::pack_active(meta.scope) {
+                        text.push_str(&format!("\n{}", crate::tools::TRUST_NOTE));
+                    }
+                    tool_text_result(text, false)
+                }
+                Err(e) => tool_text_result(format!("{e:#}"), true),
             }
         }
         "rm" => {
@@ -1688,9 +1911,9 @@ fn handle_dynamic_tool(
 
 /// Injected into the client's system prompt via the `initialize` result.
 const MCP_INSTRUCTIONS: &str = "Use boiler instead of python3/node/bash scripts for file processing, repo audits, codemods, configs, JSON/CSV/YAML/TOML/HTML/XLSX/PDF, logs, stats, reports. Python (`lang=\"python\"`) only for PyPI/ML.\n\
-Look first: `boiler_mem(action=\"inspect\", path=\"f\")` shows fields, samples, counts, ranges, `action=\"load\"` SQL column names. Never guess column or field names; then use as few calls as possible. boiler output is authoritative. Relative paths resolve from the session working dir (workspace root).\n\
-`boiler_run`: Rust statements (helper `fn`s allowed, `fn main` optional), `?` works. In scope: json!, Value, Regex, Result, anyhow!, bail!, BTreeMap, HashMap, HashSet, Decimal, Serialize/Deserialize, Itertools, rayon `.par_iter()`, all bundled crates by path. Fallible helpers need `?` (&str or PathBuf): read(p)?->String, read_lines(p)?, write(p, s)?, write_json(p, &v)?, glob_files(\"src/**/*.rs\")?->Vec<PathBuf>, walk_repo(dir, &[\".rs\"]), json_file(p)?, jsonl_file(p)?->Vec<Value>, json5_file(p)?, yaml_to_json(&s)?, toml_file(p)?, toml_set(&mut doc, \"a.b\", val, None)? (keeps comments), v.str_at(\"k\")/i64_at/f64_at/arr_at, regex_cached(pat)?, counter(iter), top_n(map, n), mean_std(&xs, ddof), percentile(&xs, 99.0), html_select(&html, css)?, html_select_attr(..)?, csv_records(&s), xlsx_rows(p, sheet)?, pdf_text(p)?, gzip_compress(b)?, sha256_hex(b), sh(cmd)?. Fix errors via `run_id`+`patch`. More: `boiler_info(query=...)` or `boiler` skill.\n\
-`boiler_mem(action=\"sql\")`: `path` loads jsonl/csv/tsv/json/xlsx(@Sheet, @* all), fs:<dir>, text:<glob>, pdf:, docx:, env: as table named after file stem (`table` overrides; multi: `load=[{path, table}]`). SQL adds percentile(x, p), median, stddev, REGEXP, sha256, html_select/html_attr_all/html_count, FTS5 MATCH, ATTACH. `queries={k: \"SELECT ...\"}` runs in order (a failing one returns its error; others still run) + `out=\"report.json\"` writes a multi-query report (1-col->array; 1x1 `json(x)`/object/array->value). `action=\"inspect\"` surveys a dir.";
+Look first: `boiler_mem(action=\"inspect\", path=\"f\")` shows fields, samples, counts, ranges, `action=\"load\"` SQL column names. Never guess column or field names; then use as few calls as possible. boiler output is authoritative. Relative paths resolve from the session working dir.\n\
+`boiler_run`: Rust statements (`fn`s allowed, `fn main` optional). In scope: json!, Value, Regex, Result, anyhow!, bail!, BTreeMap, HashMap, HashSet, Serialize/Deserialize, Itertools, rayon `.par_iter()`, all bundled crates by path. Fallible helpers need `?` (&str or PathBuf): read(p)?->String, write(p, s)?, append(p, s)?, write_json(p, &v)?, glob_files(\"src/**/*.rs\")?->Vec<PathBuf>, walk_repo(dir, &[\".rs\"]), json_file(p)?, jsonl_file(p)?->Vec<Value>, yaml_to_json(&s)?, toml_file(p)?, toml_set(&mut doc, \"a.b\", val, None)?, v.str_at(\"k\")/i64_at/f64_at/arr_at, regex_cached(pat)?, counter(iter), percentile(&xs, 99.0), xlsx_rows(p, sheet)?, pdf_text(p)?, sh(cmd)?, checks(&[cmd])? (pipefail, prints exit codes). Text edits: `edits=[{path, old, new}]`, no Rust; `code` runs after them. Fix errors via `run_id`+`patch`; reuse a script via `save_as`. More: `boiler_info(query=...)` or `boiler` skill.\n\
+`boiler_mem(action=\"sql\")`: `path` loads jsonl/csv/tsv/json(@key.path)/xlsx(@Sheet, @* all), fs:<dir>, text:<glob>, pdf:, docx:, env:, git:log|files as table named after file stem (`table` overrides; multi: `load=[{path, table}]`). SQL adds percentile(x, p), median, stddev, REGEXP, sha256, html_select/html_attr_all/html_count, FTS5 MATCH, ATTACH. `queries={k: \"SELECT ...\"}` runs in order (a failing one returns its error; others still run) + `out=\"report.json\"` writes a multi-query report (1-col->array; 1x1 `json(x)`/object/array->value). `action=\"inspect\"` surveys a dir.";
 
 fn dispatch_with_context(
     req: &Value,
@@ -1964,7 +2187,10 @@ mod tests {
                 "boiler_mem",
                 "expected one of: sql, load, tables, inspect, list, get, set, rm, clear",
             ),
-            ("boiler_pack", "expected one of: list, show, build, add, rm"),
+            (
+                "boiler_pack",
+                "expected one of: list, show, build, extend, add, rm",
+            ),
         ] {
             let call = json!({
                 "jsonrpc": "2.0",

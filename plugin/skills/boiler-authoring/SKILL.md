@@ -71,7 +71,7 @@ if missing.is_empty() {
     --desc "Shared formatting helpers" --tags "text,cli" \
     --helpers-code 'pub fn shout(s: &str) -> String { format!("{}!", s.trim().to_uppercase()) }'
   ```
-  *(Or via MCP `boiler_pack(action="add", ...)` — allowed directly without approval.)*
+  *(Or via MCP `boiler_pack(action="add", ...)` — allowed directly without approval.)* Later, `extend` adds helpers to a pack or replaces those with the same name (`add` replaces the whole pack). Helper code has the prelude in scope, as a script does.
 - **External crates.io packs & binary wheels:** Adding external registry crates via MCP is gated unless `BOILER_ALLOW_MCP_PACK_ADD=1`. Ask the user to approve and run `boiler pack add <name> --crates "sqlparser=0.53"`. Distribute compiled `.tar.gz` wheels across matching hosts with zero Cargo rebuild via `boiler pack export <name>` + `boiler pack install <file_or_url> --sha256 <hex>`.
 - **Self-contained scripts/plates:** Put `// boiler:pack <name>` at the top of a saved `.rs` plate so `boiler plate run` links the pack automatically even after a lazy cross-machine rebuild. Use `mem_sql_load_csv` / `mem_sql_query` for multi-turn tables inside `boiler mcp`, and `py_run` / `py_json` if a plate needs PyPI ML libraries (`numpy`, `pandas`).
 

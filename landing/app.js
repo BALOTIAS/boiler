@@ -240,7 +240,7 @@
     });
   });
 
-  // 5. Single-pass Rust syntax highlighter (zero dependencies, XSS-safe)
+  // 5. Syntax colors for Rust (default) and shell (data-lang="sh")
   function escapeHtml(s) {
     return s
       .replace(/&/g, '&amp;')
@@ -248,35 +248,44 @@
       .replace(/>/g, '&gt;');
   }
 
-  function highlightRust(src) {
-    const tokenRe = /(\/\/[^\n]*|b?"(?:\\.|[^"\\])*"|\b[a-z_][a-z0-9_]*!|\b(?:let|mut|fn|for|in|if|else|match|pub|use|return|async|await|struct|enum|impl|true|false|as|const|ref|move|while|loop)\b|\b[A-Z][A-Za-z0-9_]*\b|\b\d+(?:\.\d+)?(?:usize|u64|i64|i32|f64|u8)?\b|\b[a-z_][a-z0-9_]*(?=\s*\())/g;
+  // Each rule: [class, pattern]. The first rule that matches at a position wins.
+  const rustRules = [
+    ['com', /\/\/[^\n]*/],
+    ['str', /b?"(?:\\[\s\S]|[^"\\])*"|'(?:\\.|[^'\\])'/],
+    ['mac', /\b[a-z_]\w*!(?!=)/],
+    ['num', /\b\d[\d_]*(?:\.\d+)?(?:usize|[iu](?:8|16|32|64)|f(?:32|64))?\b/],
+    ['kw', /\b(?:let|mut|fn|for|in|if|else|match|pub|use|return|async|await|struct|enum|impl|true|false|as|const|ref|move|while|loop)\b/],
+    ['ty', /\b(?:[A-Z]\w*|usize|isize|[iu](?:8|16|32|64)|f32|f64|bool|str|char)\b/],
+    ['fn', /\b[a-z_]\w*(?=\()/],
+  ];
+  const shellRules = [
+    ['com', /(?<=^|\s)#[^\n]*/],
+    ['str', /'[^']*'|"(?:\\[\s\S]|[^"\\])*"/],
+    ['mac', /<[^<>\n]+>/],
+    ['ty', /(?<=^|[\s[(|])--?(?:[A-Za-z][\w-]*)?(?=[\s=\]|)]|$)/],
+    ['num', /(?<=\s)\d+[a-z]?(?=\s|$)/],
+    ['fn', /^[\w.-]+/],
+  ];
+
+  function highlight(src, rules) {
+    const re = new RegExp(rules.map(([, r]) => `(${r.source})`).join('|'), 'gm');
     let out = '';
     let last = 0;
-    for (const m of src.matchAll(tokenRe)) {
-      const idx = m.index ?? 0;
-      if (idx > last) {
-        out += escapeHtml(src.slice(last, idx));
+    for (const m of src.matchAll(re)) {
+      const cls = rules[m.slice(1).findIndex((g) => g !== undefined)][0];
+      let html = escapeHtml(m[0]);
+      // Format placeholders such as {log} or {} inside Rust strings.
+      if (cls === 'str' && rules === rustRules) {
+        html = html.replace(/\{\w*(?::[\w.#?]*)?\}/g, '<span class="hl-esc">$&</span>');
       }
-      const tok = m[0];
-      let cls = 'hl-fn';
-      if (tok.startsWith('//')) cls = 'hl-com';
-      else if (tok.startsWith('"') || tok.startsWith('b"')) cls = 'hl-str';
-      else if (tok.endsWith('!')) cls = 'hl-mac';
-      else if (/^(let|mut|fn|for|in|if|else|match|pub|use|return|async|await|struct|enum|impl|true|false|as|const|ref|move|while|loop)$/.test(tok)) cls = 'hl-kw';
-      else if (/^[A-Z]/.test(tok)) cls = 'hl-ty';
-      else if (/^\d/.test(tok)) cls = 'hl-num';
-      out += `<span class="${cls}">${escapeHtml(tok)}</span>`;
-      last = idx + tok.length;
+      out += `${escapeHtml(src.slice(last, m.index))}<span class="hl-${cls}">${html}</span>`;
+      last = m.index + m[0].length;
     }
-    if (last < src.length) {
-      out += escapeHtml(src.slice(last));
-    }
-    return out;
+    return out + escapeHtml(src.slice(last));
   }
 
   document.querySelectorAll('pre.code-block code').forEach((el) => {
-    if (el.hasAttribute('data-no-highlight') || el.children.length > 0) return;
-    el.innerHTML = highlightRust(el.textContent || '');
+    el.innerHTML = highlight(el.textContent || '', el.dataset.lang === 'sh' ? shellRules : rustRules);
   });
 
   // 6. Open any <details> that is (or wraps) the target of an in-page link

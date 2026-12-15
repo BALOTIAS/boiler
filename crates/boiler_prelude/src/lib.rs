@@ -1326,6 +1326,13 @@ pub fn pdf_text(path: impl AsRef<Path>) -> Result<String> {
     let txt = doc
         .extract_text(&pages)
         .with_context(|| format!("failed to extract PDF text from {}", p.display()))?;
+    if txt.trim().is_empty() && !pages.is_empty() {
+        eprintln!(
+            "note: pdf_text: {} has {} page(s) and no text layer (image only, needs OCR)",
+            p.display(),
+            pages.len()
+        );
+    }
     __boiler_record_read(txt.len());
     Ok(txt)
 }
@@ -3206,7 +3213,10 @@ fn split_sql_path_and_sheet(raw: &Path) -> (PathBuf, Option<String>) {
     let s = raw.to_string_lossy();
     if let Some((left, right)) = s.rsplit_once('@') {
         let low = left.to_ascii_lowercase();
-        if (low.ends_with(".xlsx") || low.ends_with(".xls") || low.ends_with(".ods"))
+        if (low.ends_with(".xlsx")
+            || low.ends_with(".xls")
+            || low.ends_with(".ods")
+            || low.ends_with(".json"))
             && !right.trim().is_empty()
         {
             return (PathBuf::from(left), Some(right.to_string()));
@@ -3622,7 +3632,7 @@ fn mem_sql_load_logs(table: &str, spec: &str, filter_regex: Option<&str>) -> Res
     )
 }
 
-/// Load a JSONL, NDJSON, CSV, TSV, Excel (`path.xlsx`, `path.xlsx@Sheet`, or `path.xlsx@*`), JSON, `fs:<dir|glob>`, `text:<dir|glob>`, `pdf:<file|glob>`, `docx:<file|glob>`, `pptx:<file|glob>`, `logs:<file|glob>`, or `env:<file|glob>` source into a session SQLite table.
+/// Load a JSONL, NDJSON, CSV, TSV, Excel (`path.xlsx`, `path.xlsx@Sheet`, or `path.xlsx@*`), JSON (`path.json@nested.rows`), `git:[log|files] [git log args]`, `fs:<dir|glob>`, `text:<dir|glob>`, `pdf:<file|glob>`, `docx:<file|glob>`, `pptx:<file|glob>`, `logs:<file|glob>`, or `env:<file|glob>` source into a session SQLite table.
 pub fn mem_sql_load_file(table: &str, path: impl AsRef<Path>) -> Result<usize> {
     validate_sql_ident(table)?;
     let raw = path.as_ref().to_string_lossy();
@@ -3647,6 +3657,9 @@ pub fn mem_sql_load_file(table: &str, path: impl AsRef<Path>) -> Result<usize> {
     if let Some(spec) = raw.strip_prefix("env:") {
         return mem_sql_load_env(table, spec);
     }
+    if let Some(spec) = raw.strip_prefix("git:") {
+        return mem_sql_load_git(table, spec);
+    }
     let (actual_path, sheet) = split_sql_path_and_sheet(path.as_ref());
     load_file_with_sheet(table, &actual_path, sheet.as_deref())
 }
@@ -3667,17 +3680,27 @@ fn load_file_with_opts(
         "csv" | "tsv" => mem_sql_load_csv_filtered(table, path, filter_regex),
         "xlsx" | "xls" | "ods" => mem_sql_load_xlsx(table, path, sheet),
         "json" => {
-            let val = json_file(path)?;
-            let maps = match val {
-                Value::Array(items) => items
+            // One JSON value or several back to back; `sheet` (`file.json@a.b`) picks nested rows.
+            let items = json_stream_file(path)?;
+            let maps = match sheet.map(str::trim).filter(|s| !s.is_empty()) {
+                Some(at) => {
+                    let rows = json_rows_at(items, at);
+                    if rows.is_empty() {
+                        bail!("no rows at `{at}` in {}", path.display());
+                    }
+                    rows
+                }
+                None => items
                     .into_iter()
                     .map(|item| match item {
                         Value::Object(map) => Ok(map),
-                        _ => bail!("expected JSON array of objects in {}", path.display()),
+                        _ => bail!(
+                            "expected JSON object or array of objects in {} (for a nested array use `{}@key.path`)",
+                            path.display(),
+                            path.display()
+                        ),
                     })
                     .collect::<Result<Vec<_>>>()?,
-                Value::Object(map) => vec![map],
-                _ => bail!("expected JSON object or array of objects in {}", path.display()),
             };
             insert_json_objects(table, &maps)
         }
@@ -3691,7 +3714,7 @@ fn load_file_with_opts(
 /// Every extension `load_file_with_opts` matches and every prefix `mem_sql_load_file` strips;
 /// `test_sql_load_sources_listed` fails when one is missing.
 const SQL_LOAD_SOURCES: &str =
-    "jsonl, ndjson, csv, tsv, xlsx, xls, ods, json, fs:, text:, pdf:, docx:, pptx:, logs:, env:";
+    "jsonl, ndjson, csv, tsv, xlsx, xls, ods, json, fs:, text:, pdf:, docx:, pptx:, logs:, env:, git:";
 
 fn load_file_with_sheet(table: &str, path: &Path, sheet: Option<&str>) -> Result<usize> {
     load_file_with_opts(table, path, sheet, None)
@@ -3700,6 +3723,10 @@ fn load_file_with_sheet(table: &str, path: &Path, sheet: Option<&str>) -> Result
 #[doc(hidden)]
 pub fn derive_sql_table_name(path: &Path) -> String {
     let raw = path.to_string_lossy();
+    if let Some(spec) = raw.strip_prefix("git:") {
+        let per_file = spec.split_whitespace().next() == Some("files");
+        return if per_file { "git_files" } else { "git_log" }.to_string();
+    }
     let stripped = raw
         .strip_prefix("fs:")
         .or_else(|| raw.strip_prefix("text:"))
@@ -3853,6 +3880,12 @@ pub fn mem_sql_load_cached_opts(
     }
     if let Some(spec) = raw_str.strip_prefix("env:") {
         let count = mem_sql_load_env(table, spec)?;
+        create_table_indexes(table, indexes)?;
+        let (_, cols) = with_mem_conn(|conn| sqlite_table_columns(conn, table))?;
+        return Ok((count, false, cols));
+    }
+    if let Some(spec) = raw_str.strip_prefix("git:") {
+        let count = mem_sql_load_git(table, spec)?;
         create_table_indexes(table, indexes)?;
         let (_, cols) = with_mem_conn(|conn| sqlite_table_columns(conn, table))?;
         return Ok((count, false, cols));
@@ -6541,9 +6574,921 @@ pub fn x509_inspect_pem(pem_str: &str) -> Result<Value> {
     }))
 }
 
+/// The first `max` characters of `s`, with `...` at the end when something was cut.
+pub fn clip(s: &str, max: usize) -> String {
+    let mut out: String = s.chars().take(max).collect();
+    if s.chars().count() > max {
+        out.push_str("...");
+    }
+    out
+}
+
+/// Replace exactly one occurrence of the literal text `from` in `text` (no regex, no escaping).
+/// Errors and names the count when `from` occurs zero times or more than once.
+pub fn replace_once(text: &mut String, from: &str, to: &str) -> Result<()> {
+    if from.is_empty() {
+        bail!("replace_once: the text to find is empty");
+    }
+    let n = text.matches(from).count();
+    if n != 1 {
+        bail!(
+            "replace_once: found {n} matches, expected exactly 1, for {:?}",
+            clip(from, 80)
+        );
+    }
+    *text = text.replacen(from, to, 1);
+    Ok(())
+}
+
+/// Apply literal `(from, to)` edits to a file, each of which must match exactly once. Nothing is
+/// written unless every edit applies; the error names the failed edit and its match count.
+pub fn edit_file(path: impl AsRef<Path>, edits: &[(&str, &str)]) -> Result<()> {
+    let p = path.as_ref();
+    let mut text = read(p)?;
+    for (i, (from, to)) in edits.iter().enumerate() {
+        replace_once(&mut text, from, to).with_context(|| {
+            format!(
+                "edit_file: edit {} of {} in {}",
+                i + 1,
+                edits.len(),
+                p.display()
+            )
+        })?;
+    }
+    write(p, text)
+}
+
+/// Append bytes or a string to a file, creating it and its parent directories if needed.
+pub fn append(path: impl AsRef<Path>, data: impl AsRef<[u8]>) -> Result<()> {
+    let p = path.as_ref();
+    let bytes = data.as_ref();
+    if check_write_allowed("append", p)? {
+        println!("[dry-run] append {} bytes to {}", bytes.len(), p.display());
+        return Ok(());
+    }
+    ensure_parent(p)?;
+    fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(p)
+        .and_then(|mut f| f.write_all(bytes))
+        .with_context(|| format!("failed to append to {}", p.display()))
+}
+
+/// Run `cmd` in a shell with `pipefail`, so a failing part of a pipeline fails the command.
+fn pipefail_output(cmd: &str) -> Result<std::process::Output> {
+    static HAS_BASH: OnceLock<bool> = OnceLock::new();
+    let has_bash = *HAS_BASH.get_or_init(|| {
+        Command::new("bash")
+            .args(["-c", "exit 0"])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    });
+    let mut c = if has_bash {
+        let mut c = Command::new("bash");
+        c.args(["-o", "pipefail", "-c", cmd]);
+        c
+    } else {
+        let mut c = Command::new("sh");
+        c.arg("-c").arg(format!("set -o pipefail; {cmd}"));
+        c
+    };
+    c.output()
+        .with_context(|| format!("failed to run shell command: {cmd}"))
+}
+
+/// Last `n` non-empty lines of stdout followed by stderr, without ANSI escapes.
+fn output_tail(out: &std::process::Output, n: usize) -> String {
+    let mut all = String::from_utf8_lossy(&out.stdout).into_owned();
+    let err = String::from_utf8_lossy(&out.stderr);
+    if !err.trim().is_empty() {
+        if !all.is_empty() && !all.ends_with('\n') {
+            all.push('\n');
+        }
+        all.push_str(&err);
+    }
+    let clean = strip_ansi_bytes_for_compact(&all);
+    let lines: Vec<&str> = clean
+        .lines()
+        .map(str::trim_end)
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+    lines[lines.len().saturating_sub(n)..].join("\n")
+}
+
+/// Like `sh`, but with `pipefail`: `a | tail -2` fails when `a` fails. The error carries the exit
+/// status and the last 20 output lines (stdout and stderr).
+pub fn sh_strict(cmd: &str) -> Result<String> {
+    if is_read_only() || is_dry_run() {
+        bail!("blocked by safety mode: sh_strict({cmd})");
+    }
+    let out = pipefail_output(cmd)?;
+    if !out.status.success() {
+        bail!(
+            "command `{cmd}` exited with {}:\n{}",
+            out.status,
+            output_tail(&out, 20)
+        );
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
+}
+
+/// Run every shell command (with `pipefail`) and print one line per command: `ok` or `FAIL`, the
+/// exit code, the time, then the last output lines (2 on success, 15 on failure). All commands
+/// run; the result is an error that names the failed ones, so `checks(&[..])?` stops the script
+/// before a later step such as a commit.
+pub fn checks(cmds: &[&str]) -> Result<()> {
+    if is_read_only() || is_dry_run() {
+        bail!("blocked by safety mode: checks");
+    }
+    let mut failed = Vec::new();
+    for cmd in cmds {
+        let start = Instant::now();
+        let out = pipefail_output(cmd)?;
+        let ok = out.status.success();
+        let code = out
+            .status
+            .code()
+            .map(|c| c.to_string())
+            .unwrap_or_else(|| "signal".to_string());
+        println!(
+            "{} exit={code} {:.1}s  {cmd}",
+            if ok { "ok  " } else { "FAIL" },
+            start.elapsed().as_secs_f64()
+        );
+        for line in output_tail(&out, if ok { 2 } else { 15 }).lines() {
+            println!("     {line}");
+        }
+        if !ok {
+            failed.push(*cmd);
+        }
+    }
+    if !failed.is_empty() {
+        bail!(
+            "{} of {} checks failed: {}",
+            failed.len(),
+            cmds.len(),
+            failed.join(" | ")
+        );
+    }
+    Ok(())
+}
+
+/// Run git in `dir` (the current directory when empty) and return stdout.
+fn git_in(dir: &Path, args: &[&str]) -> Result<String> {
+    let mut c = Command::new("git");
+    if !dir.as_os_str().is_empty() {
+        c.arg("-C").arg(dir);
+    }
+    let out = c.args(args).output().context("failed to spawn git")?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        bail!("git {} failed: {}", args.join(" "), stderr.trim());
+    }
+    let s = String::from_utf8_lossy(&out.stdout).into_owned();
+    __boiler_record_read(s.len());
+    Ok(s)
+}
+
+/// Line ranges `(first, last)`, 1-based and inclusive, that the working copy of `path` adds or
+/// changes against `base` (default `HEAD`), from `git diff -U0`. An untracked file is one range
+/// over all its lines.
+pub fn changed_lines(path: impl AsRef<Path>, base: Option<&str>) -> Result<Vec<(usize, usize)>> {
+    let p = path.as_ref();
+    let dir = p.parent().unwrap_or(Path::new(""));
+    let name = p
+        .file_name()
+        .with_context(|| format!("changed_lines: `{}` has no file name", p.display()))?
+        .to_string_lossy()
+        .into_owned();
+    let status = git_in(dir, &["status", "--porcelain=v1", "--", &name])?;
+    if status.starts_with("??") {
+        let n = fs::read_to_string(p)
+            .map(|s| s.lines().count())
+            .unwrap_or(0);
+        return Ok(if n > 0 { vec![(1, n)] } else { Vec::new() });
+    }
+    let base = base
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("HEAD");
+    let diff = git_in(
+        dir,
+        &[
+            "diff",
+            "-U0",
+            "--no-color",
+            "--no-ext-diff",
+            base,
+            "--",
+            &name,
+        ],
+    )?;
+    let re = regex_cached(r"(?m)^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")?;
+    Ok(re
+        .captures_iter(&diff)
+        .filter_map(|c| {
+            let start: usize = c[1].parse().ok()?;
+            let len: usize = match c.get(2) {
+                Some(m) => m.as_str().parse().ok()?,
+                None => 1,
+            };
+            (len > 0).then(|| (start, start + len - 1))
+        })
+        .collect())
+}
+
+/// `file:line` at the start of a finding; the file can begin with a Windows drive (`D:\`).
+const FINDING_RE: &str = r"^\s*((?:[A-Za-z]:[\\/])?[^\s:][^:]*):(\d+)\b";
+
+/// Keep the lines of a `file:line...` listing (ESLint `-f unix`, PHPStan `--error-format=raw`,
+/// rustc short, grep -n) whose line is one that `changed_lines(file, base)` reports. Lines
+/// without a `file:line` prefix are dropped.
+pub fn only_changed_lines(findings: &str, base: Option<&str>) -> Result<Vec<String>> {
+    let re = regex_cached(FINDING_RE)?;
+    let mut cache: HashMap<String, Vec<(usize, usize)>> = HashMap::new();
+    let mut kept = Vec::new();
+    for line in findings.lines() {
+        let Some(c) = re.captures(line) else {
+            continue;
+        };
+        let Ok(n) = c[2].parse::<usize>() else {
+            continue;
+        };
+        let file = c[1].trim().to_string();
+        if !cache.contains_key(&file) {
+            let ranges = changed_lines(&file, base)?;
+            cache.insert(file.clone(), ranges);
+        }
+        if cache[&file].iter().any(|(a, b)| (*a..=*b).contains(&n)) {
+            kept.push(line.to_string());
+        }
+    }
+    Ok(kept)
+}
+
+/// Findings of a linter that `path` has now and did not have at `base` (default `HEAD`). `cmd`
+/// reads the text of the file from stdin, and `{file}` in it stands for the path, so the linter
+/// keeps its config and its import resolution. It runs twice, once per version. Lines are
+/// compared without their numbers, because an edit moves the findings below it; when a finding
+/// occurs more often than before, the last ones are returned.
+pub fn new_findings(path: impl AsRef<Path>, base: Option<&str>, cmd: &str) -> Result<Vec<String>> {
+    if is_read_only() || is_dry_run() {
+        bail!("blocked by safety mode: new_findings({cmd})");
+    }
+    let p = path.as_ref();
+    let dir = p.parent().unwrap_or(Path::new(""));
+    let name = p
+        .file_name()
+        .with_context(|| format!("new_findings: `{}` has no file name", p.display()))?
+        .to_string_lossy();
+    let base = base
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("HEAD");
+    git_in(
+        dir,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{base}^{{commit}}"),
+        ],
+    )
+    .with_context(|| format!("new_findings: unknown git version `{base}`"))?;
+    let cmd = cmd.replace("{file}", &shell_quote(&p.to_string_lossy()));
+    let lint = |text: String| -> Result<Vec<String>> {
+        with_temp_file(".txt", text, |input| {
+            let out = Command::new("sh")
+                .args(["-c", &cmd])
+                .stdin(fs::File::open(input)?)
+                .output()
+                .with_context(|| format!("failed to run `{cmd}`"))?;
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            // A linter exits 1 when it finds something, so only a failure without output counts.
+            if !out.status.success() && stdout.trim().is_empty() {
+                bail!(
+                    "`{cmd}` exited with {}:\n{}",
+                    out.status,
+                    output_tail(&out, 15)
+                );
+            }
+            Ok(stdout.lines().map(|l| l.trim_end().to_string()).collect())
+        })
+    };
+    // A file that `base` does not have had no findings.
+    let before = match git_in(dir, &["show", &format!("{base}:./{name}")]) {
+        Ok(text) => lint(text)?,
+        Err(_) => Vec::new(),
+    };
+    let digits = regex_cached(r"\d+")?;
+    let key = |line: &str| digits.replace_all(line.trim(), "#").into_owned();
+    let mut known: HashMap<String, usize> = HashMap::new();
+    for line in &before {
+        *known.entry(key(line)).or_default() += 1;
+    }
+    let mut fresh = lint(read(p)?)?;
+    fresh.retain(|line| {
+        let seen = known.entry(key(line)).or_default();
+        let is_new = *seen == 0 && !line.trim().is_empty();
+        *seen = seen.saturating_sub(1);
+        is_new
+    });
+    Ok(fresh)
+}
+
+/// Every item of a text that holds one or more JSON values back to back, as `glab api --paginate`
+/// or `cat a.json b.json` write. Top-level arrays are flattened, so `[1,2][3]` gives 3 items.
+pub fn json_stream_str(text: &str) -> Result<Vec<Value>> {
+    let mut items = Vec::new();
+    for v in serde_json::Deserializer::from_str(text).into_iter::<Value>() {
+        match v.context("failed to parse JSON")? {
+            Value::Array(a) => items.extend(a),
+            other => items.push(other),
+        }
+    }
+    Ok(items)
+}
+
+/// `json_stream_str` on a file.
+pub fn json_stream_file(path: impl AsRef<Path>) -> Result<Vec<Value>> {
+    json_stream_str(&read(path)?)
+}
+
+/// Rows below the dotted `path` of each item. Arrays on the way are flattened, and a row inherits
+/// the scalar fields of its parents (strings up to 512 bytes) unless it has the key itself.
+fn json_rows_at(items: Vec<Value>, path: &str) -> Vec<serde_json::Map<String, Value>> {
+    type Map = serde_json::Map<String, Value>;
+    let mut nodes: Vec<(Map, Value)> = items.into_iter().map(|v| (Map::new(), v)).collect();
+    for seg in path.split('.').map(str::trim).filter(|s| !s.is_empty()) {
+        let mut next = Vec::new();
+        for (mut inherited, node) in nodes {
+            let Value::Object(mut obj) = node else {
+                continue;
+            };
+            let Some(child) = obj.remove(seg) else {
+                continue;
+            };
+            for (k, v) in obj {
+                let scalar = match &v {
+                    Value::Array(_) | Value::Object(_) => false,
+                    Value::String(s) => s.len() <= 512,
+                    _ => true,
+                };
+                if scalar {
+                    inherited.insert(k, v);
+                }
+            }
+            match child {
+                Value::Array(arr) => next.extend(arr.into_iter().map(|el| (inherited.clone(), el))),
+                other => next.push((inherited, other)),
+            }
+        }
+        nodes = next;
+    }
+    nodes
+        .into_iter()
+        .map(|(mut row, node)| {
+            match node {
+                Value::Object(obj) => row.extend(obj),
+                other => {
+                    row.insert("value".to_string(), other);
+                }
+            }
+            row
+        })
+        .collect()
+}
+
+fn json_child<'a>(cur: &'a mut Value, part: &str, path: &str) -> Result<&'a mut Value> {
+    if cur.is_null() {
+        *cur = json!({});
+    }
+    match cur {
+        Value::Object(map) => Ok(map.entry(part.to_string()).or_insert(Value::Null)),
+        Value::Array(arr) => {
+            let len = arr.len();
+            let i: usize = part
+                .parse()
+                .with_context(|| format!("json_set: `{part}` is not an array index in `{path}`"))?;
+            arr.get_mut(i).with_context(|| {
+                format!("json_set: index {i} is out of range (len {len}) in `{path}`")
+            })
+        }
+        _ => {
+            bail!("json_set: `{part}` in `{path}` is below a value that is not an object or array")
+        }
+    }
+}
+
+/// Set the value at a dotted path (`"hooks.Stop"`, `"items.0.name"`), creating missing objects.
+/// A number indexes an existing array element. Errors when the path runs through a scalar.
+pub fn json_set(v: &mut Value, path: &str, value: impl Into<Value>) -> Result<()> {
+    let parts: Vec<&str> = path.split('.').filter(|s| !s.is_empty()).collect();
+    let (last, parents) = parts.split_last().context("json_set: empty path")?;
+    let mut cur = v;
+    for part in parents {
+        cur = json_child(cur, part, path)?;
+    }
+    *json_child(cur, last, path)? = value.into();
+    Ok(())
+}
+
+/// Whether an edited value still equals its original.
+fn same_json(new: &Value, old: &OrderedJson) -> bool {
+    match (new, old) {
+        (Value::Array(a), OrderedJson::Arr(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same_json(x, y))
+        }
+        (Value::Object(a), OrderedJson::Obj(b)) => {
+            a.len() == b.len()
+                && b.iter()
+                    .all(|(k, y)| a.get(k).is_some_and(|x| same_json(x, y)))
+        }
+        (_, OrderedJson::Leaf(b)) => new == b,
+        _ => false,
+    }
+}
+
+/// Give the objects of `new` the key order they have in `old`. New keys go to the end, or to
+/// their sorted place when the original keys were sorted. `Value` itself iterates sorted.
+fn with_key_order(new: Value, old: Option<&OrderedJson>) -> OrderedJson {
+    match (new, old) {
+        (Value::Object(mut map), Some(OrderedJson::Obj(pairs))) => {
+            let mut out = Vec::with_capacity(map.len());
+            if pairs.len() > 1 && pairs.windows(2).all(|w| w[0].0 < w[1].0) {
+                let by_key: HashMap<&str, &OrderedJson> =
+                    pairs.iter().map(|(k, o)| (k.as_str(), o)).collect();
+                for (k, v) in map {
+                    let o = by_key.get(k.as_str()).copied();
+                    out.push((k, with_key_order(v, o)));
+                }
+            } else {
+                for (k, o) in pairs {
+                    if let Some(v) = map.remove(k) {
+                        out.push((k.clone(), with_key_order(v, Some(o))));
+                    }
+                }
+                out.extend(map.into_iter().map(|(k, v)| (k, with_key_order(v, None))));
+            }
+            OrderedJson::Obj(out)
+        }
+        (Value::Object(map), _) => OrderedJson::Obj(
+            map.into_iter()
+                .map(|(k, v)| (k, with_key_order(v, None)))
+                .collect(),
+        ),
+        (Value::Array(items), Some(OrderedJson::Arr(olds))) => {
+            let same_len = items.len() == olds.len();
+            let mut cur = 0usize;
+            let mut out = Vec::with_capacity(items.len());
+            for (i, item) in items.into_iter().enumerate() {
+                // ponytail: an element that moved is looked for among the next 64 originals, so a
+                // long array stays linear. Past that it takes the key order of a neighbor.
+                let found = if same_len {
+                    Some(i)
+                } else {
+                    let ahead = olds[cur..].iter().take(64);
+                    ahead
+                        .clone()
+                        .position(|o| same_json(&item, o))
+                        .map(|d| cur + d)
+                };
+                if let Some(at) = found {
+                    cur = at + 1;
+                }
+                let like = found.unwrap_or(cur).min(olds.len().saturating_sub(1));
+                out.push(with_key_order(item, olds.get(like)));
+            }
+            OrderedJson::Arr(out)
+        }
+        (Value::Array(items), _) => {
+            OrderedJson::Arr(items.into_iter().map(|v| with_key_order(v, None)).collect())
+        }
+        (leaf, _) => OrderedJson::Leaf(leaf),
+    }
+}
+
+/// Read a JSON file, change it with `f`, and write it back pretty-printed with the key order,
+/// the indentation and the final newline of the original. New keys go to the end of their object,
+/// or to their sorted place when its keys were sorted. Nothing is written when `f` changes
+/// nothing.
+pub fn json_edit(path: impl AsRef<Path>, f: impl FnOnce(&mut Value) -> Result<()>) -> Result<()> {
+    let p = path.as_ref();
+    let text = read(p)?;
+    let parse = || format!("failed to parse JSON in {}", p.display());
+    let mut v: Value = serde_json::from_str(&text).with_context(parse)?;
+    let old: OrderedJson = serde_json::from_str(&text).with_context(parse)?;
+    f(&mut v)?;
+    if same_json(&v, &old) {
+        return Ok(());
+    }
+    let indent = regex_cached(r"\n([ \t]+)\S")?
+        .captures(&text)
+        .map_or("  ".to_string(), |c| c[1].to_string());
+    let mut out = Vec::with_capacity(text.len());
+    let style = serde_json::ser::PrettyFormatter::with_indent(indent.as_bytes());
+    with_key_order(v, Some(&old))
+        .serialize(&mut serde_json::Serializer::with_formatter(&mut out, style))?;
+    if text.ends_with('\n') {
+        out.push(b'\n');
+    }
+    write(p, out)
+}
+
+/// Replace every git conflict block of a file with `pick(ours, theirs)` and return the number of
+/// blocks. `ours` and `theirs` are the texts between the markers, with their line ends; the base
+/// part of a diff3 block is dropped. Nothing is written when the file has no conflict.
+pub fn resolve_conflicts(
+    path: impl AsRef<Path>,
+    mut pick: impl FnMut(&str, &str) -> String,
+) -> Result<usize> {
+    let p = path.as_ref();
+    let text = read(p)?;
+    let mut out = String::with_capacity(text.len());
+    let (mut ours, mut theirs) = (String::new(), String::new());
+    // 0 = outside a block, 1 = ours, 2 = base (diff3), 3 = theirs
+    let mut state = 0u8;
+    let mut count = 0usize;
+    for line in text.split_inclusive('\n') {
+        match state {
+            0 if line.starts_with("<<<<<<<") => state = 1,
+            0 => out.push_str(line),
+            1 if line.starts_with("|||||||") => state = 2,
+            1 | 2 if line.trim_end() == "=======" => state = 3,
+            1 => ours.push_str(line),
+            2 => {}
+            _ if line.starts_with(">>>>>>>") => {
+                out.push_str(&pick(&ours, &theirs));
+                ours.clear();
+                theirs.clear();
+                state = 0;
+                count += 1;
+            }
+            _ => theirs.push_str(line),
+        }
+    }
+    if state != 0 {
+        bail!(
+            "resolve_conflicts: conflict block without an end marker in {}",
+            p.display()
+        );
+    }
+    if count > 0 {
+        write(p, out)?;
+    }
+    Ok(count)
+}
+
+/// Write `content` to a new private file (mode 0600) in the temp directory, call `f` with its
+/// path, and delete the file when `f` returns, fails or panics. `suffix` ends the file name, for
+/// example `".mjs"`. Use it for a script or input that holds a secret.
+pub fn with_temp_file<T>(
+    suffix: &str,
+    content: impl AsRef<[u8]>,
+    f: impl FnOnce(&Path) -> Result<T>,
+) -> Result<T> {
+    if is_read_only() || is_dry_run() {
+        bail!("blocked by safety mode: with_temp_file");
+    }
+    struct Guard(PathBuf);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+    let guard = Guard(env::temp_dir().join(format!("boiler_{}{suffix}", Uuid::new_v4().simple())));
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    opts.open(&guard.0)
+        .and_then(|mut file| file.write_all(content.as_ref()))
+        .with_context(|| format!("failed to write temp file {}", guard.0.display()))?;
+    f(&guard.0)
+}
+
+/// Rows of `git log` for the `git:` SQL source. `spec` is `log` (one row per commit, the default)
+/// or `files` (one row per commit and path), then optional `git log` arguments such as
+/// `--since=2026-01-01 main..HEAD -- src`. Author names and emails follow `.mailmap`.
+fn git_source_rows(
+    dir: &Path,
+    spec: &str,
+) -> Result<(Vec<&'static str>, Vec<Vec<rusqlite::types::Value>>)> {
+    use rusqlite::types::Value as Sql;
+    let words = shell_words::split(spec.trim()).context("git: cannot split the arguments")?;
+    let (per_file, extra) = match words.first().map(String::as_str) {
+        Some("files") => (true, &words[1..]),
+        Some("log") => (false, &words[1..]),
+        _ => (false, &words[..]),
+    };
+    if let Some(bad) = extra.iter().find(|a| a.starts_with("--output")) {
+        bail!("git: `{bad}` is not allowed in a SQL source");
+    }
+    let mut args = vec![
+        "log",
+        "--use-mailmap",
+        "--numstat",
+        "--no-color",
+        "--format=%x1e%H%x1f%aI%x1f%aN%x1f%aE%x1f%P%x1f%s",
+    ];
+    args.extend(extra.iter().map(String::as_str));
+    let out = git_in(dir, &args)?;
+    let text = |s: &str| Sql::Text(s.to_string());
+    let mut rows = Vec::new();
+    for rec in out.split('\x1e').filter(|r| !r.trim().is_empty()) {
+        let mut lines = rec.lines();
+        let head: Vec<&str> = lines.next().unwrap_or("").split('\x1f').collect();
+        if head.len() < 6 {
+            continue;
+        }
+        let (mut files, mut ins, mut del) = (0i64, 0i64, 0i64);
+        for l in lines {
+            let mut cols = l.splitn(3, '\t');
+            let (Some(a), Some(d), Some(path)) = (cols.next(), cols.next(), cols.next()) else {
+                continue;
+            };
+            let (a, d) = (a.parse().unwrap_or(0i64), d.parse().unwrap_or(0i64));
+            files += 1;
+            ins += a;
+            del += d;
+            if per_file {
+                rows.push(vec![
+                    text(head[0]),
+                    text(head[1]),
+                    text(head[2]),
+                    text(path),
+                    Sql::Integer(a),
+                    Sql::Integer(d),
+                ]);
+            }
+        }
+        if !per_file {
+            let merge = head[4].split_whitespace().count() > 1;
+            rows.push(vec![
+                text(head[0]),
+                text(head[1]),
+                text(head[2]),
+                text(head[3]),
+                text(head[5]),
+                Sql::Integer(merge as i64),
+                Sql::Integer(files),
+                Sql::Integer(ins),
+                Sql::Integer(del),
+            ]);
+        }
+    }
+    let cols = if per_file {
+        vec!["hash", "date", "author", "path", "insertions", "deletions"]
+    } else {
+        vec![
+            "hash",
+            "date",
+            "author",
+            "email",
+            "subject",
+            "merge",
+            "files",
+            "insertions",
+            "deletions",
+        ]
+    };
+    Ok((cols, rows))
+}
+
+fn mem_sql_load_git(table: &str, spec: &str) -> Result<usize> {
+    validate_sql_ident(table)?;
+    let (cols, rows) = git_source_rows(Path::new(""), spec)?;
+    bulk_insert_sqlite_rows(table, &cols, &rows)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_dir(name: &str) -> PathBuf {
+        let dir = env::temp_dir().join(format!("boiler_prelude_{name}_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn test_edit_file_replace_once_and_append() {
+        let dir = test_dir("edit");
+        let f = dir.join("a.txt");
+        fs::write(&f, "one two two\n").unwrap();
+        edit_file(&f, &[("one", "1")]).unwrap();
+        let err = format!(
+            "{:#}",
+            edit_file(&f, &[("1", "x"), ("two", "2")]).unwrap_err()
+        );
+        assert!(
+            err.contains("edit 2 of 2") && err.contains("found 2 matches"),
+            "{err}"
+        );
+        // A failed edit writes nothing, also not the edits before it.
+        assert_eq!(fs::read_to_string(&f).unwrap(), "1 two two\n");
+        let err = format!("{:#}", edit_file(&f, &[("three", "3")]).unwrap_err());
+        assert!(err.contains("found 0 matches"), "{err}");
+        append(&f, "more\n").unwrap();
+        append(dir.join("sub/new.txt"), "x").unwrap();
+        assert_eq!(fs::read_to_string(&f).unwrap(), "1 two two\nmore\n");
+        assert_eq!(fs::read_to_string(dir.join("sub/new.txt")).unwrap(), "x");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_sh_strict_and_checks_see_a_failure_behind_a_pipe() {
+        assert!(sh("false | tail -1").is_ok());
+        let err = format!(
+            "{:#}",
+            sh_strict("(echo boom; exit 3) | tail -1").unwrap_err()
+        );
+        assert!(err.contains("boom"), "{err}");
+        assert_eq!(sh_strict("echo hi | tail -1").unwrap(), "hi");
+        assert!(checks(&["true", "echo fine | tail -1"]).is_ok());
+        let err = format!(
+            "{:#}",
+            checks(&["true", "false | tail -1", "exit 2"]).unwrap_err()
+        );
+        assert!(
+            err.contains("2 of 3 checks failed: false | tail -1 | exit 2"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn test_json_stream_rows_set_and_edit() {
+        let items = json_stream_str("[{\"a\":1},{\"a\":2}][{\"a\":3}]\n{\"a\":4}").unwrap();
+        assert_eq!(items.len(), 4);
+        let lint = json!([
+            {"filePath": "a.js", "source": "x".repeat(600), "messages": [{"ruleId": "semi", "line": 3}, {"ruleId": "eqeqeq", "line": 9}]},
+            {"filePath": "b.js", "messages": []}
+        ]);
+        let rows = json_rows_at(json_stream_str(&lint.to_string()).unwrap(), "messages");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1]["filePath"], "a.js");
+        assert_eq!(rows[1]["ruleId"], "eqeqeq");
+        assert!(!rows[0].contains_key("source"));
+        let nested = json!({"results": [{"name": "r1", "scores": {"documents": [1, 2]}}]});
+        let rows = json_rows_at(vec![nested], "results.scores.documents");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1]["value"], 2);
+        assert_eq!(rows[1]["name"], "r1");
+
+        let dir = test_dir("json");
+        let f = dir.join("s.json");
+        fs::write(&f, "{\"hooks\":{\"Stop\":[1]}}").unwrap();
+        json_edit(&f, |v| {
+            json_set(v, "hooks.Stop.0", 2)?;
+            json_set(v, "a.b.c", "new")
+        })
+        .unwrap();
+        let v = json_file(&f).unwrap();
+        assert_eq!(v, json!({"a": {"b": {"c": "new"}}, "hooks": {"Stop": [2]}}));
+        let mut v = json!({"n": 1});
+        assert!(json_set(&mut v, "n.x", 1).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_json_edit_changes_only_the_edited_lines() {
+        let dir = test_dir("json_order");
+        let f = dir.join("composer.json");
+        let edit = |text: &str, change: &dyn Fn(&mut Value) -> Result<()>| {
+            fs::write(&f, text).unwrap();
+            json_edit(&f, change).unwrap();
+            fs::read_to_string(&f).unwrap()
+        };
+        // Unsorted keys, 4 spaces and the final newline stay; a new key goes to the end.
+        let text = "{\n    \"name\": \"x\",\n    \"autoload\": {\n        \"psr-4\": 1,\n        \"files\": 2\n    },\n    \"extra\": null\n}\n";
+        let got = edit(text, &|v| {
+            json_set(v, "autoload.files", 3)?;
+            json_set(v, "autoload.classmap", 4)
+        });
+        let want = text.replace("\"files\": 2", "\"files\": 3,\n        \"classmap\": 4");
+        assert_eq!(got, want);
+        // Sorted keys stay sorted, also with a new one; no final newline is added.
+        let got = edit("{\n\t\"a\": 1,\n\t\"c\": 3\n}", &|v| json_set(v, "b", 2));
+        assert_eq!(got, "{\n\t\"a\": 1,\n\t\"b\": 2,\n\t\"c\": 3\n}");
+        // Array elements keep their own order when one before them is removed or added.
+        let list = "[\n  {\n    \"z\": 1,\n    \"a\": 1\n  },\n  {\n    \"a\": 2,\n    \"z\": 2\n  },\n  {\n    \"z\": 3,\n    \"b\": 3,\n    \"a\": 3\n  }\n]\n";
+        let got = edit(list, &|v| {
+            v.as_array_mut().unwrap().remove(0);
+            Ok(())
+        });
+        assert_eq!(got, format!("[\n{}", list.split_once("},\n").unwrap().1));
+        let got = edit(list, &|v| {
+            v.as_array_mut().unwrap().insert(0, json!({"a": 0, "z": 0}));
+            Ok(())
+        });
+        assert!(got.ends_with(list.strip_prefix("[\n").unwrap()), "{got}");
+        assert!(
+            got.starts_with("[\n  {\n    \"z\": 0,\n    \"a\": 0\n  },\n"),
+            "{got}"
+        );
+        // An edit that changes nothing leaves even odd formatting alone.
+        let odd = "{ \"b\":[1,2],   \"a\":1 }";
+        assert_eq!(edit(odd, &|v| json_set(v, "a", 1)), odd);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_resolve_conflicts_and_with_temp_file() {
+        let dir = test_dir("conflict");
+        let f = dir.join("c.txt");
+        let text = "top\n<<<<<<< HEAD\nours 1\n||||||| base\nold\n=======\ntheirs 1\n>>>>>>> branch\nmid\n<<<<<<< HEAD\n=======\ntheirs 2\n>>>>>>> branch\nend\n";
+        fs::write(&f, text).unwrap();
+        let n = resolve_conflicts(&f, |ours, theirs| format!("{ours}{theirs}")).unwrap();
+        assert_eq!(n, 2);
+        assert_eq!(
+            fs::read_to_string(&f).unwrap(),
+            "top\nours 1\ntheirs 1\nmid\ntheirs 2\nend\n"
+        );
+        assert_eq!(resolve_conflicts(&f, |o, _| o.to_string()).unwrap(), 0);
+        fs::write(&f, "<<<<<<< HEAD\nours\n").unwrap();
+        assert!(resolve_conflicts(&f, |o, _| o.to_string()).is_err());
+
+        let mut seen = PathBuf::new();
+        let out = with_temp_file(".txt", "secret", |p| {
+            seen = p.to_path_buf();
+            read(p)
+        })
+        .unwrap();
+        assert_eq!(out, "secret");
+        assert!(!seen.exists() && seen.to_string_lossy().ends_with(".txt"));
+        let failed: Result<()> = with_temp_file("", "x", |p| {
+            seen = p.to_path_buf();
+            bail!("no")
+        });
+        assert!(failed.is_err() && !seen.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_changed_lines_filter_and_git_source() {
+        let dir = test_dir("git");
+        let git = |args: &[&str]| {
+            let mut full = vec![
+                "-c",
+                "user.name=Ann",
+                "-c",
+                "user.email=ann@example.com",
+                "-c",
+                "commit.gpgsign=false",
+            ];
+            full.extend(args);
+            git_in(&dir, &full).unwrap()
+        };
+        git(&["init", "-q"]);
+        let f = dir.join("a.txt");
+        fs::write(&f, "l1\nl2\nl3\nl4\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "first commit"]);
+        fs::write(&f, "l1\nchanged\nl3\nl4\nnew 5\nnew 6\n").unwrap();
+        assert_eq!(changed_lines(&f, None).unwrap(), vec![(2, 2), (5, 6)]);
+        let shown = f.display();
+        let findings = format!(
+            "{shown}:1:1: old line\n{shown}:2:1: mine\nsummary: 2 problems\n{shown}:6: mine too\n"
+        );
+        let kept = only_changed_lines(&findings, None).unwrap();
+        assert_eq!(kept.len(), 2, "{kept:?}");
+        assert!(kept[0].ends_with("mine") && kept[1].ends_with("mine too"));
+        let re = regex_cached(FINDING_RE).unwrap();
+        let c = re.captures(r"D:\a b\c.ts:12:3: unused").unwrap();
+        assert_eq!((&c[1], &c[2]), (r"D:\a b\c.ts", "12"));
+        // A finding that only moved is not new, a second one of the same kind is.
+        let lint = "grep -H -n -E --label={file} 'l3|new'";
+        assert_eq!(
+            new_findings(&f, None, lint).unwrap(),
+            vec![format!("{shown}:5:new 5"), format!("{shown}:6:new 6")]
+        );
+        assert!(new_findings(&f, Some("nope"), lint).is_err());
+        let err = new_findings(&f, None, "no-such-linter {file}").unwrap_err();
+        assert!(format!("{err:#}").contains("no-such-linter"), "{err:#}");
+        let fresh = dir.join("fresh.txt");
+        fs::write(&fresh, "a\nb\n").unwrap();
+        assert_eq!(new_findings(&fresh, None, "grep -n b").unwrap(), ["2:b"]);
+        assert_eq!(changed_lines(&fresh, None).unwrap(), vec![(1, 2)]);
+
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "second commit"]);
+        let (cols, rows) = git_source_rows(&dir, "").unwrap();
+        assert_eq!(cols[2], "author");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0][2], rusqlite::types::Value::Text("Ann".into()));
+        assert_eq!(rows[0][6], rusqlite::types::Value::Integer(2));
+        let (cols, rows) = git_source_rows(&dir, "files -n 1").unwrap();
+        assert_eq!(cols[3], "path");
+        assert_eq!(rows.len(), 2);
+        assert!(git_source_rows(&dir, "log --output=x").is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn test_inspect_profile_and_sample_cap() {

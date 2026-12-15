@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-15
+
 ### Added
 - **Regex edits and match counts:** an item of `edits` in MCP `boiler_run` takes `regex: true`, so `old` is a Rust regex and `new` can use its groups (`$1`, `${1}a`). This replaces one line found by a short text, or a range between two markers, without the full old text. `count: 3` requires exactly 3 matches and replaces all of them, for exact text too; the default stays 1. An unknown group such as `$this` is an error, because the regex crate replaces it with nothing.
 - **`mutate(cmd, &[(path, from, to)])`** shows whether a test notices a change. It applies each edit alone, runs the command and restores the file. It prints `caught` when the command fails and `MISSED` when it still passes, and is an error when an edit was missed or when the command fails before any edit. The file is also restored after a panic, and boiler restores it when it stops the script after `timeout_secs`. If the run ends in another way (Ctrl-C, a crash), the original text stays in `.boiler_cache/mutate/`, and `boiler doctor` and the next `mutate` of that file say so.

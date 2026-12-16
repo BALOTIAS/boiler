@@ -1210,7 +1210,7 @@ fn test_cli_version_info_json_and_docs() {
     let parsed: Value = serde_json::from_slice(&info_json.stdout).unwrap();
     assert_eq!(parsed["boiler_version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(parsed["crates"].as_array().unwrap().len(), 74);
-    assert_eq!(parsed["helpers"].as_array().unwrap().len(), 187);
+    assert_eq!(parsed["helpers"].as_array().unwrap().len(), 190);
 
     let docs_all = boiler_cmd(&dir).arg("docs").output().unwrap();
     assert!(docs_all.status.success());
@@ -3968,7 +3968,7 @@ fn test_mcp_token_cuts_row_cap_and_info_query() {
         "expected compact boiler_info JSON"
     );
     let full_info: Value = serde_json::from_str(full_info_txt).unwrap();
-    assert_eq!(full_info["helpers"].as_array().unwrap().len(), 187);
+    assert_eq!(full_info["helpers"].as_array().unwrap().len(), 190);
     let filt_info_txt = resps[3]["result"]["content"][0]["text"].as_str().unwrap();
     assert!(
         filt_info_txt.contains("sqlite_open(path) -> Result<rusqlite::Connection>  // ")
@@ -6466,6 +6466,18 @@ new
     let (ok, text) = run_with_stdin(&dir, &["edit", "-"], miss);
     assert!(!ok && text.contains("edit 2: found 0 matches"), "{text}");
     assert_eq!(fs::read_to_string(&js).unwrap(), edited);
+    // The blocks from stdin are kept, so only the wrong line must be fixed.
+    let kept = text
+        .split('`')
+        .find_map(|s| s.strip_prefix("boiler edit "))
+        .unwrap_or_else(|| panic!("no saved file in {text}"))
+        .trim_matches('\'')
+        .to_string();
+    assert_eq!(fs::read_to_string(&kept).unwrap(), miss);
+    fs::write(&kept, miss.replace("nope", "w(1); w(2);")).unwrap();
+    let (ok, text) = run_with_stdin(&dir, &["edit", &kept, "--dry-run"], "");
+    assert!(ok && text.contains("would edit a.js (2)"), "{text}");
+    fs::remove_file(&kept).unwrap();
 
     for (bad, want) in [
         (
@@ -6720,4 +6732,49 @@ fn test_doctor_names_mcp_servers_from_before_an_update() {
         after.contains("older boiler") && after.contains(&pid) && after.contains("work"),
         "{after}"
     );
+}
+
+#[test]
+fn test_read_only_git_show_push_and_early_raw_string() {
+    let dir = TempDir::new("ro_git_show");
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(dir.path())
+            .args(["-c", "user.name=Ann", "-c", "user.email=ann@example.com"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}");
+    };
+    fs::write(dir.path().join("a.txt"), "old").unwrap();
+    git(&["init", "-q"]);
+    git(&["add", "a.txt"]);
+    git(&["commit", "-q", "-m", "first"]);
+    fs::write(dir.path().join("a.txt"), "new").unwrap();
+    let got = mcp_calls(
+        &dir,
+        &[
+            (
+                "boiler_run",
+                serde_json::json!({"read_only": true, "code": "let mut v = Vec::new(); v.push(git_show(\"HEAD\", \"a.txt\")?); println!(\"{v:?} {}\", read(\"a.txt\")?);"}),
+            ),
+            (
+                "boiler_run",
+                serde_json::json!({"code": "let s = r#\"<a href=\"#top\">x</a>\"#;\nprintln!(\"{s}\");"}),
+            ),
+            (
+                "boiler_mem",
+                serde_json::json!({"action": "sql", "path": "git:blame HEAD", "sql": "SELECT path || ':' || line_no || ':' || author || ':' || line AS r FROM git_blame"}),
+            ),
+        ],
+    );
+    let text = |i: usize| result_text(&got[i]);
+    assert!(text(0).contains("[\"old\"] new"), "{}", text(0));
+    assert!(
+        text(1).contains("raw string") && text(1).contains("r##"),
+        "{}",
+        text(1)
+    );
+    assert!(text(2).contains("a.txt:1:Ann:old"), "{}", text(2));
 }

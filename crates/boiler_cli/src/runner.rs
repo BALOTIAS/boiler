@@ -471,18 +471,26 @@ pub fn check_safety_policy(code: &str, read_only: bool, no_net: bool, dry_run: b
             "File::create",
             "OpenOptions",
             "Command::new",
-            "sh(",
-            "sh_lines(",
-            "sh_strict(",
-            "checks(",
-            "mutate(",
-            "with_temp_file(",
-            "cmd(",
-            "cmd_status(",
-            "cmd_compact(",
         ] {
             if code_only.contains(pat) {
                 bail!("blocked by {mode} safety policy: `{pat}` is not permitted");
+            }
+        }
+        for name in [
+            "sh",
+            "sh_lines",
+            "sh_strict",
+            "checks",
+            "mutate",
+            "with_temp_file",
+            "cmd",
+            "cmd_status",
+            "cmd_compact",
+            "stage_text",
+            "stage_hunks",
+        ] {
+            if contains_call_ident(&code_only, name) {
+                bail!("blocked by {mode} safety policy: `{name}(` is not permitted");
             }
         }
         if read_only
@@ -691,6 +699,41 @@ pub fn apply_fixes(source: &str, mut fixes: Vec<FixSpan>) -> Option<String> {
     String::from_utf8(buf).ok()
 }
 
+/// For a script that does not compile: a hint when the code after an `r#"..."#` string cannot
+/// follow a string, which is what a `"#` inside of its text leaves behind. rustc only reports the
+/// text behind it.
+fn early_raw_string_end(src: &str, header_lines: usize) -> Option<String> {
+    let mut at = 0;
+    for (is_code, seg) in code_segments(src) {
+        let start = at;
+        at += seg.len();
+        let hashes = seg.bytes().skip(1).take_while(|&b| b == b'#').count();
+        if is_code || hashes == 0 || !seg.starts_with('r') {
+            continue;
+        }
+        let rest = &src[at..];
+        let next = rest.trim_start();
+        let follows = next.is_empty()
+            || next.starts_with([')', ']', '}', ',', ';', '.', '=', '+', ':', '|', '&'])
+            || ["!=", "//", "/*", "as ", "if "]
+                .iter()
+                .any(|t| next.starts_with(t))
+            || (next.starts_with('{') && next.len() < rest.len());
+        if follows {
+            continue;
+        }
+        let line = |pos: usize| (src[..pos].matches('\n').count() + 1).saturating_sub(header_lines);
+        let column = src[..at].rsplit('\n').next().unwrap_or("").chars().count();
+        let (h, more) = ("#".repeat(hashes), "#".repeat(hashes + 1));
+        return Some(format!(
+            "the raw string that starts in line {} ends in line {}, column {column}. If its text has `\"{h}` in it, use more `#` on both sides: r{more}\"...\"{more}",
+            line(start),
+            line(at)
+        ));
+    }
+    None
+}
+
 pub fn format_remapped_diagnostics(
     json_stderr: &str,
     src_path: &Path,
@@ -781,6 +824,10 @@ pub fn format_remapped_diagnostics(
 
     if out.is_empty() {
         return json_stderr.replace(target_str.as_ref(), display_name);
+    }
+    let src = fs::read_to_string(src_path).unwrap_or_default();
+    if let Some(hint) = early_raw_string_end(&src, header_lines) {
+        out.push(format!("  = help: {hint}"));
     }
     out.join("\n")
 }
@@ -2554,6 +2601,65 @@ mod tests {
         assert!(out.contains("my_script.rs:2:1: error[E0384]: cannot assign twice"));
         assert!(out.contains("x = 2;"));
         assert!(out.contains("= help: consider mut"));
+    }
+
+    #[test]
+    fn test_safety_policy_matches_whole_function_names() {
+        for ok in [
+            "d.push(k);",
+            "let h = hash(x);",
+            "my_cmd(1);",
+            "precheck(1); prechecks(1);",
+            "s.stage_text(1);",
+        ] {
+            assert!(check_safety_policy(ok, true, false, false).is_ok(), "{ok}");
+            assert!(check_safety_policy(ok, false, false, true).is_ok(), "{ok}");
+        }
+        for bad in [
+            "sh(\"ls\")?;",
+            "let x = sh(c);",
+            "boiler_prelude::sh(c);",
+            "v.push(sh(c)?);",
+            "cmd(\"ls\", &[])?;",
+            "checks(&[])?;",
+            "mutate(c, &[])?;",
+            "stage_text(p, t)?;",
+            "stage_hunks(p, t)?;",
+        ] {
+            assert!(
+                check_safety_policy(bad, true, false, false).is_err(),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_early_end_of_a_raw_string_is_named() {
+        let hint = |src: &str| early_raw_string_end(src, 0);
+        let got = hint("let a = 1;\nwrite(\"a\", r#\"<a href=\"#top\">\"#)?;").unwrap();
+        assert!(
+            got.contains("starts in line 2 ends in line 2, column 24") && got.contains("r##\""),
+            "{got}"
+        );
+        // The line numbers are those of the snippet, and the string can have more lines.
+        let src = "h1\nh2\nlet s = r##\"x\n  $(\"##id\")\n\"##;";
+        let got = early_raw_string_end(src, 2).unwrap();
+        assert!(
+            got.contains("starts in line 1 ends in line 2, column 7") && got.contains("r###\""),
+            "{got}"
+        );
+        for fine in [
+            "let s = r#\"a\"#;",
+            "f(r#\"a\"#, r#\"b\"# , r#\"c\"#.len())",
+            "[r#\"a\"#]",
+            "matches!(x, r#\"a\"# | r#\"b\"#) && r#\"a\"# == x",
+            "match x { r#\"a\"# => 1, r#\"b\"# if y => 2 }",
+            "let s = r\"a\"; let t = \"#\";",
+            "r#\"a\"# // note\n",
+            "if x == r#\"a\"# { 1 }",
+        ] {
+            assert_eq!(hint(fine), None, "{fine}");
+        }
     }
 
     #[test]

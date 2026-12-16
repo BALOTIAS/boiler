@@ -100,7 +100,7 @@ pub const COMMANDS: &[CommandDoc] = &[
         summary: "Change text in files with search and replace blocks. Quotes and backticks need no escapes. If one block does not match, no file changes.",
         usage: &["edit [blocks.txt | -] [--dry-run]"],
         params: &[
-            ("blocks.txt | -", "File with the blocks. Without it, boiler reads stdin."),
+            ("blocks.txt | -", "File with the blocks. Without it, boiler reads stdin, and keeps that text in a file when a block fails."),
             ("--dry-run", "Say which files would change, and write nothing."),
             ("path line", "Write the file path on the line before a block. Later blocks without a path use the same file."),
             ("SEARCH regex", "Read the old text as a regular expression. The new text can use $1."),
@@ -136,7 +136,7 @@ pub const COMMANDS: &[CommandDoc] = &[
             ("-o, --out <file>", "Write the result as .json, .jsonl or .csv, or as an .svg chart."),
             ("--title <text>", "Title of the chart."),
             ("path", "jsonl, csv, tsv, json (data.json@key.path), xlsx (book.xlsx@Sheet, or @* for all sheets)."),
-            ("path with a prefix", "fs:dir, text:glob (one row per file), lines:glob (one row per line), pdf:, docx:, pptx:, logs:, env:, or git:log and git:files with git log arguments."),
+            ("path with a prefix", "fs:dir, text:glob (one row per file), lines:glob (one row per line), pdf:, docx:, pptx:, logs:, env:, git:log and git:files with git log arguments, or git:blame (one row per line, with its commit)."),
         ],
         example: "boiler mem sql --load sales.csv \"SELECT region, SUM(total) FROM sales GROUP BY region\"",
     },

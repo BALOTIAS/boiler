@@ -3666,7 +3666,7 @@ fn mem_sql_load_logs(table: &str, spec: &str, filter_regex: Option<&str>) -> Res
     )
 }
 
-/// Load a JSONL, NDJSON, CSV, TSV, Excel (`path.xlsx`, `path.xlsx@Sheet`, or `path.xlsx@*`), JSON (`path.json@nested.rows`), `git:[log|files] [git log args]`, `fs:<dir|glob>`, `text:<dir|glob>`, `lines:<dir|glob>`, `pdf:<file|glob>`, `docx:<file|glob>`, `pptx:<file|glob>`, `logs:<file|glob>`, or `env:<file|glob>` source into a session SQLite table.
+/// Load a JSONL, NDJSON, CSV, TSV, Excel (`path.xlsx`, `path.xlsx@Sheet`, or `path.xlsx@*`), JSON (`path.json@nested.rows`), `git:[log|files] [git log args]`, `git:blame [version] [-- paths]`, `fs:<dir|glob>`, `text:<dir|glob>`, `lines:<dir|glob>`, `pdf:<file|glob>`, `docx:<file|glob>`, `pptx:<file|glob>`, `logs:<file|glob>`, or `env:<file|glob>` source into a session SQLite table.
 pub fn mem_sql_load_file(table: &str, path: impl AsRef<Path>) -> Result<usize> {
     validate_sql_ident(table)?;
     let raw = path.as_ref().to_string_lossy();
@@ -3761,8 +3761,12 @@ fn load_file_with_sheet(table: &str, path: &Path, sheet: Option<&str>) -> Result
 pub fn derive_sql_table_name(path: &Path) -> String {
     let raw = path.to_string_lossy();
     if let Some(spec) = raw.strip_prefix("git:") {
-        let per_file = spec.split_whitespace().next() == Some("files");
-        return if per_file { "git_files" } else { "git_log" }.to_string();
+        return match spec.split_whitespace().next() {
+            Some("files") => "git_files",
+            Some("blame") => "git_blame",
+            _ => "git_log",
+        }
+        .to_string();
     }
     let stripped = raw
         .strip_prefix("fs:")
@@ -4667,7 +4671,7 @@ fn inspect_single_file(p: &Path) -> Value {
             }
         }
         "json" => {
-            if let Ok(v) = json_file(p) {
+            if let Ok(v) = json_file(p).map(unwrap_json_string) {
                 match &v {
                     Value::Object(map) => {
                         let keys: Vec<String> = map.keys().cloned().collect();
@@ -5266,41 +5270,63 @@ pub fn git_log(limit: usize, path: Option<&str>) -> Result<Vec<Value>> {
     Ok(items)
 }
 
-/// Return structured line-by-line blame (`line`, `hash`, `author`, `text`) for a file.
-pub fn git_blame_lines(path: impl AsRef<Path>) -> Result<Vec<Value>> {
-    let p_str = path.as_ref().to_string_lossy().into_owned();
-    let out = run_git_read_only(&["blame", "--line-porcelain", "--", &p_str])?;
-    let mut items = Vec::new();
-    let mut cur_hash = String::new();
-    let mut cur_author = String::new();
-    let mut cur_line: usize = 0;
+/// One line of `git blame --line-porcelain`.
+struct BlameLine<'a> {
+    line: usize,
+    hash: &'a str,
+    author: &'a str,
+    /// ISO 8601 with the author's time zone, as `git log --format=%aI` writes it.
+    date: String,
+    text: &'a str,
+}
 
-    for raw_line in out.lines() {
-        if let Some(rest) = raw_line.strip_prefix('\t') {
-            if cur_line > 0 {
-                items.push(json!({
-                    "line": cur_line,
-                    "hash": cur_hash,
-                    "author": cur_author,
-                    "text": rest,
-                }));
-            }
-        } else if let Some(a) = raw_line.strip_prefix("author ") {
-            cur_author = a.to_string();
-        } else if raw_line.len() >= 42 {
-            let mut toks = raw_line.split_whitespace();
-            if let (Some(h), Some(_orig), Some(final_ln)) = (toks.next(), toks.next(), toks.next())
-            {
-                if h.len() == 40 && h.chars().all(|c| c.is_ascii_hexdigit()) {
-                    if let Ok(ln) = final_ln.parse::<usize>() {
-                        cur_hash = h[..8.min(h.len())].to_string();
-                        cur_line = ln;
-                    }
+fn parse_blame(out: &str) -> Vec<BlameLine<'_>> {
+    let mut items = Vec::new();
+    let (mut hash, mut author, mut line, mut time, mut zone) = ("", "", 0usize, 0i64, 0i32);
+    for raw in out.lines() {
+        if let Some(text) = raw.strip_prefix('\t') {
+            let date = chrono::FixedOffset::east_opt(zone)
+                .zip(chrono::DateTime::from_timestamp(time, 0))
+                .map(|(tz, t)| {
+                    t.with_timezone(&tz)
+                        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+                })
+                .unwrap_or_default();
+            items.push(BlameLine {
+                line,
+                hash,
+                author,
+                date,
+                text,
+            });
+        } else if let Some(a) = raw.strip_prefix("author ") {
+            author = a;
+        } else if let Some(t) = raw.strip_prefix("author-time ") {
+            time = t.parse().unwrap_or(0);
+        } else if let Some(z) = raw.strip_prefix("author-tz ") {
+            // `+0130` is 1 hour and 30 minutes.
+            let n: i32 = z.parse().unwrap_or(0);
+            zone = (n / 100 * 60 + n % 100) * 60;
+        } else {
+            let mut words = raw.split(' ');
+            if let (Some(h), Some(_), Some(n)) = (words.next(), words.next(), words.next()) {
+                if h.len() >= 40 && h.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    (hash, line) = (h, n.parse().unwrap_or(0));
                 }
             }
         }
     }
-    Ok(items)
+    items
+}
+
+/// Return structured line-by-line blame (`line`, `hash`, `author`, `text`) for a file.
+pub fn git_blame_lines(path: impl AsRef<Path>) -> Result<Vec<Value>> {
+    let p_str = path.as_ref().to_string_lossy().into_owned();
+    let out = run_git_read_only(&["blame", "--line-porcelain", "--", &p_str])?;
+    Ok(parse_blame(&out)
+        .into_iter()
+        .map(|b| json!({"line": b.line, "hash": &b.hash[..8], "author": b.author, "text": b.text}))
+        .collect())
 }
 
 /// Return top `limit` most frequently modified files in the last `days` days.
@@ -6923,6 +6949,180 @@ fn git_in(dir: &Path, args: &[&str]) -> Result<String> {
     Ok(s)
 }
 
+/// The folder of `path` that exists on disk (a deleted folder is skipped) and the rest of the path
+/// with `/`, for git commands that run in that folder.
+fn git_dir_and_name(path: &Path) -> Result<(PathBuf, String)> {
+    let mut dir = path.parent().unwrap_or(Path::new(""));
+    while !dir.as_os_str().is_empty() && !dir.is_dir() {
+        dir = dir.parent().unwrap_or(Path::new(""));
+    }
+    let name = path.strip_prefix(dir).unwrap_or(path).to_string_lossy();
+    if name.is_empty() || path.file_name().is_none() {
+        bail!("`{}` has no file name", path.display());
+    }
+    let name = if cfg!(windows) {
+        name.replace('\\', "/")
+    } else {
+        name.into_owned()
+    };
+    Ok((dir.to_path_buf(), name))
+}
+
+/// Run git in `dir` with `input` on stdin and return stdout, which must be UTF-8.
+fn git_text(dir: &Path, args: &[&str], input: Option<&str>) -> Result<String> {
+    let mut c = Command::new("git");
+    if !dir.as_os_str().is_empty() {
+        c.arg("-C").arg(dir);
+    }
+    c.args(args)
+        .stdin(match input {
+            Some(_) => std::process::Stdio::piped(),
+            None => std::process::Stdio::null(),
+        })
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = c.spawn().context("failed to spawn git")?;
+    if let (Some(mut pipe), Some(text)) = (child.stdin.take(), input) {
+        // git reads all of stdin before it prints, so this cannot block. A git that stopped
+        // early reports why below.
+        let _ = pipe.write_all(text.as_bytes());
+    }
+    let out = child.wait_with_output()?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        bail!("git {} failed: {}", args.join(" "), stderr.trim());
+    }
+    __boiler_record_read(out.stdout.len());
+    String::from_utf8(out.stdout).map_err(|_| anyhow!("git {}: not UTF-8 text", args.join(" ")))
+}
+
+/// The text of `path` at a git version such as `HEAD`, `main` or a commit; an empty `rev` is the
+/// staged version. Works in a `--read-only` run, and for a file that is gone from the disk.
+pub fn git_show(rev: &str, path: impl AsRef<Path>) -> Result<String> {
+    let rev = rev.trim();
+    let (dir, name) = git_dir_and_name(path.as_ref()).context("git_show")?;
+    if rev.starts_with('-') {
+        bail!("git_show: `{rev}` is not a git version");
+    }
+    git_text(
+        &dir,
+        &["cat-file", "blob", &format!("{rev}:./{name}")],
+        None,
+    )
+    .with_context(|| format!("git_show: no text at `{rev}:{}`", path.as_ref().display()))
+}
+
+/// Stage `text` as the content of `path` and leave the file on disk as it is. `text` goes into
+/// the index byte for byte, without line end conversion. The file mode is kept.
+pub fn stage_text(path: impl AsRef<Path>, text: &str) -> Result<()> {
+    let p = path.as_ref();
+    if is_read_only() || is_dry_run() {
+        bail!("blocked by safety mode: stage_text({})", p.display());
+    }
+    let (dir, name) = git_dir_and_name(p).context("stage_text")?;
+    let spec = format!(":(literal){name}");
+    let entry = git_text(&dir, &["ls-files", "-s", "--", &spec], None)?;
+    let mode = match entry.lines().collect::<Vec<_>>()[..] {
+        [] => "100644",
+        [one] if one.starts_with("100") => one.split(' ').next().unwrap_or("100644"),
+        [_] => bail!("stage_text: {} is not a regular file in git", p.display()),
+        _ => bail!("stage_text: {} has a merge conflict", p.display()),
+    };
+    let hash = git_text(&dir, &["hash-object", "-w", "--stdin"], Some(text))?;
+    // --cacheinfo takes the path from the top of the repository.
+    let prefix = git_text(&dir, &["rev-parse", "--show-prefix"], None)?;
+    let full = format!("{}{name}", prefix.trim_end_matches(['\r', '\n']));
+    let info = format!("{mode},{},{full}", hash.trim());
+    git_text(&dir, &["update-index", "--add", "--cacheinfo", &info], None)?;
+    Ok(())
+}
+
+/// Stage only the changes of `path` that have an added or removed line matching the regex
+/// `pattern` (an empty one takes all), and leave the file on disk as it is. A change is a group
+/// of touching lines, as in `git diff -U0`. Returns how many changes it staged and how many are
+/// left. Errors when none matches. `git add -p` without a terminal.
+pub fn stage_hunks(path: impl AsRef<Path>, pattern: &str) -> Result<(usize, usize)> {
+    let p = path.as_ref();
+    if is_read_only() || is_dry_run() {
+        bail!("blocked by safety mode: stage_hunks({})", p.display());
+    }
+    let re = regex_cached(pattern)?;
+    let (dir, name) = git_dir_and_name(p).context("stage_hunks")?;
+    let staged = git_show("", p).with_context(|| {
+        format!(
+            "stage_hunks: {} is not in the index; use `git add` or stage_text for a new file",
+            p.display()
+        )
+    })?;
+    let spec = format!(":(literal){name}");
+    let diff = git_text(
+        &dir,
+        &[
+            "diff",
+            "-U0",
+            "--inter-hunk-context=0",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--",
+            &spec,
+        ],
+        None,
+    )?;
+    let head = regex_cached(r"^@@ -(\d+)(?:,(\d+))? \+\d+(?:,\d+)? @@")?;
+    // (first old line, number of old lines, new text, picked)
+    let mut hunks: Vec<(usize, usize, String, bool)> = Vec::new();
+    let mut last_added = false;
+    for line in diff.split_inclusive('\n') {
+        if let Some(c) = head.captures(line) {
+            let count = c.get(2).map_or(Ok(1), |m| m.as_str().parse())?;
+            let at: usize = c[1].parse()?;
+            // `-5,0` inserts after line 5, `-5,2` replaces from line 5 on.
+            let start = if count == 0 { at } else { at - 1 };
+            hunks.push((start, count, String::new(), false));
+            continue;
+        }
+        let Some(hunk) = hunks.last_mut() else {
+            continue;
+        };
+        match line.as_bytes().first() {
+            // "\ No newline at end of file" is about the line before it.
+            Some(b'\\') if last_added => {
+                hunk.2.pop();
+            }
+            Some(sign @ (b'+' | b'-')) => {
+                last_added = *sign == b'+';
+                if last_added {
+                    hunk.2.push_str(&line[1..]);
+                }
+                hunk.3 |= re.is_match(line[1..].trim_end_matches(['\r', '\n']));
+            }
+            _ => {}
+        }
+    }
+    let picked = hunks.iter().filter(|h| h.3).count();
+    if hunks.is_empty() {
+        bail!("stage_hunks: {} has no unstaged text change", p.display());
+    }
+    if picked == 0 {
+        bail!(
+            "stage_hunks: none of the {} changes in {} has a line that matches `{pattern}`",
+            hunks.len(),
+            p.display()
+        );
+    }
+    let old: Vec<&str> = staged.split_inclusive('\n').collect();
+    let (mut text, mut at) = (String::new(), 0);
+    for (start, count, new, _) in hunks.iter().filter(|h| h.3) {
+        text.extend(old[at..*start].iter().copied());
+        text.push_str(new);
+        at = start + count;
+    }
+    text.extend(old[at..].iter().copied());
+    stage_text(p, &text)?;
+    Ok((picked, hunks.len() - picked))
+}
+
 /// Line ranges `(first, last)`, 1-based and inclusive, that the working copy of `path` adds or
 /// changes against `base` (default `HEAD`), from `git diff -U0`. An untracked file is one range
 /// over all its lines.
@@ -7071,16 +7271,33 @@ pub fn new_findings(path: impl AsRef<Path>, base: Option<&str>, cmd: &str) -> Re
 }
 
 /// Every item of a text that holds one or more JSON values back to back, as `glab api --paginate`
-/// or `cat a.json b.json` write. Top-level arrays are flattened, so `[1,2][3]` gives 3 items.
+/// or `cat a.json b.json` write. Top-level arrays are flattened, so `[1,2][3]` gives 3 items. A
+/// top-level string that holds a JSON object or array, as some tools print it, is unwrapped.
 pub fn json_stream_str(text: &str) -> Result<Vec<Value>> {
     let mut items = Vec::new();
     for v in serde_json::Deserializer::from_str(text).into_iter::<Value>() {
-        match v.context("failed to parse JSON")? {
+        match unwrap_json_string(v.context("failed to parse JSON")?) {
             Value::Array(a) => items.extend(a),
             other => items.push(other),
         }
     }
     Ok(items)
+}
+
+/// The object or array inside of a JSON string (`"{\"a\":1}"`, also wrapped more than once). Every
+/// other value stays as it is.
+fn unwrap_json_string(v: Value) -> Value {
+    let mut inner = v.clone();
+    while let Value::String(s) = &inner {
+        match serde_json::from_str(s) {
+            Ok(next) => inner = next,
+            Err(_) => return v,
+        }
+    }
+    match inner {
+        Value::Object(_) | Value::Array(_) => inner,
+        _ => v,
+    }
 }
 
 /// `json_stream_str` on a file.
@@ -7344,15 +7561,120 @@ pub fn with_temp_file<T>(
     f(&guard.0)
 }
 
-/// Rows of `git log` for the `git:` SQL source. `spec` is `log` (one row per commit, the default)
-/// or `files` (one row per commit and path), then optional `git log` arguments such as
-/// `--since=2026-01-01 main..HEAD -- src`. Author names and emails follow `.mailmap`.
+/// Rows for `git:blame [git blame options] [version] [-- paths]`: one per line of every text file
+/// that git tracks, with the commit that wrote the line. Without a version it reads the files on
+/// disk, and a line that is not committed has a hash of only zeros.
+fn git_blame_rows(dir: &Path, words: &[String]) -> Result<Vec<Vec<rusqlite::types::Value>>> {
+    use rusqlite::types::Value as Sql;
+    let split = words.iter().position(|w| w == "--");
+    let (before, mut paths) = match split {
+        Some(at) => (&words[..at], words[at + 1..].to_vec()),
+        None => (words, Vec::new()),
+    };
+    let (mut opts, mut revs) = (Vec::new(), Vec::new());
+    for w in before {
+        if w.starts_with('-') {
+            opts.push(w.as_str());
+        } else if split.is_none() && dir.join(w).exists() {
+            paths.push(w.clone());
+        } else {
+            revs.push(w.as_str());
+        }
+    }
+    // The files of the version at the end of a range; `a..` ends at HEAD.
+    let tree = revs.iter().find(|r| !r.starts_with('^')).map(|r| {
+        let end = r.rsplit("..").next().unwrap_or(r);
+        if end.is_empty() {
+            "HEAD"
+        } else {
+            end
+        }
+    });
+    if let Some(rev) = tree {
+        git_in(
+            dir,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{rev}^{{commit}}"),
+            ],
+        )
+        .with_context(|| format!("git:blame: `{rev}` is not a git version or a path"))?;
+    }
+    // `git grep` with an empty pattern lists the files that are not empty and not binary.
+    let mut c = Command::new("git");
+    if !dir.as_os_str().is_empty() {
+        c.arg("-C").arg(dir);
+    }
+    c.args([
+        "-c",
+        "grep.fullName=false",
+        "grep",
+        "-lIz",
+        "--no-color",
+        "-e",
+        "",
+    ]);
+    let out = c
+        .args(tree)
+        .arg("--")
+        .args(&paths)
+        .output()
+        .context("failed to spawn git")?;
+    // Exit code 1 means no file.
+    if !out.status.success() && out.status.code() != Some(1) {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        bail!("git:blame: {}", stderr.trim());
+    }
+    let listed = String::from_utf8_lossy(&out.stdout).into_owned();
+    let prefix = tree.map(|r| format!("{r}:")).unwrap_or_default();
+    let files: Vec<&str> = listed
+        .split('\0')
+        .filter(|f| !f.is_empty())
+        .map(|f| f.strip_prefix(prefix.as_str()).unwrap_or(f))
+        .collect();
+    let blocks = files
+        .par_iter()
+        .map(|file| {
+            let mut args = vec!["blame"];
+            args.extend(&opts);
+            args.push("--line-porcelain");
+            args.extend(&revs);
+            args.extend(["--", file]);
+            let out = git_in(dir, &args)?;
+            Ok(parse_blame(&out)
+                .into_iter()
+                .map(|b| {
+                    vec![
+                        Sql::Text(file.to_string()),
+                        Sql::Integer(b.line as i64),
+                        Sql::Text(b.hash.to_string()),
+                        Sql::Text(b.date),
+                        Sql::Text(b.author.to_string()),
+                        Sql::Text(b.text.to_string()),
+                    ]
+                })
+                .collect::<Vec<_>>())
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(blocks.into_iter().flatten().collect())
+}
+
+/// Rows for the `git:` SQL source. `spec` is `log` (one row per commit, the default) or `files`
+/// (one row per commit and path), then optional `git log` arguments such as
+/// `--since=2026-01-01 main..HEAD -- src`, or `blame` (see `git_blame_rows`). Author names and
+/// emails follow `.mailmap`.
 fn git_source_rows(
     dir: &Path,
     spec: &str,
 ) -> Result<(Vec<&'static str>, Vec<Vec<rusqlite::types::Value>>)> {
     use rusqlite::types::Value as Sql;
     let words = shell_words::split(spec.trim()).context("git: cannot split the arguments")?;
+    if words.first().is_some_and(|w| w == "blame") {
+        let cols = vec!["path", "line_no", "hash", "date", "author", "line"];
+        return Ok((cols, git_blame_rows(dir, &words[1..])?));
+    }
     let (per_file, extra) = match words.first().map(String::as_str) {
         Some("files") => (true, &words[1..]),
         Some("log") => (false, &words[1..]),
@@ -7704,6 +8026,161 @@ mod tests {
         assert_eq!(cols[3], "path");
         assert_eq!(rows.len(), 2);
         assert!(git_source_rows(&dir, "log --output=x").is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A git repository in a temp dir and a function that runs git in it.
+    fn test_repo(name: &str) -> (PathBuf, impl Fn(&[&str]) -> String) {
+        let dir = test_dir(name);
+        let at = dir.clone();
+        let git = move |args: &[&str]| {
+            let mut full = vec!["-c", "user.name=Ann", "-c", "user.email=ann@example.com"];
+            full.extend(["-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"]);
+            full.extend(args);
+            git_in(&at, &full).unwrap()
+        };
+        git(&["init", "-q"]);
+        git(&["config", "core.autocrlf", "false"]);
+        (dir, git)
+    }
+
+    #[test]
+    fn test_git_show_reads_a_version_or_the_index() {
+        let (dir, git) = test_repo("git_show");
+        let f = dir.join("sub/a.txt");
+        write(&f, "one\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "first"]);
+        write(&f, "two\n").unwrap();
+        git(&["add", "."]);
+        write(&f, "three\n").unwrap();
+        assert_eq!(git_show("HEAD", &f).unwrap(), "one\n");
+        assert_eq!(git_show("", &f).unwrap(), "two\n");
+        // The file and its folder can be gone from the disk.
+        fs::remove_dir_all(dir.join("sub")).unwrap();
+        assert_eq!(git_show("HEAD", &f).unwrap(), "one\n");
+        assert!(git_show("nope", &f).is_err());
+        assert!(git_show("--help", &f).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_stage_hunks_and_stage_text_leave_the_file_alone() {
+        let (dir, git) = test_repo("stage");
+        let f = dir.join("sub/a.txt");
+        write(&f, "l1\nl2\nl3\nl4\nsame\nl5").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "first"]);
+        // Pure insertions at the start and in the middle, a change, and a new last line.
+        let work = "new top\nl1\nl2\nnew mid\nl3\nCHANGED\nsame\nl5\nnew end\n";
+        write(&f, work).unwrap();
+        assert_eq!(stage_hunks(&f, "^new mid$").unwrap(), (1, 3));
+        assert_eq!(
+            git_show("", &f).unwrap(),
+            "l1\nl2\nnew mid\nl3\nl4\nsame\nl5"
+        );
+        // A removed line selects its hunk too.
+        assert_eq!(stage_hunks(&f, "^l4$").unwrap(), (1, 2));
+        assert_eq!(
+            git_show("", &f).unwrap(),
+            "l1\nl2\nnew mid\nl3\nCHANGED\nsame\nl5"
+        );
+        let err = format!("{:#}", stage_hunks(&f, "absent").unwrap_err());
+        assert!(err.contains("none of the 2 changes"), "{err}");
+        // All the parts together are the file on disk.
+        assert_eq!(stage_hunks(&f, "").unwrap(), (2, 0));
+        assert_eq!(git_show("", &f).unwrap(), work);
+        assert_eq!(git(&["diff", "--name-only"]), "");
+        assert!(stage_hunks(&f, "").is_err(), "nothing is left to stage");
+        // A new last line without a line break.
+        let work = format!("{work}no break");
+        write(&f, &work).unwrap();
+        assert_eq!(stage_hunks(&f, "no break").unwrap(), (1, 0));
+        assert_eq!(git_show("", &f).unwrap(), work);
+
+        // A prepared text: staged byte for byte, mode kept, file on disk unchanged.
+        stage_text(&f, "only staged\r\n").unwrap();
+        assert_eq!(git_show("", &f).unwrap(), "only staged\r\n");
+        assert_eq!(read(&f).unwrap(), work);
+        assert!(git(&["ls-files", "-s"]).starts_with("100644 "));
+        // Also for a file that git does not have yet. stage_hunks cannot compare that one.
+        let fresh = dir.join("fresh.txt");
+        write(&fresh, "a\nb\n").unwrap();
+        let err = format!("{:#}", stage_hunks(&fresh, "a").unwrap_err());
+        assert!(err.contains("not in the index"), "{err}");
+        stage_text(&fresh, "a\n").unwrap();
+        assert_eq!(stage_hunks(&fresh, "b").unwrap(), (1, 0));
+
+        TEST_SAFETY_OVERRIDE.with(|c| *c.borrow_mut() = Some((true, false, false)));
+        assert!(stage_text(&f, "x").is_err() && stage_hunks(&f, "").is_err());
+        TEST_SAFETY_OVERRIDE.with(|c| *c.borrow_mut() = None);
+        assert_eq!(git_show("", &f).unwrap(), "only staged\r\n");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_git_blame_source() {
+        use rusqlite::types::Value as Sql;
+        let (dir, git) = test_repo("blame");
+        write(dir.join("a.txt"), "l1\nauthor x\n").unwrap();
+        write(dir.join("sub/b.txt"), "b1\n").unwrap();
+        write(dir.join("pic.bin"), b"\x00\x01\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "first"]);
+        let first = git(&["rev-parse", "HEAD"]).trim().to_string();
+        write(dir.join("a.txt"), "l1\nauthor x\nl3\n").unwrap();
+        let date = "--date=2026-01-02T03:04:05+05:30";
+        git(&["commit", "-q", "-a", "-m", "second", date]);
+        let text = |s: &str| Sql::Text(s.to_string());
+
+        let (cols, rows) = git_source_rows(&dir, "blame").unwrap();
+        assert_eq!(cols, ["path", "line_no", "hash", "date", "author", "line"]);
+        assert_eq!(rows.len(), 4, "the binary file is left out: {rows:?}");
+        assert_eq!(rows[1][0], text("a.txt"));
+        assert_eq!(rows[1][1], Sql::Integer(2));
+        assert_eq!(rows[1][2], text(&first));
+        assert_eq!(rows[1][4], text("Ann"));
+        assert_eq!(rows[1][5], text("author x"));
+        assert_ne!(rows[2][2], text(&first));
+        // The date has the form of git:log, so the two tables can be compared.
+        let (_, log) = git_source_rows(&dir, "log").unwrap();
+        assert_eq!(rows[2][3], log[0][1]);
+
+        // Path, version, and both.
+        let count = |spec: &str| git_source_rows(&dir, spec).map(|(_, r)| r.len());
+        assert_eq!(count("blame -- sub").unwrap(), 1);
+        assert_eq!(count("blame HEAD~1").unwrap(), 3);
+        assert_eq!(count("blame -w HEAD~1 -- a.txt").unwrap(), 2);
+        assert_eq!(count("blame HEAD~1..HEAD -- a.txt").unwrap(), 3);
+        assert!(count("blame nope").is_err());
+        assert_eq!(count("blame -- absent").unwrap(), 0);
+        assert_eq!(
+            derive_sql_table_name(Path::new("git:blame -- src")),
+            "git_blame"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_json_inside_a_json_string_is_unwrapped() {
+        let inner = json!([{"a": 1}, {"a": 2}]).to_string();
+        let once = Value::String(inner).to_string();
+        let twice = Value::String(once.clone()).to_string();
+        assert_eq!(json_stream_str(&once).unwrap().len(), 2);
+        assert_eq!(json_stream_str(&twice).unwrap()[1]["a"], 2);
+        // Other strings, and strings inside of an array, stay as they are.
+        assert_eq!(
+            json_stream_str("\"plain\" \"7\"").unwrap(),
+            [json!("plain"), json!("7")]
+        );
+        assert_eq!(json_stream_str("[\"[1,2]\"]").unwrap(), [json!("[1,2]")]);
+
+        let dir = test_dir("json_wrapped");
+        let f = dir.join("raw.json");
+        write(&f, &once).unwrap();
+        assert_eq!(mem_sql_load_file("wrapped_json_t", &f).unwrap(), 2);
+        let info = inspect_single_file(&f).to_string();
+        assert!(info.contains("\"a\""), "{info}");
         let _ = fs::remove_dir_all(&dir);
     }
 

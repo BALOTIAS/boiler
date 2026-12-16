@@ -219,6 +219,9 @@ git_blame_lines | Shows who last changed each line.
 git_hot_files | Finds the files that change most often.
 changed_lines | Tells which lines of a file you changed.
 only_changed_lines | Keeps only the linter messages about lines you changed.
+git_show | Reads a file as it was in an earlier version.
+stage_hunks | Puts only the changes you choose into the next commit.
+stage_text | Puts a prepared version of a file into the next commit.
 new_findings | Shows linter messages that were not there in an earlier version.
 resolve_conflicts | Resolves all merge conflicts of a file by your rule.
 code_symbols | Lists the functions and types of source files.

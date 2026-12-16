@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.2.4] - 2026-12-16
+
 ### Added
 - **`stage_hunks(path, pattern)`** stages only the changes of a file that have an added or removed line matching a regex, like `git add -p` without a terminal, and says how many changes are left. **`stage_text(path, text)`** stages a prepared version of a file. Both leave the file on disk as it is.
 - **`git_show(rev, path)`** reads a file at a git version, or the staged version with an empty `rev`. It also works in a `read_only` run, where `sh("git show ...")` is blocked, and for a file that is gone from the disk.

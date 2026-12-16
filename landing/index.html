@@ -7,7 +7,7 @@
   <title>Boiler, local speed for everyday AI work</title>
   <meta name="description" content="Boiler gives your AI assistant ready tools for spreadsheets, PDFs, logs, and code, and shortens noisy build output. Runs on your machine. MIT licensed.">
   <meta property="og:title" content="Boiler, local speed for everyday AI work">
-  <meta property="og:description" content="Ready tools for spreadsheets, PDFs, logs, and code, shorter build and test output, and an MCP server with 74 crates and 187 helpers. Runs on your machine.">
+  <meta property="og:description" content="Ready tools for spreadsheets, PDFs, logs, and code, shorter build and test output, and an MCP server with 74 crates and 190 helpers. Runs on your machine.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://boiler.sh/">
   <meta property="og:image" content="https://boiler.sh/assets/og-image.png">
@@ -17,7 +17,7 @@
   <meta property="og:image:alt" content="Boiler, local speed for everyday AI work.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Boiler, local speed for everyday AI work">
-  <meta name="twitter:description" content="Ready tools for spreadsheets, PDFs, logs, and code, shorter build and test output, and an MCP server with 74 crates and 187 helpers. Runs on your machine.">
+  <meta name="twitter:description" content="Ready tools for spreadsheets, PDFs, logs, and code, shorter build and test output, and an MCP server with 74 crates and 190 helpers. Runs on your machine.">
   <meta name="twitter:image" content="https://boiler.sh/assets/og-image.png">
   <meta name="twitter:image:alt" content="Boiler, local speed for everyday AI work.">
   <link rel="icon" type="image/svg+xml" href="assets/logo.svg">
@@ -1283,7 +1283,7 @@ boiler run &lt;script | - | -e code&gt; [options] [args...]</code></pre>
                 <p>Quotes and backticks need no escapes. If one block does not match, no file changes.</p>
                 <pre class="code-block"><code data-lang="sh">boiler edit [blocks.txt | -] [--dry-run]</code></pre>
                 <dl class="param-list">
-                  <div><dt><code>blocks.txt | -</code></dt><dd>File with the blocks. Without it, boiler reads stdin.</dd></div>
+                  <div><dt><code>blocks.txt | -</code></dt><dd>File with the blocks. Without it, boiler reads stdin, and keeps that text in a file when a block fails.</dd></div>
                   <div><dt><code>--dry-run</code></dt><dd>Say which files would change, and write nothing.</dd></div>
                   <div><dt><code>path line</code></dt><dd>Write the file path on the line before a block. Later blocks without a path use the same file.</dd></div>
                   <div><dt><code>SEARCH regex</code></dt><dd>Read the old text as a regular expression. The new text can use $1.</dd></div>
@@ -1331,7 +1331,7 @@ boiler mem &lt;get key | set key json | rm key&gt;</code></pre>
                   <div><dt><code>-o</code> <code>--out &lt;file&gt;</code></dt><dd>Write the result as .json, .jsonl or .csv, or as an .svg chart.</dd></div>
                   <div><dt><code>--title &lt;text&gt;</code></dt><dd>Title of the chart.</dd></div>
                   <div><dt><code>path</code></dt><dd>jsonl, csv, tsv, json (<code>data.json@key.path</code>), xlsx (<code>book.xlsx@Sheet</code>, or @* for all sheets).</dd></div>
-                  <div><dt><code>path with a prefix</code></dt><dd><code>fs:dir</code>, <code>text:glob</code> (one row per file), <code>lines:glob</code> (one row per line), <code>pdf:</code>, <code>docx:</code>, <code>pptx:</code>, <code>logs:</code>, <code>env:</code>, or <code>git:log</code> and <code>git:files</code> with git log arguments.</dd></div>
+                  <div><dt><code>path with a prefix</code></dt><dd><code>fs:dir</code>, <code>text:glob</code> (one row per file), <code>lines:glob</code> (one row per line), <code>pdf:</code>, <code>docx:</code>, <code>pptx:</code>, <code>logs:</code>, <code>env:</code>, <code>git:log</code> and <code>git:files</code> with git log arguments, or <code>git:blame</code> (one row per line, with its commit).</dd></div>
                 </dl>
                 <p class="ref-label">Example</p>
                 <pre class="code-block"><code data-lang="sh">boiler mem sql --load sales.csv "SELECT region, SUM(total) FROM sales GROUP BY region"</code></pre>
@@ -1639,7 +1639,7 @@ boiler docs --json</code></pre>
     <section id="helpers" class="band band-stone">
       <div class="container">
         <h2 class="band-title">Helpers that come with it.</h2>
-        <p class="band-lead">Boiler brings 187 helpers for everyday jobs, so your assistant calls one instead of writing it again. Open a topic to see what each one does. How to call them is in the <a class="prose-link" href="https://github.com/BALOTIAS/boiler/blob/main/plugin/skills/boiler/references/helpers.md" target="_blank" rel="noopener noreferrer">repository</a>.</p>
+        <p class="band-lead">Boiler brings 190 helpers for everyday jobs, so your assistant calls one instead of writing it again. Open a topic to see what each one does. How to call them is in the <a class="prose-link" href="https://github.com/BALOTIAS/boiler/blob/main/plugin/skills/boiler/references/helpers.md" target="_blank" rel="noopener noreferrer">repository</a>.</p>
         <!-- helpers:start -->
           <div class="ref-list">
             <details class="ref-item" id="helpers-1">
@@ -1783,6 +1783,9 @@ boiler docs --json</code></pre>
                   <div><dt><code>git_hot_files</code></dt><dd>Finds the files that change most often.</dd></div>
                   <div><dt><code>changed_lines</code></dt><dd>Tells which lines of a file you changed.</dd></div>
                   <div><dt><code>only_changed_lines</code></dt><dd>Keeps only the linter messages about lines you changed.</dd></div>
+                  <div><dt><code>git_show</code></dt><dd>Reads a file as it was in an earlier version.</dd></div>
+                  <div><dt><code>stage_hunks</code></dt><dd>Puts only the changes you choose into the next commit.</dd></div>
+                  <div><dt><code>stage_text</code></dt><dd>Puts a prepared version of a file into the next commit.</dd></div>
                   <div><dt><code>new_findings</code></dt><dd>Shows linter messages that were not there in an earlier version.</dd></div>
                   <div><dt><code>resolve_conflicts</code></dt><dd>Resolves all merge conflicts of a file by your rule.</dd></div>
                   <div><dt><code>code_symbols</code></dt><dd>Lists the functions and types of source files.</dd></div>

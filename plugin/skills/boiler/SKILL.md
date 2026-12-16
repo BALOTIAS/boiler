@@ -53,6 +53,8 @@ code_symbols(p)? | code_imports(p)? | code_outline(dir, &[])? | code_find_refs(d
 git_status()? | git_diff_files(None)? | git_log(10, None)? | git_blame_lines(p)? | git_hot_files(30, 10)?
 changed_lines(p, Some("main"))? -> Vec<(first, last)> | only_changed_lines(&lint_out, None)? -> Vec<String>   // `file:line` findings on changed lines
 new_findings(p, Some("main"), "npx eslint --stdin --stdin-filename {file}")? -> Vec<String>   // findings the git version did not have
+git_show("main", p)? -> String   // a file at a git version ("" = staged), also with read_only
+stage_hunks(p, "regex")? -> (staged, left) | stage_text(p, &text)?   // `git add -p` without a terminal; the file on disk stays as it is
 resolve_conflicts(p, |ours, theirs| format!("{ours}{theirs}"))? -> usize   // rewrites every conflict block
 // text, stats, html, hashing
 regex_cached(r"(\w+)=(\d+)")? -> Regex | grep(r"pat", p)? -> Vec<(usize, String)> | diff(a, b)
@@ -111,8 +113,8 @@ A block without a path line uses the file of the block before it. An empty new p
 
 - `boiler_mem(action="sql", path="logs/app.jsonl", sql="SELECT ...")`. A single `path` load names the table after the file stem (`app`); pass `table` to choose. Several files: `load=[{path, table}]`.
 - Loaders: `.jsonl`, `.csv`, `.tsv`, `.json`, `.xlsx@Sheet` or `@*` (all sheets plus `_sheet`), and
-  - `file.json@key.path` -> one row per item below the path; arrays on the way are flattened and a row inherits the scalar fields of its parents (`eslint.json@messages` gives `filePath, ruleId, line, ...`). A file with several JSON values back to back loads as one table.
-  - `git:log [git log args]` -> `(hash, date, author, email, subject, merge, files, insertions, deletions)`, table `git_log` | `git:files [args]` -> `(hash, date, author, path, insertions, deletions)`, table `git_files`. Authors follow `.mailmap`. Example: `path="git:log --since=2026-01-01"`, `SELECT author, COUNT(*) FROM git_log GROUP BY 1`.
+  - `file.json@key.path` -> one row per item below the path; arrays on the way are flattened and a row inherits the scalar fields of its parents (`eslint.json@messages` gives `filePath, ruleId, line, ...`). A file with several JSON values back to back loads as one table, and JSON inside a JSON string (the raw output of some tools) is unwrapped.
+  - `git:log [git log args]` -> `(hash, date, author, email, subject, merge, files, insertions, deletions)`, table `git_log` | `git:files [args]` -> `(hash, date, author, path, insertions, deletions)`, table `git_files` | `git:blame [version] [-- paths]` -> `(path, line_no, hash, date, author, line)`, one row per line, table `git_blame`. Authors follow `.mailmap`. Example: `path="git:log --since=2026-01-01"`, `SELECT author, COUNT(*) FROM git_log GROUP BY 1`.
   - `fs:<dir|glob>` -> `(path, name, ext, raw_bytes, gzip_bytes, sha256, img_width, img_height)`
   - `text:<dir|glob>` -> `(path, name, ext, bytes, lines, content)`, one row per file
   - `lines:<dir|glob>` -> `(path, line_no, line)`, one row per line, to search many files: `path="lines:src/**/*.ts", table="src"`, `SELECT path, line_no, line FROM src WHERE line REGEXP 'TODO'`
@@ -143,4 +145,4 @@ boiler exec -- cargo test      # compact noisy CLI output when rtk is not instal
 - Saved plates & starter bundles (`plate` primary, `tool` alias): `boiler_plate(action="search", query=...)`; `boiler_run(save_as="name")` saves one; `boiler plate install <bundle>` installs `starter`, `repo`, `ops`, `data`, `security`, or `web`. A workspace's own plates become `boiler_user_*` tools, and its project upstreams and packs are used, only after a person runs `boiler trust` there; `boiler_plate(action="run")` works either way.
 - Named memory sessions: `boiler mem --session <name> ...` isolates SQLite/KV state across workflows (`boiler mem sessions` lists them).
 - Python only for PyPI/ML: `boiler_run(lang="python", py_packages=["numpy"])` or `boiler --py --with numpy`.
-- Full list (74 crates, 187 helpers), packs, and `mcp_call`: [references/helpers.md](references/helpers.md).
+- Full list (74 crates, 190 helpers), packs, and `mcp_call`: [references/helpers.md](references/helpers.md).

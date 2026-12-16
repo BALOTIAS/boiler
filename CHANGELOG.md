@@ -6,6 +6,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- **`stage_hunks(path, pattern)`** stages only the changes of a file that have an added or removed line matching a regex, like `git add -p` without a terminal, and says how many changes are left. **`stage_text(path, text)`** stages a prepared version of a file. Both leave the file on disk as it is.
+- **`git_show(rev, path)`** reads a file at a git version, or the staged version with an empty `rev`. It also works in a `read_only` run, where `sh("git show ...")` is blocked, and for a file that is gone from the disk.
+- **`git:blame [version] [-- paths]` for `boiler mem`** gives one row per line of every text file that git tracks (`path`, `line_no`, `hash`, `date`, `author`, `line`), so it can be joined with `git:log`. It takes `git blame` options such as `-w`.
+- **JSON inside a JSON string is unwrapped:** `boiler mem` (`sql`, `load`, `inspect`) and `json_stream_str` / `json_stream_file` read the raw output of tools that print `"{\"a\":1}"`.
+
+### Changed
+- **Errors of `edits`, `edit_blocks` and `boiler edit` name every edit that does not apply**, not only the first. With no match they show the most similar place in the file next to the text of the edit, with tabs and line ends visible. With too many matches they list the lines. `boiler edit` keeps blocks from stdin in a file after an error, so only the wrong line must be corrected.
+- **A raw string that ends early is named:** when `"#` inside of an `r#"..."#` text breaks a script, the compile error says where the string ended and to use `r##"..."##`.
+
+### Fixed
+- **`--read-only` and `--dry-run` no longer refuse `push(` and `hash(`:** the check for `sh(` matched the end of other function names. The same is true for `cmd(` and `checks(`.
+
 ## [0.2.3] - 2026-12-16
 
 ### Added

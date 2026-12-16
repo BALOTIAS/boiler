@@ -175,6 +175,9 @@ pub const BUNDLED_HELPERS: &[&str] = &[
     "with_temp_file",
     "changed_lines",
     "only_changed_lines",
+    "git_show",
+    "stage_hunks",
+    "stage_text",
     "resolve_conflicts",
     "json_stream_str",
     "json_stream_file",
@@ -1078,6 +1081,27 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
     },
     DocEntry {
         category: "File, Repo & Mmap",
+        name: "git_show",
+        signature: "git_show(rev, path) -> Result<String>",
+        summary: "The text of a file at a git version (HEAD, main, a commit); an empty rev is the staged version. Works in a read_only run, where sh(\"git show ...\") is blocked, and for a file that is gone from the disk.",
+        example: r#"println!("{}", diff_text(&git_show("main", "src/app.js")?, &read("src/app.js")?));"#,
+    },
+    DocEntry {
+        category: "File, Repo & Mmap",
+        name: "stage_hunks",
+        signature: "stage_hunks(path, pattern) -> Result<(usize, usize)>",
+        summary: "git add -p without a terminal: stage only the changes of a file that have an added or removed line matching the regex (\"\" takes all). A change is a group of touching lines, as in git diff -U0. The file on disk stays as it is. Returns (staged, left); no match is an error.",
+        example: r#"let (staged, left) = stage_hunks("src/app.js", "parseDate|formatDate")?; sh("git commit -m 'fix dates'")?; println!("{staged} staged, {left} left");"#,
+    },
+    DocEntry {
+        category: "File, Repo & Mmap",
+        name: "stage_text",
+        signature: "stage_text(path, text) -> Result<()>",
+        summary: "Stage a prepared text as the content of a file and leave the file on disk as it is, for a commit that needs another version than the one on disk. Also for a file that git does not have yet.",
+        example: r#"let mut t = git_show("", "src/app.js")?; replace_once(&mut t, "v1", "v2")?; stage_text("src/app.js", &t)?;"#,
+    },
+    DocEntry {
+        category: "File, Repo & Mmap",
         name: "resolve_conflicts",
         signature: "resolve_conflicts(path, |ours, theirs| -> String) -> Result<usize>",
         summary: "Replace every git conflict block of a file with the closure's text and return the number of blocks. ours/theirs keep their line ends; the base part of a diff3 block is dropped.",
@@ -1087,7 +1111,7 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
         category: "Structured Data",
         name: "json_stream_str",
         signature: "json_stream_str(s) -> Result<Vec<Value>>",
-        summary: "All items of a text with one or more JSON values back to back; top-level arrays are flattened, so `[1,2][3]` gives 3 items.",
+        summary: "All items of a text with one or more JSON values back to back; top-level arrays are flattened, so `[1,2][3]` gives 3 items. A JSON string that holds an object or array (the raw output of some tools) is unwrapped.",
         example: r#"let items = json_stream_str(&sh("glab api --paginate projects/1/merge_requests")?)?;"#,
     },
     DocEntry {
@@ -1388,8 +1412,8 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
     DocEntry {
         category: "boiler_mem SQL",
         name: "git:",
-        signature: "path=\"git:[log|files] [git log args]\" -> log: (hash, date, author, email, subject, merge, files, insertions, deletions) | files: (hash, date, author, path, insertions, deletions)",
-        summary: "Load git history: one row per commit (git:log, table git_log) or per commit and path (git:files, table git_files). Extra words go to git log (--since=2026-01-01, main..HEAD, -- src). Author and email follow .mailmap, so one person is one row.",
+        signature: "path=\"git:[log|files] [git log args]\" or \"git:blame [version] [-- paths]\" -> log: (hash, date, author, email, subject, merge, files, insertions, deletions) | files: (hash, date, author, path, insertions, deletions) | blame: (path, line_no, hash, date, author, line)",
+        summary: "Load git history: one row per commit (git:log, table git_log) or per commit and path (git:files, table git_files). Extra words go to git log (--since=2026-01-01, main..HEAD, -- src). Author and email follow .mailmap, so one person is one row. git:blame (table git_blame) gives one row per line of every text file that git tracks, with the commit that wrote it; it takes git blame options such as -w. Without a version it reads the files on disk, and a line that is not committed has a hash of zeros.",
         example: r#"boiler_mem(action="sql", path="git:log --since=2026-01-01", sql="SELECT strftime('%Y-%m', date) m, author, COUNT(*) n, SUM(merge) merges FROM git_log GROUP BY 1, 2 ORDER BY 1, n DESC")"#,
     },
     DocEntry {
@@ -1914,7 +1938,7 @@ mod tests {
     #[test]
     fn test_bundled_crate_count() {
         assert_eq!(BUNDLED_CRATES.len(), 74);
-        assert_eq!(BUNDLED_HELPERS.len(), 187);
+        assert_eq!(BUNDLED_HELPERS.len(), 190);
     }
 
     #[test]

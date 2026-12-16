@@ -95,6 +95,31 @@ pub const COMMANDS: &[CommandDoc] = &[
         example: "boiler watch audit.rs --on 'src/**/*.ts'",
     },
     CommandDoc {
+        group: RUN,
+        name: "edit",
+        summary: "Change text in files with search and replace blocks. Quotes and backticks need no escapes. If one block does not match, no file changes.",
+        usage: &["edit [blocks.txt | -] [--dry-run]"],
+        params: &[
+            ("blocks.txt | -", "File with the blocks. Without it, boiler reads stdin."),
+            ("--dry-run", "Say which files would change, and write nothing."),
+            ("path line", "Write the file path on the line before a block. Later blocks without a path use the same file."),
+            ("SEARCH regex", "Read the old text as a regular expression. The new text can use $1."),
+            ("SEARCH count=<n>", "Number of matches that the old text must have. Default: 1."),
+        ],
+        example: "boiler edit <<'EOF'\nsrc/app.js\n<<<<<<< SEARCH\nconst port = 3000;\n=======\nconst port = 8080;\n>>>>>>> REPLACE\nEOF",
+    },
+    CommandDoc {
+        group: RUN,
+        name: "serve",
+        summary: "Show a folder of web files in your browser. Only this computer can open it, and the browser keeps no old copies.",
+        usage: &["serve [folder] [--port number]"],
+        params: &[
+            ("folder", "Folder to show. Default: the current folder."),
+            ("--port <number>", "Use this port. Default: 8000, or a free port when 8000 is taken."),
+        ],
+        example: "boiler serve dist",
+    },
+    CommandDoc {
         group: DATA,
         name: "mem",
         summary: "Ask files questions in SQL, with no compile step. Tables stay loaded in a session.",
@@ -111,7 +136,7 @@ pub const COMMANDS: &[CommandDoc] = &[
             ("-o, --out <file>", "Write the result as .json, .jsonl or .csv, or as an .svg chart."),
             ("--title <text>", "Title of the chart."),
             ("path", "jsonl, csv, tsv, json (data.json@key.path), xlsx (book.xlsx@Sheet, or @* for all sheets)."),
-            ("path with a prefix", "fs:dir, text:glob, pdf:, docx:, pptx:, logs:, env:, or git:log and git:files with git log arguments."),
+            ("path with a prefix", "fs:dir, text:glob (one row per file), lines:glob (one row per line), pdf:, docx:, pptx:, logs:, env:, or git:log and git:files with git log arguments."),
         ],
         example: "boiler mem sql --load sales.csv \"SELECT region, SUM(total) FROM sales GROUP BY region\"",
     },
@@ -313,7 +338,7 @@ pub const COMMANDS: &[CommandDoc] = &[
     CommandDoc {
         group: CARE,
         name: "doctor",
-        summary: "Check the compiler, the helpers, the worker, uv, a test run and a pack build. It also names files that a stopped mutate left changed.",
+        summary: "Check the compiler, the helpers, the worker, uv, a test run and a pack build. It also names files that a stopped mutate left changed, and MCP servers that still run an older version.",
         usage: &["doctor [--json]"],
         params: &[("--json", "Print JSON.")],
         example: "boiler doctor",
@@ -329,7 +354,7 @@ pub const COMMANDS: &[CommandDoc] = &[
     CommandDoc {
         group: CARE,
         name: "docs",
-        summary: "Search helpers, crates and environment variables, with examples.",
+        summary: "Search commands, helpers, crates and environment variables, with examples.",
         usage: &["docs [words]", "docs --json"],
         params: &[
             ("words", "Show only entries with this text. Without it, list everything."),
@@ -426,8 +451,10 @@ pub fn to_json() -> Value {
 mod tests {
     use super::*;
 
-    const SOURCES: [&str; 3] = [
+    const SOURCES: [&str; 5] = [
         include_str!("main.rs"),
+        include_str!("edits.rs"),
+        include_str!("serve.rs"),
         include_str!("setup.rs"),
         include_str!("hook.rs"),
     ];

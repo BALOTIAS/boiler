@@ -1196,7 +1196,7 @@ println!("median={}B p95={}B", stats["p50"], stats["p95"]);</code></pre>
     <section id="commands" class="band band-white">
       <div class="container">
         <h2 class="band-title">Every command, with its options.</h2>
-        <p class="band-lead">There are 22 commands, and you need three to start: <code>boiler init</code>, <code>boiler run</code>, and <code>boiler mem</code>. Open a row for its options and an example, or ask in the shell with <code>boiler run --help</code>. <code>boil</code> and <code>bl</code> are short names for <code>boiler</code>.</p>
+        <p class="band-lead">There are 24 commands, and you need three to start: <code>boiler init</code>, <code>boiler run</code>, and <code>boiler mem</code>. Open a row for its options and an example, or ask in the shell with <code>boiler run --help</code>. <code>boil</code> and <code>bl</code> are short names for <code>boiler</code>.</p>
         <!-- commands:start -->
           <h3 class="ref-group">Run and build scripts</h3>
           <div class="ref-list">
@@ -1277,6 +1277,42 @@ boiler run &lt;script | - | -e code&gt; [options] [args...]</code></pre>
                 <pre class="code-block"><code data-lang="sh">boiler watch audit.rs --on 'src/**/*.ts'</code></pre>
               </div>
             </details>
+            <details class="ref-item" id="cmd-edit">
+              <summary><code>edit</code><span class="ref-sum">Change text in files with search and replace blocks</span><span class="drawer-plus" aria-hidden="true">+</span></summary>
+              <div class="ref-body">
+                <p>Quotes and backticks need no escapes. If one block does not match, no file changes.</p>
+                <pre class="code-block"><code data-lang="sh">boiler edit [blocks.txt | -] [--dry-run]</code></pre>
+                <dl class="param-list">
+                  <div><dt><code>blocks.txt | -</code></dt><dd>File with the blocks. Without it, boiler reads stdin.</dd></div>
+                  <div><dt><code>--dry-run</code></dt><dd>Say which files would change, and write nothing.</dd></div>
+                  <div><dt><code>path line</code></dt><dd>Write the file path on the line before a block. Later blocks without a path use the same file.</dd></div>
+                  <div><dt><code>SEARCH regex</code></dt><dd>Read the old text as a regular expression. The new text can use $1.</dd></div>
+                  <div><dt><code>SEARCH count=&lt;n&gt;</code></dt><dd>Number of matches that the old text must have. Default: 1.</dd></div>
+                </dl>
+                <p class="ref-label">Example</p>
+                <pre class="code-block"><code data-lang="sh">boiler edit &lt;&lt;'EOF'
+src/app.js
+&lt;&lt;&lt;&lt;&lt;&lt;&lt; SEARCH
+const port = 3000;
+=======
+const port = 8080;
+&gt;&gt;&gt;&gt;&gt;&gt;&gt; REPLACE
+EOF</code></pre>
+              </div>
+            </details>
+            <details class="ref-item" id="cmd-serve">
+              <summary><code>serve</code><span class="ref-sum">Show a folder of web files in your browser</span><span class="drawer-plus" aria-hidden="true">+</span></summary>
+              <div class="ref-body">
+                <p>Only this computer can open it, and the browser keeps no old copies.</p>
+                <pre class="code-block"><code data-lang="sh">boiler serve [folder] [--port number]</code></pre>
+                <dl class="param-list">
+                  <div><dt><code>folder</code></dt><dd>Folder to show. Default: the current folder.</dd></div>
+                  <div><dt><code>--port &lt;number&gt;</code></dt><dd>Use this port. Default: 8000, or a free port when 8000 is taken.</dd></div>
+                </dl>
+                <p class="ref-label">Example</p>
+                <pre class="code-block"><code data-lang="sh">boiler serve dist</code></pre>
+              </div>
+            </details>
           </div>
           <h3 class="ref-group">Ask data and shorten output</h3>
           <div class="ref-list">
@@ -1295,7 +1331,7 @@ boiler mem &lt;get key | set key json | rm key&gt;</code></pre>
                   <div><dt><code>-o</code> <code>--out &lt;file&gt;</code></dt><dd>Write the result as .json, .jsonl or .csv, or as an .svg chart.</dd></div>
                   <div><dt><code>--title &lt;text&gt;</code></dt><dd>Title of the chart.</dd></div>
                   <div><dt><code>path</code></dt><dd>jsonl, csv, tsv, json (<code>data.json@key.path</code>), xlsx (<code>book.xlsx@Sheet</code>, or @* for all sheets).</dd></div>
-                  <div><dt><code>path with a prefix</code></dt><dd><code>fs:dir</code>, <code>text:glob</code>, <code>pdf:</code>, <code>docx:</code>, <code>pptx:</code>, <code>logs:</code>, <code>env:</code>, or <code>git:log</code> and <code>git:files</code> with git log arguments.</dd></div>
+                  <div><dt><code>path with a prefix</code></dt><dd><code>fs:dir</code>, <code>text:glob</code> (one row per file), <code>lines:glob</code> (one row per line), <code>pdf:</code>, <code>docx:</code>, <code>pptx:</code>, <code>logs:</code>, <code>env:</code>, or <code>git:log</code> and <code>git:files</code> with git log arguments.</dd></div>
                 </dl>
                 <p class="ref-label">Example</p>
                 <pre class="code-block"><code data-lang="sh">boiler mem sql --load sales.csv "SELECT region, SUM(total) FROM sales GROUP BY region"</code></pre>
@@ -1519,7 +1555,7 @@ boiler upstream &lt;list | test name | rm name&gt;</code></pre>
             <details class="ref-item" id="cmd-doctor">
               <summary><code>doctor</code><span class="ref-sum">Check the compiler, the helpers, the worker, uv, a test run and a pack build</span><span class="drawer-plus" aria-hidden="true">+</span></summary>
               <div class="ref-body">
-                <p>It also names files that a stopped mutate left changed.</p>
+                <p>It also names files that a stopped mutate left changed, and MCP servers that still run an older version.</p>
                 <pre class="code-block"><code data-lang="sh">boiler doctor [--json]</code></pre>
                 <dl class="param-list">
                   <div><dt><code>--json</code></dt><dd>Print JSON.</dd></div>
@@ -1540,7 +1576,7 @@ boiler upstream &lt;list | test name | rm name&gt;</code></pre>
               </div>
             </details>
             <details class="ref-item" id="cmd-docs">
-              <summary><code>docs</code><span class="ref-sum">Search helpers, crates and environment variables, with examples</span><span class="drawer-plus" aria-hidden="true">+</span></summary>
+              <summary><code>docs</code><span class="ref-sum">Search commands, helpers, crates and environment variables, with examples</span><span class="drawer-plus" aria-hidden="true">+</span></summary>
               <div class="ref-body">
                 <pre class="code-block"><code data-lang="sh">boiler docs [words]
 boiler docs --json</code></pre>

@@ -27,7 +27,7 @@ boiler/
 ├── crates/
 │   ├── boiler_prelude/        # Pre-compiled dylib "stdlib + web dev" batteries (74 crates, 187 helpers)
 │   ├── boiler_worker/         # Warm resident worker process + Mach-O MAP_JIT runner
-│   └── boiler_cli/            # Single CLI binary (`boiler` / `boil` / `bl`: run, mcp, setup, plate, pack, mem, exec, gain, hook, watch, doctor)
+│   └── boiler_cli/            # Single CLI binary (`boiler` / `boil` / `bl`: run, mcp, setup, plate, pack, mem, exec, gain, hook, watch, edit, serve, doctor)
 ├── landing/                   # boiler.sh landing page & GitHub Pages site
 ├── plugin/                    # AI agent plugin bundle (Antigravity, Claude Code, Codex, Cursor, OpenCode)
 │   ├── plugin.json
@@ -56,7 +56,7 @@ boiler/
 ### Phase 3 — Self-Contained Installer, Safety Rails, Compaction & Telemetry
 - [x] Self-contained private toolchain installer (`boiler setup --auto`) and multi-OS release installers (`install.sh` / `install.ps1` with `SHA256SUMS.txt`).
 - [x] Safety rails (`--read-only`, `--dry-run`, `--no-net`): a source scan plus helper checks on every platform, and an OS sandbox around the script and every process it starts on macOS (Seatbelt) and Linux (Landlock + seccomp).
-- [x] Zero-compile resident SQLite (`boiler mem` / `boiler_mem --session <name>`) with `fs:`, `text:`, `pptx:`, `logs:`, `pdf:`, `docx:`, `env:`, `xlsx@*`, multi-query JSON reports, and `.svg` charts.
+- [x] Zero-compile resident SQLite (`boiler mem` / `boiler_mem --session <name>`) with `fs:`, `text:`, `lines:`, `pptx:`, `logs:`, `pdf:`, `docx:`, `env:`, `xlsx@*`, multi-query JSON reports, and `.svg` charts.
 - [x] RTK-compatible output compaction (`boiler exec`, `boiler gain`, and the `boiler hook` Bash hook, which `boiler init --agents` installs unless rtk is present) and Local Code Mode (`boiler upstream` + `mcp_call`).
 
 ## Next / Future Exploration

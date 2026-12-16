@@ -1304,7 +1304,7 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
         category: "Live Session Memory & SQLite",
         name: "mem_sql_load_file",
         signature: "mem_sql_load_file(table, path) -> Result<usize>",
-        summary: "Auto-load JSONL, NDJSON, CSV, TSV, Excel (.xlsx[@Sheet]/.xls/.ods), JSON, or parallel directory/glob scans (`fs:<dir|glob>`, `text:<dir|glob>`) into a session SQLite table.",
+        summary: "Auto-load JSONL, NDJSON, CSV, TSV, Excel (.xlsx[@Sheet]/.xls/.ods), JSON, or parallel directory/glob scans (`fs:<dir|glob>`, `text:<dir|glob>`, `lines:<dir|glob>`) into a session SQLite table.",
         example: r#"let n = mem_sql_load_file("assets", "fs:dist/assets")?;"#,
     },
     DocEntry {
@@ -1349,6 +1349,13 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
         signature: "path=\"text:<dir|glob>\" -> (path, name, ext, bytes, lines, content)",
         summary: "Load every text file of a directory or glob, one row per file.",
         example: r#"boiler_mem(action="sql", path="text:src/**/*.ts", table="src", sql="SELECT path FROM src WHERE content REGEXP 'TODO'")"#,
+    },
+    DocEntry {
+        category: "boiler_mem SQL",
+        name: "lines:",
+        signature: "path=\"lines:<dir|glob>\" -> (path, line_no, line)",
+        summary: "Search many files by line: one row per line, with blank lines and indentation kept. Binary files are skipped. `filter_regex` keeps only matching lines while loading.",
+        example: r#"boiler_mem(action="sql", path="lines:src/**/*.ts", table="src", sql="SELECT path, line_no, line FROM src WHERE line REGEXP 'TODO'")"#,
     },
     DocEntry {
         category: "boiler_mem SQL",
@@ -1796,10 +1803,11 @@ pub fn format_docs_brief(query: &str) -> String {
         .copied()
         .filter(|c| c.to_ascii_lowercase().contains(&q))
         .collect();
-    if hits.is_empty() && crates.is_empty() {
+    let command = command_help(&q);
+    if hits.is_empty() && crates.is_empty() && command.is_none() {
         return format!("No helpers, SQL functions or crates match `{query}`.\n");
     }
-    let mut out = String::new();
+    let mut out = command.map_or(String::new(), |help| format!("{help}\n"));
     for (_, e) in hits.iter().take(MAX) {
         let short = e
             .summary
@@ -1816,6 +1824,11 @@ pub fn format_docs_brief(query: &str) -> String {
         out.push_str(&format!("crates: {}\n", crates.join(", ")));
     }
     out
+}
+
+/// The help of a command, for a query such as `pack` or `boiler pack`.
+fn command_help(query: &str) -> Option<String> {
+    crate::commands::help_for(query.strip_prefix("boiler ").unwrap_or(query).trim())
 }
 
 pub fn format_docs(query: Option<&str>) -> String {
@@ -1862,7 +1875,8 @@ pub fn format_docs(query: Option<&str>) -> String {
                 .filter(|c| c.to_ascii_lowercase().contains(&q))
                 .collect();
 
-            if matching_entries.is_empty() && matching_crates.is_empty() {
+            let command = command_help(&q);
+            if matching_entries.is_empty() && matching_crates.is_empty() && command.is_none() {
                 return format!(
                     "No prelude docs or bundled crates matched `{raw_q}`.\n\
                      Run `boiler docs` to view all categories and the {} bundled crates.\n",
@@ -1870,7 +1884,7 @@ pub fn format_docs(query: Option<&str>) -> String {
                 );
             }
 
-            let mut out = String::new();
+            let mut out = command.map_or(String::new(), |help| format!("{help}\n"));
             if !matching_entries.is_empty() {
                 out.push_str(&format!("Matches for `{raw_q}`:\n"));
                 for e in matching_entries {

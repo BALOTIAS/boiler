@@ -31,7 +31,7 @@ boiler exec -- cargo test
 
 ## MCP tools
 
-- `boiler_run`: run a Rust or Python script, with file edits (`edits`, exact text or regex) before it if needed
+- `boiler_run`: run a Rust or Python script, with file edits (`edits` or `edit_blocks`, exact text or regex) before it if needed
 - `boiler_mem`: inspect files and query them in SQL, with no compile step
 - `boiler_plate`: save, find and run reusable scripts
 - `boiler_pack`: share helper functions and crates between scripts
@@ -56,6 +56,8 @@ boiler exec -- cargo test
 - `boiler check`: Type check a script and do not run it. Line numbers match your file.
 - `boiler build`: Build a native program from a script, optimized by default.
 - `boiler watch`: Run a script or a plate again each time a file changes.
+- `boiler edit`: Change text in files with search and replace blocks. Quotes and backticks need no escapes. If one block does not match, no file changes.
+- `boiler serve`: Show a folder of web files in your browser. Only this computer can open it, and the browser keeps no old copies.
 - `boiler mem`: Ask files questions in SQL, with no compile step. Tables stay loaded in a session.
 - `boiler exec`: Run a shell command and print a short version of its output. The full log stays on disk.
 - `boiler gain`: Show how much output the compaction saved, and how many bytes scripts read and returned.
@@ -69,9 +71,9 @@ boiler exec -- cargo test
 - `boiler hook`: Claude Code hook that sends noisy shell commands through `boiler exec`.
 - `boiler setup`: Download the compiler bundle of this version and check its SHA 256 checksum.
 - `boiler update`: Install the latest release over this one. boiler also asks once a day in a terminal.
-- `boiler doctor`: Check the compiler, the helpers, the worker, uv, a test run and a pack build. It also names files that a stopped mutate left changed.
+- `boiler doctor`: Check the compiler, the helpers, the worker, uv, a test run and a pack build. It also names files that a stopped mutate left changed, and MCP servers that still run an older version.
 - `boiler info`: Show paths, crates, helpers, saved plates and cache sizes.
-- `boiler docs`: Search helpers, crates and environment variables, with examples.
+- `boiler docs`: Search commands, helpers, crates and environment variables, with examples.
 - `boiler cache`: Show or delete compiled scripts.
 - `boiler daemon`: Control the background worker that makes repeated runs fast. It starts on its own.
 <!-- commands:end -->

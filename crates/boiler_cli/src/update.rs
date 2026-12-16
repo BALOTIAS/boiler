@@ -258,8 +258,15 @@ pub fn cmd_update(args: &[String]) -> Result<()> {
     if let Some(a) = args.first() {
         bail!("Unknown argument for `boiler update`: {a}");
     }
+    // Asked before the update: afterwards Linux calls the running file "boiler (deleted)".
+    let exe = exe_path()?;
     match self_update()? {
-        0 => Ok(()),
+        0 => {
+            if let Some(notice) = old_servers(&exe) {
+                println!("{notice}");
+            }
+            Ok(())
+        }
         code => std::process::exit(code),
     }
 }
@@ -273,6 +280,101 @@ pub fn doctor_notice() -> Option<String> {
             tag.trim_start_matches('v')
         )
     })
+}
+
+/// `[[days-]hours:]minutes:seconds` of `ps -o etime`, in seconds.
+#[cfg(unix)]
+fn parse_etime(s: &str) -> Option<u64> {
+    let (days, clock) = s.split_once('-').unwrap_or(("0", s));
+    let secs = clock
+        .split(':')
+        .try_fold(0, |t, part| Some(t * 60 + part.parse::<u64>().ok()?))?;
+    Some(days.parse::<u64>().ok()? * DAY + secs)
+}
+
+/// True when the command line `<program> mcp` starts a binary next to `exe`.
+#[cfg(unix)]
+fn is_server_of(command: &str, exe: &Path) -> bool {
+    let Some(program) = command.trim_end().strip_suffix(" mcp") else {
+        return false;
+    };
+    let named = |p: &Path| {
+        matches!(
+            p.file_name().and_then(|n| n.to_str()),
+            Some("boiler" | "boil" | "bl")
+        )
+    };
+    let program = Path::new(program);
+    if !named(program) {
+        return false;
+    }
+    let path = if program.is_absolute() {
+        Some(program.to_path_buf())
+    } else {
+        env::var_os("PATH").and_then(|path| {
+            env::split_paths(&path)
+                .map(|d| d.join(program))
+                .find(|p| p.is_file())
+        })
+    };
+    path.and_then(|p| fs::canonicalize(p).ok())
+        .is_some_and(|p| named(&p) && p.parent() == exe.parent())
+}
+
+#[cfg(unix)]
+fn working_dir(pid: &str) -> Option<String> {
+    if cfg!(target_os = "linux") {
+        let dir = fs::read_link(format!("/proc/{pid}/cwd")).ok()?;
+        return Some(dir.to_string_lossy().into_owned());
+    }
+    let out = Command::new("lsof")
+        .args(["-a", "-p", pid, "-d", "cwd", "-Fn"])
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .find_map(|l| l.strip_prefix('n').map(str::to_string))
+}
+
+/// Names the `boiler mcp` servers that started before `exe` was installed: they keep the old
+/// version until their assistant session restarts.
+#[cfg(unix)]
+pub fn old_servers(exe: &Path) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let exe = fs::canonicalize(exe).ok()?;
+    // The change time, because a package manager can keep the build time as modification time.
+    let installed = u64::try_from(fs::metadata(&exe).ok()?.ctime()).ok()?;
+    let out = Command::new("ps")
+        .args(["-axww", "-o", "pid=,etime=,args="])
+        .output()
+        .ok()?;
+    let now = now_secs();
+    let mut found = Vec::new();
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let Some((pid, rest)) = line.trim_start().split_once(' ') else {
+            continue;
+        };
+        let Some((etime, command)) = rest.trim_start().split_once(' ') else {
+            continue;
+        };
+        let old = parse_etime(etime).is_some_and(|age| now.saturating_sub(age) < installed);
+        if old && is_server_of(command.trim_start(), &exe) {
+            let dir = working_dir(pid).map_or(String::new(), |d| format!(" in {d}"));
+            found.push(format!("\n  pid {pid}{dir}"));
+        }
+    }
+    (!found.is_empty()).then(|| {
+        format!(
+            "mcp: these servers still run an older boiler. Restart the assistant session that uses them:{}",
+            found.concat()
+        )
+    })
+}
+
+/// Windows does not let an installer replace a running .exe, so there is no old server to find.
+#[cfg(not(unix))]
+pub fn old_servers(_exe: &Path) -> Option<String> {
+    None
 }
 
 #[cfg(test)]
@@ -300,6 +402,15 @@ mod tests {
             tag_from_redirect("https://github.com/o/r/releases/tag/latest"),
             None
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_parse_etime() {
+        assert_eq!(parse_etime("00:07"), Some(7));
+        assert_eq!(parse_etime("05:47:12"), Some(5 * 3600 + 47 * 60 + 12));
+        assert_eq!(parse_etime("2-00:00:01"), Some(2 * DAY + 1));
+        assert_eq!(parse_etime("ELAPSED"), None);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 mod commands;
 mod compact;
 mod docs;
+mod edits;
 mod heal;
 mod hook;
 mod mcp;
@@ -8,6 +9,7 @@ mod packs;
 #[cfg(target_os = "linux")]
 mod rails_linux;
 mod runner;
+mod serve;
 mod setup;
 mod tools;
 mod update;
@@ -3224,6 +3226,12 @@ fn cmd_doctor(args: &[String]) -> Result<()> {
         if let Some(notice) = update::doctor_notice() {
             println!("{notice}");
         }
+        if let Some(notice) = env::current_exe()
+            .ok()
+            .and_then(|e| update::old_servers(&e))
+        {
+            println!("{notice}");
+        }
     }
 
     if !all_ok {
@@ -3815,6 +3823,8 @@ fn main() -> Result<()> {
         "hook" => hook::cmd_hook(&args[1..]),
         "daemon" => cmd_daemon(&args[1..]),
         "watch" => cmd_watch(&args[1..]),
+        "edit" => edits::cmd_edit(&args[1..]),
+        "serve" => serve::cmd_serve(&args[1..]),
         "cache" => cmd_cache(&args[1..]),
         "docs" => cmd_docs(&args[1..]),
         "doctor" => cmd_doctor(&args[1..]),

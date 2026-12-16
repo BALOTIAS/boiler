@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-16
+
 ### Added
 - **`boiler edit`** changes files with search and replace blocks (`<<<<<<< SEARCH`, `=======`, `>>>>>>> REPLACE`, the file path on the line before), from stdin or a file. Quotes, backticks and backslashes need no escapes. As with `edits`, the old text must match exactly once (or `SEARCH count=3`), `SEARCH regex` reads it as a regex, and no file changes unless every block applies. An empty replacement removes whole lines with their line breaks. Longer markers allow text that has a marker line itself. MCP `boiler_run` takes the same text in `edit_blocks`, next to or in place of `edits`.
 - **`lines:<dir|glob>` for `boiler mem`** gives one row per line (`path`, `line_no`, `line`), so a search across many files is one SQL query. Blank lines and indentation stay, binary files are skipped, and `filter_regex` keeps only matching lines while loading.

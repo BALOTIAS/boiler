@@ -19,6 +19,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Updated crates:** `jsonschema` 0.66, `rusqlite` 0.44 (SQLite 3.55), `rust_xlsxwriter` 0.106, `walkdir` 3, and smaller updates of `ahash`, `chrono`, `indexmap`, `roxmltree`, `rustls`, `similar` and `tokio`. A script that uses `WalkDir` itself gets `walkdir` 3: its entries return the crate's own `Metadata`, `FileType` and `Permissions` in place of the `std::fs` types, and it has no limit for open folders unless you set `.max_open(10)`. The helpers (`walk_files`, `glob_files`, `boiler mem inspect`) keep the limit of 10, so they also read very deep folders.
 
 ### Fixed
+- **`boiler run` no longer waits for input without a word:** when the text of a script mentions `stdin`, boiler reads piped input to its end before the start, and the shell of an assistant can leave that input open forever. After 2 seconds it now prints what it waits for, and `--timeout` ends the wait with exit code 124. Without `--timeout` it still waits, so `cargo test | boiler run report.rs` has the time that it needs.
 - **A Python script in MCP `boiler_run` can no longer read the messages of the MCP server:** without `stdin` its input is now empty. Its time limit also stops the processes that it started, and one left in the background no longer blocks the server.
 
 ## [0.2.4] - 2026-12-16

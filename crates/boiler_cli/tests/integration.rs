@@ -7078,3 +7078,65 @@ fn test_mcp_run_shell_script() {
         text(10)
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn test_cli_run_says_that_it_waits_for_piped_input() {
+    let dir = TempDir::new("stdin_wait");
+    // The text only mentions stdin: boiler cannot know whether the script reads it.
+    fs::write(
+        dir.path().join("a.rs"),
+        "println!(\"stdin={:?}\", read_stdin()?);",
+    )
+    .unwrap();
+    let start = |args: &[&str]| {
+        boiler_cmd(&dir)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let mut limited = start(&["run", "--timeout", "3", "a.rs"]);
+    let held_open = limited.stdin.take().unwrap();
+    // Without --timeout a slow producer (`cargo test | boiler run a.rs`) gets its time.
+    let mut slow = start(&["run", "a.rs"]);
+    let mut quick = start(&["run", "--timeout", "20", "a.rs"]);
+    quick.stdin.take().unwrap().write_all(b"now").unwrap();
+    let quick = quick.wait_with_output().unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(6));
+    slow.stdin.take().unwrap().write_all(b"late").unwrap();
+    let slow = slow.wait_with_output().unwrap();
+    let stopped = limited.try_wait().unwrap();
+    let _ = limited.kill();
+    let limited = limited.wait_with_output().unwrap();
+    drop(held_open);
+
+    let err = |out: &std::process::Output| String::from_utf8_lossy(&out.stderr).into_owned();
+    let note = "waits for the end of its piped input";
+    assert_eq!(
+        stopped.and_then(|s| s.code()),
+        Some(124),
+        "{}",
+        err(&limited)
+    );
+    assert!(err(&limited).contains(note), "{}", err(&limited));
+    assert!(
+        err(&limited).contains("timed out after 3s"),
+        "{}",
+        err(&limited)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&slow.stdout).trim(),
+        "stdin=\"late\"",
+        "{}",
+        err(&slow)
+    );
+    assert!(err(&slow).contains(note), "{}", err(&slow));
+    assert_eq!(
+        String::from_utf8_lossy(&quick.stdout).trim(),
+        "stdin=\"now\""
+    );
+    assert!(!err(&quick).contains(note), "{}", err(&quick));
+}

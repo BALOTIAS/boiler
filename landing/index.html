@@ -1211,7 +1211,7 @@ boiler run &lt;script | - | -e code&gt; [options] [args...]</code></pre>
                   <div><dt><code>--read-only</code></dt><dd>Block every write to disk, also by programs the script starts.</dd></div>
                   <div><dt><code>--dry-run</code></dt><dd>Show what the script would write as a diff, and write nothing.</dd></div>
                   <div><dt><code>--no-net</code></dt><dd>Block network access.</dd></div>
-                  <div><dt><code>--timeout &lt;seconds&gt;</code></dt><dd>Stop the script after this time. Default: 30.</dd></div>
+                  <div><dt><code>--timeout &lt;seconds&gt;</code></dt><dd>Stop the script after this time. Default: 30. A time that you set also limits the wait for piped input.</dd></div>
                   <div><dt><code>--max-output &lt;bytes&gt;</code></dt><dd>Cut longer output and save the full text. Default: no limit.</dd></div>
                   <div><dt><code>--release</code></dt><dd>Optimize with <code>-O3</code>. Worth it for more than about 50 MB of data.</dd></div>
                   <div><dt><code>--pack &lt;name&gt;</code></dt><dd>Use a helper or crate pack. Repeat it for more packs.</dd></div>

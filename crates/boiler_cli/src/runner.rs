@@ -2149,23 +2149,26 @@ pub fn run_shell_snippet(
 
 /// Read `pipe` in a thread. The receiver gets a message at the end of the stream; the buffer
 /// has what was read so far also when a background process keeps the pipe open.
-fn read_in_background(
+pub fn read_in_background(
     mut pipe: impl Read + Send + 'static,
-) -> (Arc<Mutex<Vec<u8>>>, std::sync::mpsc::Receiver<()>) {
+) -> (
+    Arc<Mutex<Vec<u8>>>,
+    std::sync::mpsc::Receiver<std::io::Result<()>>,
+) {
     let buf = Arc::new(Mutex::new(Vec::new()));
     let (tx, rx) = std::sync::mpsc::channel();
     let shared = Arc::clone(&buf);
     thread::spawn(move || {
         let mut chunk = [0u8; 65_536];
-        loop {
+        let end = loop {
             match pipe.read(&mut chunk) {
-                Ok(0) => break,
+                Ok(0) => break Ok(()),
                 Ok(n) => shared.lock().unwrap().extend_from_slice(&chunk[..n]),
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(_) => break,
+                Err(e) => break Err(e),
             }
-        }
-        let _ = tx.send(());
+        };
+        let _ = tx.send(end);
     });
     (buf, rx)
 }
@@ -2219,7 +2222,10 @@ fn run_foreign(
         let left = Duration::from_secs(timeout_secs).saturating_sub(exec_start.elapsed());
         // After a kill the pipes close at once, unless a process left the group.
         let left = left.max(Duration::from_millis(500));
-        if end.recv_timeout(left) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+        if matches!(
+            end.recv_timeout(left),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        ) {
             kill_group(pid);
             let _ = end.recv_timeout(Duration::from_millis(500));
             (code, timed_out) = (124, true);

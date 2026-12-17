@@ -34,7 +34,7 @@ pub const COMMANDS: &[CommandDoc] = &[
             ("--read-only", "Block every write to disk, also by programs the script starts."),
             ("--dry-run", "Show what the script would write as a diff, and write nothing."),
             ("--no-net", "Block network access."),
-            ("--timeout <seconds>", "Stop the script after this time. Default: 30."),
+            ("--timeout <seconds>", "Stop the script after this time. Default: 30. A time that you set also limits the wait for piped input."),
             ("--max-output <bytes>", "Cut longer output and save the full text. Default: no limit."),
             ("--release", "Optimize with -O3. Worth it for more than about 50 MB of data."),
             ("--pack <name>", "Use a helper or crate pack. Repeat it for more packs."),

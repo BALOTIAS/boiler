@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.2.5] - 2026-12-17
+
 ### Added
 - **A failed batch of edits can be repeated without sending it again:** when some `edits` or `edit_blocks` of MCP `boiler_run` do not match, boiler keeps all of them and the `code`. The error names a `run_id` and the edits to correct; a call with that `run_id` and only those edits applies the whole batch and then runs the code. Until then, `run_id` alone does not run the code.
 - **`lang="sh"` for MCP `boiler_run`** runs a shell script as plain text, so quotes and `#` need no Rust string around them. It uses `bash` (or `sh` where there is none) with `pipefail`. `args` are `$1`, `$2`, and `stdin`, `edits`, `run_id` and `patch` work as for Rust.

@@ -6778,3 +6778,37 @@ fn test_read_only_git_show_push_and_early_raw_string() {
     );
     assert!(text(2).contains("a.txt:1:Ann:old"), "{}", text(2));
 }
+
+/// walkdir 3 keeps one open folder per level unless `max_open` is set, and the helpers skip walk
+/// errors, so a deep folder lost files without a word.
+#[cfg(unix)]
+#[test]
+fn test_deep_folders_are_walked_with_few_open_files() {
+    let dir = TempDir::new("deep_walk");
+    let mut deep = dir.path().join("t");
+    fs::create_dir(&deep).unwrap();
+    for _ in 0..200 {
+        deep.push("d");
+        fs::create_dir(&deep).unwrap();
+    }
+    fs::write(deep.join("f.csv"), "a\n1\n").unwrap();
+    let code = r#"println!("{} {} {}", walk_files("t", &[]).len(), glob_files("t/**/*.csv")?.len(), mem_inspect_path("t")?["total_files"]);"#;
+    let out = Command::new("sh")
+        .current_dir(dir.path())
+        .args(["-c", "ulimit -n 128; exec \"$0\" run -e \"$1\""])
+        .args([boiler_bin(), code])
+        .envs(
+            boiler_cmd(&dir)
+                .get_envs()
+                .filter_map(|(k, v)| Some((k, v?))),
+        )
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        stdout.trim(),
+        "1 1 1",
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

@@ -622,9 +622,15 @@ fn matches_exts(path: &Path, exts: &[&str]) -> bool {
     })
 }
 
+/// A walk with at most 10 open folders. walkdir 3 keeps one open per level without this limit, so
+/// a deep tree reaches the limit of the process (256 on macOS) and the rest of it is skipped.
+fn walk_dir(dir: impl AsRef<Path>) -> WalkDir {
+    WalkDir::new(dir).max_open(10)
+}
+
 /// Walk a directory recursively and collect files matching any extension (or all files if `exts` is empty).
 pub fn walk_files(dir: impl AsRef<Path>, exts: &[&str]) -> Vec<PathBuf> {
-    WalkDir::new(dir.as_ref())
+    walk_dir(dir)
         .into_iter()
         .filter_map(|e| e.ok())
         .filter(|e| e.file_type().is_file())
@@ -1992,7 +1998,7 @@ pub fn glob_files(pattern: &str) -> Result<Vec<PathBuf>> {
 
     let strip_dot_slash = !pattern.starts_with("./") && !Path::new(pattern).is_absolute();
     let mut hits = Vec::new();
-    for entry in WalkDir::new(root_str).into_iter().filter_map(|e| e.ok()) {
+    for entry in walk_dir(root_str).into_iter().filter_map(|e| e.ok()) {
         if !entry.file_type().is_file() {
             continue;
         }
@@ -4792,7 +4798,7 @@ pub fn mem_inspect_path(path: impl AsRef<Path>) -> Result<Value> {
     let mut data_candidates: Vec<PathBuf> = Vec::new();
     let mut total_files = 0usize;
 
-    let walker = walkdir::WalkDir::new(p).into_iter().filter_entry(|e| {
+    let walker = walk_dir(p).into_iter().filter_entry(|e| {
         !matches!(
             e.file_name().to_str(),
             Some(".git" | "node_modules" | ".boiler_cache" | "target")

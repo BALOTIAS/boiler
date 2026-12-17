@@ -4,8 +4,8 @@ use crate::packs::{
     PackScope,
 };
 use crate::runner::{
-    collect_info_json, run_python_snippet, run_snippet, run_snippet_warm, state_delete, state_get,
-    state_list, state_set, Backend, RunOptions, DEFAULT_TIMEOUT_SECS,
+    collect_info_json, run_python_snippet, run_shell_snippet, run_snippet, run_snippet_warm,
+    state_delete, state_get, state_list, state_set, Backend, RunOptions, DEFAULT_TIMEOUT_SECS,
 };
 use crate::tools::{
     dynamic_mcp_tools, list_tools_detailed, mcp_dynamic_tool_name, parse_tags_csv, promote_tool,
@@ -75,7 +75,7 @@ fn tools_schema_with_dynamic(dynamic: &[ToolMeta]) -> Value {
         json!({
             "name": "boiler_run",
             "_meta": { "anthropic/alwaysLoad": true },
-            "description": "Run a Rust script instead of python3/node/bash: boiler_prelude in scope, fn main optional. Fallible helpers need `?`.",
+            "description": "Run a Rust (or `lang`) script instead of python3/node/bash: boiler_prelude in scope, fn main optional.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -120,7 +120,7 @@ fn tools_schema_with_dynamic(dynamic: &[ToolMeta]) -> Value {
                     "stdin": { "type": "string" },
                     "args": { "type": "array", "items": { "type": "string" } },
                     "packs": { "type": "array", "items": { "type": "string" } },
-                    "lang": { "type": "string", "enum": ["rust", "python"] },
+                    "lang": { "type": "string", "enum": ["rust", "python", "sh"] },
                     "py_packages": { "type": "array", "items": { "type": "string" } },
                     "read_only": { "type": "boolean" },
                     "no_net": { "type": "boolean" },
@@ -487,6 +487,25 @@ mod run_store {
         }
     }
 
+    /// `r<N>.lang`: the language of a run that is not Rust, for a repeat with only `run_id`.
+    fn lang_file(n: u64) -> PathBuf {
+        dir().join(format!("r{n}.lang"))
+    }
+
+    pub fn save_lang(id: &str, lang: &str) {
+        if let Some(n) = num(id) {
+            let _ = if lang == "rust" {
+                fs::remove_file(lang_file(n))
+            } else {
+                fs::write(lang_file(n), lang)
+            };
+        }
+    }
+
+    pub fn load_lang(id: &str) -> Option<String> {
+        fs::read_to_string(lang_file(num(id)?)).ok()
+    }
+
     pub fn mark_ok(id: &str) {
         if let Some(n) = num(id) {
             let _ = fs::write(ok_marker(n), "");
@@ -522,6 +541,7 @@ mod run_store {
             let _ = fs::remove_file(dir().join(format!("r{stale}.rs")));
             let _ = fs::remove_file(ok_marker(*stale));
             let _ = fs::remove_file(edits_file(*stale));
+            let _ = fs::remove_file(lang_file(*stale));
         }
         let mut n = ids.last().copied().unwrap_or(0) + 1;
         loop {
@@ -672,6 +692,9 @@ fn handle_boiler_run(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Val
             if let Some(id) = id.filter(|_| !e.failed.is_empty()) {
                 if let (Some(id), Some(code)) = (run_id, str_arg("code")) {
                     run_store::save(id, code);
+                }
+                if let Some(lang) = str_arg("lang") {
+                    run_store::save_lang(&id, &lang.to_ascii_lowercase());
                 }
                 if run_store::save_edits(&id, &edits, &e.failed).is_some() {
                     text = format!("{text}\n{}", repeat_edits_note(&id, &e.failed));
@@ -856,38 +879,57 @@ fn run_script(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Value, boo
         .map(|s| s.as_bytes().to_vec());
     let pass_args = extract_str_array(args.get("args"));
     let packs = extract_str_array(args.get("packs"));
-    let lang = args
+    let mut lang = args
         .get("lang")
         .and_then(|v| v.as_str())
-        .unwrap_or("rust")
-        .trim()
-        .to_ascii_lowercase();
+        .map(|l| l.trim().to_ascii_lowercase())
+        .or_else(|| run_store::load_lang(req_run_id?))
+        .unwrap_or_else(|| "rust".to_string());
+    match lang.as_str() {
+        "py" => lang = "python".to_string(),
+        "bash" | "shell" => lang = "sh".to_string(),
+        _ => {}
+    }
+    if let Some(id) = &active_run_id {
+        run_store::save_lang(id, &lang);
+    }
     let py_packages = extract_str_array(args.get("py_packages"));
 
-    if lang == "python" || lang == "py" {
+    if lang == "python" || lang == "sh" {
+        let (name, helper) = if lang == "sh" {
+            ("shell", "sh_strict(cmd)")
+        } else {
+            ("Python", "py_run(code, &[packages])")
+        };
+        let label = format!("boiler_run:{lang}");
         if save_as.is_some() {
-            return err_result(
-                "save_as is not supported for Python runs: nothing was run or saved. Save a Rust plate that calls py_run(code, &[packages]), or drop save_as".to_string(),
-            );
+            return err_result(format!(
+                "save_as is not supported for {name} runs: nothing was run or saved. Save a Rust plate that calls {helper}, or drop save_as"
+            ));
         }
         if ["read_only", "no_net", "dry_run"]
             .iter()
             .any(|k| args.get(*k).and_then(|v| v.as_bool()) == Some(true))
         {
-            return err_result(
-                "read_only, no_net and dry_run are not supported for Python runs".to_string(),
-            );
+            return err_result(format!(
+                "read_only, no_net and dry_run are not supported for {name} runs"
+            ));
         }
-        match run_python_snippet(
-            &code,
-            true,
-            &py_packages,
-            &pass_args,
-            timeout_secs,
-            capture_limit,
-            stdin_data,
-            true,
-        ) {
+        let res = if lang == "sh" {
+            run_shell_snippet(&code, &pass_args, timeout_secs, capture_limit, stdin_data)
+        } else {
+            run_python_snippet(
+                &code,
+                true,
+                &py_packages,
+                &pass_args,
+                timeout_secs,
+                capture_limit,
+                stdin_data,
+                true,
+            )
+        };
+        match res {
             Ok(res) => {
                 let raw_b = res.stdout.len() + res.stderr.len();
                 let (stdout, stderr) = if compact {
@@ -896,14 +938,14 @@ fn run_script(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Value, boo
                             &res.stdout,
                             max_output,
                             Some(Path::new(".boiler_cache")),
-                            "boiler_run:python",
+                            &label,
                         )
                         .text,
                         crate::compact::compact_generic_output(
                             &res.stderr,
                             max_output,
                             Some(Path::new(".boiler_cache")),
-                            "boiler_run:python",
+                            &label,
                         )
                         .text,
                     )
@@ -913,7 +955,7 @@ fn run_script(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Value, boo
                 crate::compact::record_gain_event(
                     Path::new(".boiler_cache"),
                     "run",
-                    "boiler_run:python",
+                    &label,
                     0,
                     Some((raw_b, stdout.len() + stderr.len())),
                     res.total_ms,
@@ -931,7 +973,7 @@ fn run_script(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Value, boo
                     text.push('\n');
                 }
                 text.push_str(&format!(
-                    "[boiler lang=python exit={} exec_ms={:.1} total_ms={:.1}{rid_tag}]",
+                    "[boiler lang={lang} exit={} exec_ms={:.1} total_ms={:.1}{rid_tag}]",
                     res.exit_code, res.exec_ms, res.total_ms
                 ));
                 return (tool_text_result(text, res.exit_code != 0), false);
@@ -941,7 +983,7 @@ fn run_script(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Value, boo
     } else if lang != "rust" {
         return (
             tool_text_result(
-                format!("unknown lang `{lang}`; expected `rust` or `python`"),
+                format!("unknown lang `{lang}`; expected `rust`, `python` or `sh`"),
                 true,
             ),
             false,
@@ -1956,9 +1998,9 @@ fn handle_dynamic_tool(
 }
 
 /// Injected into the client's system prompt via the `initialize` result.
-const MCP_INSTRUCTIONS: &str = "Use boiler instead of python3/node/bash scripts for file processing, repo audits, codemods, configs, JSON/CSV/YAML/TOML/HTML/XLSX/PDF, logs, stats, reports. Python (`lang=\"python\"`) only for PyPI/ML.\n\
-Look first: `boiler_mem(action=\"inspect\", path=\"f\")` shows fields, samples, counts, ranges, `action=\"load\"` SQL column names. Never guess column or field names; then use as few calls as possible. boiler output is authoritative. Relative paths resolve from the session working dir.\n\
-`boiler_run`: Rust statements (`fn`s allowed, `fn main` optional). In scope: json!, Value, Regex, Result, anyhow!, bail!, BTreeMap, HashMap, HashSet, Serialize/Deserialize, Itertools, rayon `.par_iter()`, all bundled crates by path. Fallible helpers need `?` (&str or PathBuf): read(p)?->String, write(p, s)?, append(p, s)?, write_json(p, &v)?, glob_files(\"src/**/*.rs\")?->Vec<PathBuf>, walk_repo(dir, &[\".rs\"]), json_file(p)?, jsonl_file(p)?->Vec<Value>, yaml_to_json(&s)?, toml_file(p)?, toml_set(&mut doc, \"a.b\", val, None)?, v.str_at(\"k\")/i64_at/f64_at/arr_at, regex_cached(pat)?, counter(iter), percentile(&xs, 99.0), xlsx_rows(p, sheet)?, pdf_text(p)?, sh(cmd)?, checks(&[cmd])? (pipefail, prints exit codes). Text edits: `edits`, `edit_blocks`, no Rust. Fix errors via `run_id`+`patch`; reuse a script via `save_as`. More: `boiler_info(query=...)` or `boiler` skill.\n\
+const MCP_INSTRUCTIONS: &str = "Use boiler instead of python3/node/bash scripts for file processing, repo audits, codemods, configs, JSON/CSV/YAML/TOML/HTML/XLSX/PDF, logs, stats, reports. Python (`lang=\"python\"`) only for PyPI/ML; shell: `lang=\"sh\"`.\n\
+Look first: `boiler_mem(action=\"inspect\", path=\"f\")` shows fields, samples, counts, ranges, `action=\"load\"` SQL column names. Never guess column or field names; use few calls. boiler output is authoritative. Relative paths resolve from the session working dir.\n\
+`boiler_run`: Rust statements (`fn`s allowed, `fn main` optional). In scope: json!, Value, Regex, Result, anyhow!, bail!, BTreeMap, HashMap, HashSet, Serialize/Deserialize, Itertools, rayon `.par_iter()`, all bundled crates by path. Helpers, `?` as shown (&str or PathBuf): read(p)?->String, write(p, s)?, append(p, s)?, write_json(p, &v)?, glob_files(\"src/**/*.rs\")?->Vec<PathBuf>, walk_repo(dir, &[\".rs\"]), json_file(p)?, jsonl_file(p)?->Vec<Value>, yaml_to_json(&s)?, toml_file(p)?, toml_set(&mut doc, \"a.b\", val, None)?, v.str_at(\"k\")/i64_at/f64_at/arr_at, regex_cached(pat)?, counter(iter), percentile(&xs, 99.0), xlsx_rows(p, sheet)?, pdf_text(p)?, sh(cmd)?, checks(&[cmd])? (pipefail, prints exit codes). Text edits: `edits`, `edit_blocks`, no Rust. Fix errors via `run_id`+`patch`; reuse a script via `save_as`. More: `boiler_info(query=...)` or `boiler` skill.\n\
 `boiler_mem(action=\"sql\")`: `path` loads jsonl/csv/tsv/json(@key.path)/xlsx(@Sheet, @* all), fs:<dir>, text:<glob>, lines:<glob> (path, line_no, line), pdf:, docx:, env:, git:log|files|blame as table named after file stem (`table` overrides; multi: `load=[{path, table}]`). SQL adds percentile(x, p), median, stddev, REGEXP, sha256, html_select/html_attr_all/html_count, FTS5 MATCH, ATTACH. `queries={k: \"SELECT ...\"}` runs in order + `out=\"report.json\"` writes a multi-query report (1-col->array; 1x1 `json(x)`/object/array->value). `action=\"inspect\"` surveys a dir.";
 
 fn dispatch_with_context(

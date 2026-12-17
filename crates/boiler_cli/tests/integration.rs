@@ -6896,3 +6896,185 @@ fn test_mcp_failed_edits_are_kept_and_repeated_by_run_id() {
     );
     assert!(fs::read_to_string(&path).unwrap().starts_with("y\n"));
 }
+
+#[test]
+fn test_question_mark_after_an_infallible_helper_is_healed() {
+    let dir = TempDir::new("heal_extra_try");
+    fs::write(dir.path().join("a.rs"), "x").unwrap();
+    let code = "let v = walk_repo(\".\", &[\".rs\"])?;\nlet n = walk_files(read(\"dir\")?.trim(), &[\".dat\"])?.len();\nprintln!(\"{} {n}\", v.len());";
+    fs::write(dir.path().join("dir"), ".").unwrap();
+    fs::write(dir.path().join("b.dat"), "x").unwrap();
+    let got = mcp_calls(
+        &dir,
+        &[
+            ("boiler_run", serde_json::json!({"code": code})),
+            // Here `.await` or `.join()` is missing: without the `?` this compiles and never waits.
+            (
+                "boiler_run",
+                serde_json::json!({"code": "let _a = http_get(\"http://127.0.0.1:9/\")?;"}),
+            ),
+            (
+                "boiler_run",
+                serde_json::json!({"code": "let _a = vec![http_get(\"http://127.0.0.1:9/\")]?;"}),
+            ),
+            (
+                "boiler_run",
+                serde_json::json!({"code": "let _a = vec![std::thread::spawn(|| 1)]?;"}),
+            ),
+        ],
+    );
+    let text = result_text(&got[0]);
+    assert!(
+        text.contains("1 1") && text.contains("healed=true"),
+        "{text}"
+    );
+    for res in &got[1..] {
+        assert_eq!(res["isError"], true, "{}", result_text(res));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn test_walk_helpers_say_what_they_cannot_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new("walk_note");
+    let closed = dir.path().join("t/closed");
+    fs::create_dir_all(&closed).unwrap();
+    fs::write(dir.path().join("t/a.csv"), "a\n1\n").unwrap();
+    let set = |mode| fs::set_permissions(&closed, fs::Permissions::from_mode(mode)).unwrap();
+    set(0o000);
+    let root_user = fs::read_dir(&closed).is_ok();
+    let run = |code: &str| {
+        let out = boiler_cmd(&dir).args(["run", "-e", code]).output().unwrap();
+        (
+            String::from_utf8_lossy(&out.stdout).trim().to_string(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let seen: Vec<_> = [
+        (
+            "walk_files",
+            "println!(\"{}\", walk_files(\"t\", &[]).len());",
+        ),
+        (
+            "glob_files",
+            "println!(\"{}\", glob_files(\"t/**/*.csv\")?.len());",
+        ),
+        (
+            "walk_repo",
+            "println!(\"{}\", walk_repo(\"t\", &[]).len());",
+        ),
+    ]
+    .map(|(name, code)| (name, run(code)))
+    .into();
+    // A folder that does not exist is no such case.
+    let missing = run("println!(\"{}\", walk_files(\"nope\", &[]).len());");
+    set(0o755);
+    if root_user {
+        return;
+    }
+    for (name, (out, err)) in seen {
+        assert_eq!(out, "1", "{name}: {err}");
+        assert!(
+            err.contains(&format!("{name} skipped 1 ")) && err.contains("closed"),
+            "{name}: {err}"
+        );
+    }
+    assert_eq!(missing.0, "0");
+    assert!(!missing.1.contains("skipped"), "{}", missing.1);
+}
+
+#[cfg(unix)]
+#[test]
+fn test_mcp_run_shell_script() {
+    let dir = TempDir::new("lang_sh");
+    fs::write(dir.path().join("a.txt"), "one\n").unwrap();
+    let got = mcp_calls(
+        &dir,
+        &[
+            (
+                "boiler_run",
+                serde_json::json!({"lang": "sh", "args": ["x y"], "stdin": "in",
+                    "code": "p=\"a\"\necho \"## $p\" '\"#' \"$1\" \"$(cat)\""}),
+            ),
+            // Without `stdin` a script gets no input: it must not read the MCP messages
+            // (the next one is longer than what the server reads ahead).
+            (
+                "boiler_run",
+                serde_json::json!({"lang": "sh", "code": "cat; echo done"}),
+            ),
+            (
+                "boiler_run",
+                serde_json::json!({"lang": "sh", "code": format!("false | cat # {}", "x".repeat(100_000))}),
+            ),
+            (
+                "boiler_run",
+                serde_json::json!({"run_id": "r3", "patch": [{"old": "false", "new": "echo patched"}]}),
+            ),
+            (
+                "boiler_run",
+                serde_json::json!({"lang": "sh", "code": "cat a.txt",
+                    "edits": [{"path": "a.txt", "old": "one", "new": "two"}]}),
+            ),
+            (
+                "boiler_run",
+                serde_json::json!({"lang": "sh", "code": "ls", "read_only": true}),
+            ),
+            (
+                "boiler_run",
+                serde_json::json!({"lang": "sh", "timeout_secs": 1,
+                    "code": "echo first; (sleep 3; touch late) & sleep 47; echo no"}),
+            ),
+            (
+                "boiler_run",
+                serde_json::json!({"lang": "python", "code": "import sys; print(repr(sys.stdin.read()))"}),
+            ),
+            (
+                "boiler_run",
+                serde_json::json!({"lang": "sh", "code": "sleep 47 & echo up", "timeout_secs": 1}),
+            ),
+            // `run_id` remembers the language, also when the edits did not match.
+            (
+                "boiler_run",
+                serde_json::json!({"lang": "sh", "code": "cat a.txt",
+                    "edits": [{"path": "a.txt", "old": "nope", "new": "three"}]}),
+            ),
+            (
+                "boiler_run",
+                serde_json::json!({"run_id": "r9",
+                    "edits": [{"path": "a.txt", "old": "two", "new": "three"}]}),
+            ),
+        ],
+    );
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    assert!(!dir.path().join("late").exists(), "a child kept running");
+    let text = |i: usize| result_text(&got[i]);
+    let failed = |i: usize| got[i]["isError"] == true;
+    assert!(text(0).contains("## a \"# x y in"), "{}", text(0));
+    assert!(text(0).contains("[boiler lang=sh exit=0"), "{}", text(0));
+    assert!(text(1).starts_with("done") && !failed(1), "{}", text(1));
+    assert!(failed(2) && text(2).contains("exit=1"), "{}", text(2));
+    assert!(text(3).contains("patched"), "{}", text(3));
+    assert!(
+        text(4).contains("[edited a.txt (1)]") && text(4).contains("two"),
+        "{}",
+        text(4)
+    );
+    assert!(
+        failed(5) && text(5).contains("not supported"),
+        "{}",
+        text(5)
+    );
+    assert!(failed(6) && text(6).contains("timed out"), "{}", text(6));
+    assert!(text(6).contains("first"), "{}", text(6));
+    assert!(text(7).contains("''"), "{}", text(7));
+    // A process in the background with the output open does not block the server.
+    assert!(failed(8) && text(8).contains("up"), "{}", text(8));
+    assert!(text(8).contains("timed out"), "{}", text(8));
+    assert!(failed(9) && text(9).contains("run_id=r9"), "{}", text(9));
+    assert!(
+        text(10).contains("three") && text(10).contains("lang=sh"),
+        "{}",
+        text(10)
+    );
+}

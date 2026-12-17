@@ -319,7 +319,7 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
         category: "File, Repo & Mmap",
         name: "walk_files",
         signature: "walk_files(dir, exts: &[&str]) -> Vec<PathBuf>",
-        summary: "Walk a directory recursively and filter files by suffix.",
+        summary: "Walk a directory recursively and filter files by suffix. Prints one line to stderr when it cannot read a folder.",
         example: r#"let logs = walk_files("storage/logs", &[".log"]);"#,
     },
     DocEntry {

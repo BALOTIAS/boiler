@@ -467,7 +467,7 @@ write_json(".boiler_cache/bundle_audit.json", &amp;json!({
 
             <div role="tabpanel" id="panel-heal" aria-labelledby="tab-heal" hidden="until-found">
               <div class="panel-inner">
-                <p class="panel-summary">Common compile errors such as a missing import, a missing <code>mut</code>, or a missing <code>?</code> heal automatically. For a misspelled name Boiler prints a hint. <code>--read-only</code>, <code>--dry-run</code>, and <code>--no-net</code> confine a Rust script and every process it starts with the OS sandbox on macOS and Linux, and with source and helper checks on Windows. Python runs do not take these flags.</p>
+                <p class="panel-summary">Common compile errors such as a missing import, a missing <code>mut</code>, or a missing or extra <code>?</code> heal automatically. For a misspelled name Boiler prints a hint. <code>--read-only</code>, <code>--dry-run</code>, and <code>--no-net</code> confine a Rust script and every process it starts with the OS sandbox on macOS and Linux, and with source and helper checks on Windows. Python and shell runs do not take these flags.</p>
                 <div class="code-wrap">
                   <div class="code-topbar">
                     <span>messy_first_draft.boiler.rs</span>

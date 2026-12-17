@@ -85,6 +85,20 @@ pub fn collect_heuristic_fixes(
                     });
                 }
             }
+            "E0277" if message.contains("`?` operator can only be applied to values") => {
+                // `walk_repo(..)?`: the helper cannot fail, so there is nothing to unwrap.
+                if tried_plain_data(&val) {
+                    for &(_, end, _) in &primary_spans {
+                        if current_code[..end].ends_with('?') {
+                            fixes.push(FixSpan {
+                                byte_start: end - 1,
+                                byte_end: end,
+                                replacement: String::new(),
+                            });
+                        }
+                    }
+                }
+            }
             "E0277" => {
                 if message_mentions_anyhow_dyn_error(&val, message)
                     || ["std::string::String", "&str"].iter().any(|ty| {
@@ -638,6 +652,36 @@ fn any_child_mentions(val: &Value, needle: &str) -> bool {
         }
     }
     false
+}
+
+/// Whether a wrong `?` follows plain data. A future or a thread handle needs `.await` or
+/// `.join()` there: without the `?` it would compile and not wait.
+fn tried_plain_data(val: &Value) -> bool {
+    const PLAIN: [&str; 12] = [
+        "Vec<",
+        "HashMap<",
+        "BTreeMap<",
+        "HashSet<",
+        "BTreeSet<",
+        "String",
+        "&str",
+        "PathBuf",
+        "bool",
+        "usize",
+        "f64",
+        "()",
+    ];
+    let children = val.get("children").and_then(|c| c.as_array());
+    children.into_iter().flatten().any(|child| {
+        let text = child.get("message").and_then(|m| m.as_str()).unwrap_or("");
+        text.split_once("`Try` is not implemented for `")
+            .map(|(_, ty)| strip_paths(ty))
+            .is_some_and(|ty| {
+                PLAIN.iter().any(|p| ty.starts_with(p))
+                    && !ty.contains("Future")
+                    && !ty.contains("Handle")
+            })
+    })
 }
 
 fn message_mentions_anyhow_dyn_error(val: &Value, message: &str) -> bool {

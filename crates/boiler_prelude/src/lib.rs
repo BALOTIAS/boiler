@@ -628,26 +628,79 @@ fn walk_dir(dir: impl AsRef<Path>) -> WalkDir {
     WalkDir::new(dir).max_open(10)
 }
 
+/// Counts what a walk cannot read, for one line on stderr: a result with files missing must not
+/// look complete. A path that does not exist is no such case.
+struct Unread {
+    helper: &'static str,
+    count: usize,
+    first: String,
+}
+
+impl Unread {
+    fn new(helper: &'static str) -> Self {
+        Self {
+            helper,
+            count: 0,
+            first: String::new(),
+        }
+    }
+
+    fn keep<T, E: std::fmt::Display>(
+        &mut self,
+        entry: std::result::Result<T, E>,
+        io: fn(&E) -> Option<&std::io::Error>,
+    ) -> Option<T> {
+        match entry {
+            Ok(e) => Some(e),
+            Err(e) => {
+                if io(&e).is_none_or(|e| e.kind() != std::io::ErrorKind::NotFound) {
+                    if self.count == 0 {
+                        self.first = e.to_string();
+                    }
+                    self.count += 1;
+                }
+                None
+            }
+        }
+    }
+
+    fn print(self) {
+        if self.count > 0 {
+            eprintln!(
+                "boiler: {} skipped {} path(s) that it cannot read, first: {}",
+                self.helper, self.count, self.first
+            );
+        }
+    }
+}
+
 /// Walk a directory recursively and collect files matching any extension (or all files if `exts` is empty).
+/// Prints one line to stderr when it cannot read a folder.
 pub fn walk_files(dir: impl AsRef<Path>, exts: &[&str]) -> Vec<PathBuf> {
-    walk_dir(dir)
+    let mut unread = Unread::new("walk_files");
+    let files = walk_dir(dir)
         .into_iter()
-        .filter_map(|e| e.ok())
+        .filter_map(|e| unread.keep(e, walkdir::Error::io_error))
         .filter(|e| e.file_type().is_file())
         .map(|e| e.into_path())
         .filter(|p| matches_exts(p, exts))
-        .collect()
+        .collect();
+    unread.print();
+    files
 }
 
 /// Walk a repository respecting `.gitignore`, `.ignore`, and hidden rules, filtering by optional extensions.
 pub fn walk_repo(dir: impl AsRef<Path>, exts: &[&str]) -> Vec<PathBuf> {
-    ignore::WalkBuilder::new(dir.as_ref())
+    let mut unread = Unread::new("walk_repo");
+    let files = ignore::WalkBuilder::new(dir.as_ref())
         .build()
-        .filter_map(|e| e.ok())
+        .filter_map(|e| unread.keep(e, ignore::Error::io_error))
         .filter(|e| e.file_type().map(|t| t.is_file()).unwrap_or(false))
         .map(|e| e.into_path())
         .filter(|p| matches_exts(p, exts))
-        .collect()
+        .collect();
+    unread.print();
+    files
 }
 
 /// Async HTTP GET returning UTF-8 response body (checks HTTP error status).
@@ -1998,7 +2051,9 @@ pub fn glob_files(pattern: &str) -> Result<Vec<PathBuf>> {
 
     let strip_dot_slash = !pattern.starts_with("./") && !Path::new(pattern).is_absolute();
     let mut hits = Vec::new();
-    for entry in walk_dir(root_str).into_iter().filter_map(|e| e.ok()) {
+    let mut unread = Unread::new("glob_files");
+    let walk = walk_dir(root_str).into_iter();
+    for entry in walk.filter_map(|e| unread.keep(e, walkdir::Error::io_error)) {
         if !entry.file_type().is_file() {
             continue;
         }
@@ -2012,6 +2067,7 @@ pub fn glob_files(pattern: &str) -> Result<Vec<PathBuf>> {
             hits.push(candidate.to_path_buf());
         }
     }
+    unread.print();
     hits.sort();
     Ok(hits)
 }

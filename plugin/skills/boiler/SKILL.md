@@ -15,7 +15,7 @@ description: Use `boiler` (`boil` / `bl`) instead of writing python3/node/bash s
 
 ## Rust scripts (`boiler_run` / `boiler`)
 
-Write statements: `?` and `.await` work, `println!` is the output, and helper `fn`s may be declared among them. `fn main` is optional: a whole program with its own `fn main` gets the same prelude in scope. Helpers shown with `?` return `Result`: keep the `?` (`read(p)?`, not `read(p)`). Paths may be `&str` or `PathBuf` (`read(&p)?` for a `glob_files` entry). Keep `release: false` (default) unless input is over 50 MB.
+Write statements: `?` and `.await` work, `println!` is the output, and helper `fn`s may be declared among them. `fn main` is optional: a whole program with its own `fn main` gets the same prelude in scope. Helpers shown with `?` return `Result`: keep the `?` (`read(p)?`, not `read(p)`). Helpers shown without it take none (`walk_repo(dir, &[".rs"])`). Paths may be `&str` or `PathBuf` (`read(&p)?` for a `glob_files` entry). Keep `release: false` (default) unless input is over 50 MB.
 
 In scope without paths: `json!`, `Value`, `Regex`, `Result`, `anyhow!`, `bail!`, `ensure!`, `Context`, `Decimal`, `BTreeMap`, `BTreeSet`, `HashMap`, `HashSet`, `IndexMap`, `IndexSet`, `VecDeque`, `Path`, `PathBuf`, `fs`, `Serialize`, `Deserialize`, `Utc`, `DateTime`, `Url`, `Itertools`, rayon (`par_iter`, `par_lines`), `AHashMap`. Every bundled crate by path (`toml_edit::`, `csv::`, `chrono::`, `serde_json::`, `petgraph::`, `bstr::`).
 
@@ -105,7 +105,21 @@ renamed($1)
 >>>>>>> REPLACE
 ```
 
-A block without a path line uses the file of the block before it. An empty new part removes whole lines. If the text itself has a line of seven `=`, write all three markers of that block longer, with the same length.
+A block without a path line uses the file of the block before it. An empty new part removes whole lines. To delete from one marker to another, use a regex that starts and ends with them; `\n` at the end also takes the line break:
+
+```
+src/app.js
+<<<<<<< SEARCH regex
+(?s)    // old block start.*?// old block end\n
+=======
+>>>>>>> REPLACE
+```
+
+When some edits do not match, no file changes and boiler keeps the edits and the `code`. Send the `run_id` of the error with only the edits it names, corrected and in the same order. When the result says that the edits are written and only the code failed, repeat with `run_id` and without the edits.
+
+Merge conflicts need no regex: `resolve_conflicts(p, |ours, theirs| ...)?` calls the closure for each conflict block and writes the text it returns. Keep both sides with `format!("{ours}{theirs}")`, or decide by the text of each side.
+
+If the text itself has a line of seven `=`, write all three markers of that block longer, with the same length.
 
 `sh`, `sh_strict`, `checks` and `mutate` (one run of the command per edit, plus one) wait as long as the run's `timeout_secs` (default 30): raise it for a slow command. A subagent does not use boiler unless its brief says so; paste this line into the brief: "Use the boiler MCP tools (`boiler_run`, `boiler_mem`) for scripts, file edits and data questions, not python3, node or jq."
 
@@ -141,8 +155,9 @@ boiler exec -- cargo test      # compact noisy CLI output when rtk is not instal
 
 ## More
 
-- Safety modes: pass `read_only: true`, `dry_run: true`, or `no_net: true` on `boiler_run` (or `--read-only` / `--dry-run` / `--no-net` on `boiler run`). Rust only (refused with Python). OS-sandboxed on macOS and Linux, including child processes; source and helper checks on Windows. A run is refused if the sandbox cannot be applied; `BOILER_RAILS=static` falls back to checks only.
+- Safety modes: pass `read_only: true`, `dry_run: true`, or `no_net: true` on `boiler_run` (or `--read-only` / `--dry-run` / `--no-net` on `boiler run`). Rust only (refused with Python and shell). OS-sandboxed on macOS and Linux, including child processes; source and helper checks on Windows. A run is refused if the sandbox cannot be applied; `BOILER_RAILS=static` falls back to checks only.
 - Saved plates & starter bundles (`plate` primary, `tool` alias): `boiler_plate(action="search", query=...)`; `boiler_run(save_as="name")` saves one; `boiler plate install <bundle>` installs `starter`, `repo`, `ops`, `data`, `security`, or `web`. A workspace's own plates become `boiler_user_*` tools, and its project upstreams and packs are used, only after a person runs `boiler trust` there; `boiler_plate(action="run")` works either way.
 - Named memory sessions: `boiler mem --session <name> ...` isolates SQLite/KV state across workflows (`boiler mem sessions` lists them).
 - Python only for PyPI/ML: `boiler_run(lang="python", py_packages=["numpy"])` or `boiler --py --with numpy`.
+- Shell script with quotes or `#`: `boiler_run(lang="sh", code=...)` takes the text as it is, with no Rust string around it. It runs in `bash` with `pipefail`; `args` are `$1`, `$2`. To leave a process running, redirect its output (`cmd >/dev/null 2>&1 &`), or the run waits for it until the time limit and stops it.
 - Full list (74 crates, 190 helpers), packs, and `mcp_call`: [references/helpers.md](references/helpers.md).

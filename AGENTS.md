@@ -34,6 +34,7 @@ Every change that a user can see must also be on the landing page, in the same c
 2. **Run full tests:** Run `cargo test -p boiler_prelude` and `cargo test -p boiler_cli`, plus `cargo fmt --all -- --check` and `cargo clippy -p boiler_cli -p boiler_worker --all-targets -- -D warnings`.
 3. **Run health check:** Run `./target/release/boiler doctor` (`11/11` checks passing) and confirm `boiler`, `boil`, and `bl` binaries work cleanly.
 4. **Verify the landing page:** Run `./target/release/boiler plate sync-audit`. If `landing/` changed, also run `./target/release/boiler plate bundle-landing` and confirm `ok: true` (the last output line is a one-line summary; a run no longer changes the tracked plate file).
+5. **Release (only when the user asks for one):** Run `./target/release/boiler plate release-prep X.Y.Z --apply`, run this gate, commit and push `main`. Then run `./target/release/boiler plate release-tag X.Y.Z --apply --timeout 7500`. It waits for CI, pushes the tag, and waits for the release. The release is done only when its last line starts with `released`.
 
 ## 4. Architecture Guardrails
 

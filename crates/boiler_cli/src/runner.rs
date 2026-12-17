@@ -11,6 +11,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
@@ -1389,6 +1390,16 @@ fn restore_mutation(journal: &Path) -> Option<String> {
     Some(format!("restored {path} after `mutate`"))
 }
 
+/// Stop the process group that `pid` leads. Without such a group this does nothing.
+fn kill_group(pid: u32) {
+    #[cfg(unix)]
+    unsafe {
+        libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
+    }
+    #[cfg(not(unix))]
+    let _ = pid;
+}
+
 fn wait_with_timeout(mut child: Child, timeout_secs: u64) -> Result<(i32, bool)> {
     if timeout_secs == 0 {
         let status = child.wait()?;
@@ -1406,13 +1417,10 @@ fn wait_with_timeout(mut child: Child, timeout_secs: u64) -> Result<(i32, bool)>
             Ok((status.code().unwrap_or(1), false))
         }
         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            kill_group(pid);
             #[cfg(unix)]
             unsafe {
                 libc::kill(pid as libc::pid_t, libc::SIGKILL);
-            }
-            #[cfg(not(unix))]
-            {
-                let _ = pid;
             }
             let _ = waiter.join();
             Ok((124, true))
@@ -2077,7 +2085,6 @@ pub fn run_python_snippet(
     stdin_data: Option<Vec<u8>>,
     capture_output: bool,
 ) -> Result<RunResult> {
-    let total_start = Instant::now();
     let mut cmd = if packages.is_empty() {
         let mut c = Command::new("python3");
         if is_inline {
@@ -2108,45 +2115,124 @@ pub fn run_python_snippet(
         c
     };
 
-    cmd.args(pass_args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    cmd.args(pass_args);
+    run_foreign(cmd, timeout_secs, max_output, stdin_data, capture_output)
+}
+
+/// Run a shell script with `bash` (or `sh` where there is none) and `pipefail`, so a failing part
+/// of a pipeline is not hidden. `$1`... are `pass_args`.
+pub fn run_shell_snippet(
+    code: &str,
+    pass_args: &[String],
+    timeout_secs: u64,
+    max_output: usize,
+    stdin_data: Option<Vec<u8>>,
+) -> Result<RunResult> {
+    let has_bash = Command::new("bash")
+        .args(["-c", "exit 0"])
+        .stdin(Stdio::null())
+        .output()
+        .is_ok_and(|o| o.status.success());
+    let mut cmd = if has_bash {
+        let mut c = Command::new("bash");
+        c.args(["-o", "pipefail", "-c", code, "bash"]);
+        c
+    } else {
+        let mut c = Command::new("sh");
+        let pipefail = "(set -o pipefail) 2>/dev/null && set -o pipefail";
+        c.args(["-c", &format!("{pipefail}\n{code}"), "sh"]);
+        c
+    };
+    cmd.args(pass_args);
+    run_foreign(cmd, timeout_secs, max_output, stdin_data, true)
+}
+
+/// Read `pipe` in a thread. The receiver gets a message at the end of the stream; the buffer
+/// has what was read so far also when a background process keeps the pipe open.
+pub fn read_in_background(
+    mut pipe: impl Read + Send + 'static,
+) -> (
+    Arc<Mutex<Vec<u8>>>,
+    std::sync::mpsc::Receiver<std::io::Result<()>>,
+) {
+    let buf = Arc::new(Mutex::new(Vec::new()));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let shared = Arc::clone(&buf);
+    thread::spawn(move || {
+        let mut chunk = [0u8; 65_536];
+        let end = loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) => break Ok(()),
+                Ok(n) => shared.lock().unwrap().extend_from_slice(&chunk[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => break Err(e),
+            }
+        };
+        let _ = tx.send(end);
+    });
+    (buf, rx)
+}
+
+/// Run a Python or shell command with a time limit. The limit also covers processes that the
+/// script leaves in the background with its output open.
+fn run_foreign(
+    mut cmd: Command,
+    timeout_secs: u64,
+    max_output: usize,
+    stdin_data: Option<Vec<u8>>,
+    capture_output: bool,
+) -> Result<RunResult> {
+    let total_start = Instant::now();
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     if stdin_data.is_some() {
         cmd.stdin(Stdio::piped());
+    } else if capture_output {
+        // The MCP server reads its messages from stdin: a script must not take them.
+        cmd.stdin(Stdio::null());
+    }
+    #[cfg(unix)]
+    if capture_output {
+        // A group of its own, so the time limit reaches the children too.
+        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     }
 
     let exec_start = Instant::now();
-    let mut child = cmd.spawn().context("failed to spawn Python / uv runner")?;
+    let program = cmd.get_program().to_string_lossy().into_owned();
+    let mut child = cmd
+        .spawn()
+        .with_context(|| format!("failed to start `{program}`"))?;
+    let pid = child.id();
 
-    let t_in = if let Some(bytes) = stdin_data {
-        child.stdin.take().map(|mut pipe| {
-            thread::spawn(move || {
-                let _ = pipe.write_all(&bytes);
-            })
-        })
-    } else {
-        None
-    };
-
-    let mut out_pipe = child.stdout.take().context("missing stdout pipe")?;
-    let mut err_pipe = child.stderr.take().context("missing stderr pipe")?;
-    let t_out = thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = out_pipe.read_to_end(&mut buf);
-        buf
-    });
-    let t_err = thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = err_pipe.read_to_end(&mut buf);
-        buf
-    });
-
-    let (code, timed_out) = wait_with_timeout(child, timeout_secs)?;
-    if let Some(h) = t_in {
-        let _ = h.join();
+    if let (Some(bytes), Some(mut pipe)) = (stdin_data, child.stdin.take()) {
+        thread::spawn(move || {
+            let _ = pipe.write_all(&bytes);
+        });
     }
-    let out_bytes = truncate_and_save(&t_out.join().unwrap_or_default(), max_output);
-    let err_bytes = truncate_and_save(&t_err.join().unwrap_or_default(), max_output);
+    let (out_buf, out_end) =
+        read_in_background(child.stdout.take().context("missing stdout pipe")?);
+    let (err_buf, err_end) =
+        read_in_background(child.stderr.take().context("missing stderr pipe")?);
+
+    let (mut code, mut timed_out) = wait_with_timeout(child, timeout_secs)?;
+    for end in [&out_end, &err_end] {
+        if timeout_secs == 0 {
+            let _ = end.recv();
+            continue;
+        }
+        let left = Duration::from_secs(timeout_secs).saturating_sub(exec_start.elapsed());
+        // After a kill the pipes close at once, unless a process left the group.
+        let left = left.max(Duration::from_millis(500));
+        if matches!(
+            end.recv_timeout(left),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        ) {
+            kill_group(pid);
+            let _ = end.recv_timeout(Duration::from_millis(500));
+            (code, timed_out) = (124, true);
+        }
+    }
+    let out_bytes = truncate_and_save(&out_buf.lock().unwrap(), max_output);
+    let err_bytes = truncate_and_save(&err_buf.lock().unwrap(), max_output);
     let exec_ms = exec_start.elapsed().as_secs_f64() * 1000.0;
     let total_ms = total_start.elapsed().as_secs_f64() * 1000.0;
 

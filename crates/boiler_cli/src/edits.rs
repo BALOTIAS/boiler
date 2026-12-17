@@ -150,7 +150,7 @@ pub fn cmd_edit(args: &[String]) -> AnyResult<()> {
         }
     };
     let note = parse_blocks(&text)
-        .and_then(|edits| apply_file_edits(&edits, dry_run))
+        .and_then(|edits| apply_file_edits(&edits, dry_run).map_err(|e| e.text))
         .map_err(|e| match source.filter(|s| *s != "-") {
             None if !text.trim().is_empty() => anyhow!("{e}{}", keep_stdin(&text)),
             _ => anyhow!(e),
@@ -366,31 +366,43 @@ fn apply_edit<'a>(
     Ok(())
 }
 
+/// Why the edits were not written.
+#[derive(Debug)]
+pub struct EditError {
+    pub text: String,
+    /// The positions of the edits that do not apply, from 0. Empty for a failed write.
+    pub failed: Vec<usize>,
+}
+
 /// Apply the edits: all of them, or none. Returns a line that names the files; an error names
 /// every edit that does not apply.
-pub fn apply_file_edits(edits: &[Value], dry_run: bool) -> Result<String, String> {
+pub fn apply_file_edits(edits: &[Value], dry_run: bool) -> Result<String, EditError> {
     let mut files: Vec<(&str, String, usize)> = Vec::new();
-    let mut failed: Vec<String> = edits
+    let (positions, mut failed): (Vec<usize>, Vec<String>) = edits
         .iter()
         .enumerate()
-        .filter_map(|(i, e)| apply_edit(e, i + 1, &mut files).err())
-        .collect();
+        .filter_map(|(i, e)| Some((i, apply_edit(e, i + 1, &mut files).err()?)))
+        .unzip();
     if !failed.is_empty() {
         let more = failed.len().saturating_sub(10);
         if more > 0 {
             failed.truncate(10);
             failed.push(format!("{more} more edits failed."));
         }
-        return Err(format!("{}\nNo file was changed.", failed.join("\n")));
+        return Err(EditError {
+            text: format!("{}\nNo file was changed.", failed.join("\n")),
+            failed: positions,
+        });
     }
     let mut done = Vec::new();
     for (path, text, count) in &files {
         if !dry_run {
-            std::fs::write(path, text).map_err(|e| {
-                format!(
+            std::fs::write(path, text).map_err(|e| EditError {
+                text: format!(
                     "cannot write {path}: {e}. Written before: {}",
                     done.join(", ")
-                )
+                ),
+                failed: Vec::new(),
             })?;
         }
         done.push(format!("{path} ({count})"));
@@ -412,7 +424,7 @@ mod tests {
         for e in &mut edits {
             e["path"] = json!(file.to_str().unwrap());
         }
-        let res = apply_file_edits(&edits, false);
+        let res = apply_file_edits(&edits, false).map_err(|e| e.text);
         let after = std::fs::read_to_string(&file).unwrap();
         std::fs::remove_file(&file).unwrap();
         if res.is_err() {

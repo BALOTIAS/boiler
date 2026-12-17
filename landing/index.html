@@ -467,7 +467,7 @@ write_json(".boiler_cache/bundle_audit.json", &amp;json!({
 
             <div role="tabpanel" id="panel-heal" aria-labelledby="tab-heal" hidden="until-found">
               <div class="panel-inner">
-                <p class="panel-summary">Common compile errors such as a missing import, a missing <code>mut</code>, or a missing <code>?</code> heal automatically. For a misspelled name Boiler prints a hint. <code>--read-only</code>, <code>--dry-run</code>, and <code>--no-net</code> confine a Rust script and every process it starts with the OS sandbox on macOS and Linux, and with source and helper checks on Windows. Python runs do not take these flags.</p>
+                <p class="panel-summary">Common compile errors such as a missing import, a missing <code>mut</code>, or a missing or extra <code>?</code> heal automatically. For a misspelled name Boiler prints a hint. <code>--read-only</code>, <code>--dry-run</code>, and <code>--no-net</code> confine a Rust script and every process it starts with the OS sandbox on macOS and Linux, and with source and helper checks on Windows. Python and shell runs do not take these flags.</p>
                 <div class="code-wrap">
                   <div class="code-topbar">
                     <span>messy_first_draft.boiler.rs</span>
@@ -1211,7 +1211,7 @@ boiler run &lt;script | - | -e code&gt; [options] [args...]</code></pre>
                   <div><dt><code>--read-only</code></dt><dd>Block every write to disk, also by programs the script starts.</dd></div>
                   <div><dt><code>--dry-run</code></dt><dd>Show what the script would write as a diff, and write nothing.</dd></div>
                   <div><dt><code>--no-net</code></dt><dd>Block network access.</dd></div>
-                  <div><dt><code>--timeout &lt;seconds&gt;</code></dt><dd>Stop the script after this time. Default: 30.</dd></div>
+                  <div><dt><code>--timeout &lt;seconds&gt;</code></dt><dd>Stop the script after this time. Default: 30. A time that you set also limits the wait for piped input.</dd></div>
                   <div><dt><code>--max-output &lt;bytes&gt;</code></dt><dd>Cut longer output and save the full text. Default: no limit.</dd></div>
                   <div><dt><code>--release</code></dt><dd>Optimize with <code>-O3</code>. Worth it for more than about 50 MB of data.</dd></div>
                   <div><dt><code>--pack &lt;name&gt;</code></dt><dd>Use a helper or crate pack. Repeat it for more packs.</dd></div>
@@ -1286,7 +1286,7 @@ boiler run &lt;script | - | -e code&gt; [options] [args...]</code></pre>
                   <div><dt><code>blocks.txt | -</code></dt><dd>File with the blocks. Without it, boiler reads stdin, and keeps that text in a file when a block fails.</dd></div>
                   <div><dt><code>--dry-run</code></dt><dd>Say which files would change, and write nothing.</dd></div>
                   <div><dt><code>path line</code></dt><dd>Write the file path on the line before a block. Later blocks without a path use the same file.</dd></div>
-                  <div><dt><code>SEARCH regex</code></dt><dd>Read the old text as a regular expression. The new text can use $1.</dd></div>
+                  <div><dt><code>SEARCH regex</code></dt><dd>Read the old text as a regular expression. The new text can use $1. (?s)start.*?end finds everything from one marker to another.</dd></div>
                   <div><dt><code>SEARCH count=&lt;n&gt;</code></dt><dd>Number of matches that the old text must have. Default: 1.</dd></div>
                 </dl>
                 <p class="ref-label">Example</p>

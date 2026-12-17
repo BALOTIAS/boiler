@@ -69,6 +69,40 @@ fn load_snippet_source(
     }
 }
 
+/// Read piped input to its end, and how long that took. After 2 seconds a line on stderr says what
+/// boiler waits for: the shell of an assistant can leave the input open forever. Ends the process
+/// with exit code 124 after `limit` seconds.
+#[cfg(unix)]
+fn read_piped_stdin(limit: Option<u64>) -> Result<(Vec<u8>, std::time::Duration)> {
+    use std::sync::mpsc::RecvTimeoutError::Timeout;
+    use std::time::{Duration, Instant};
+    let start = Instant::now();
+    let (buf, rx) = runner::read_in_background(std::io::stdin());
+    let limit = limit.map(Duration::from_secs);
+    let quiet = Duration::from_secs(2);
+    let mut end = rx.recv_timeout(limit.map_or(quiet, |l| l.min(quiet)));
+    if matches!(end, Err(Timeout)) {
+        eprintln!(
+            "boiler: the script mentions `stdin`, so boiler waits for the end of its piped input. If it needs none, add `</dev/null`."
+        );
+        end = match limit {
+            Some(limit) => rx.recv_timeout(limit.saturating_sub(start.elapsed())),
+            None => rx.recv().map_err(Into::into),
+        };
+    }
+    if let (Err(Timeout), Some(limit)) = (&end, limit) {
+        eprintln!(
+            "{}: the input is still open, so the script did not start",
+            runner::timeout_message(limit.as_secs())
+        );
+        std::process::exit(124);
+    }
+    end.context("failed to read piped stdin")?
+        .context("failed to read piped stdin")?;
+    let input = std::mem::take(&mut *buf.lock().unwrap());
+    Ok((input, start.elapsed()))
+}
+
 fn cmd_run(args: &[String]) -> Result<()> {
     let mut snippet_path: Option<String> = None;
     let mut inline_code: Option<String> = None;
@@ -77,6 +111,7 @@ fn cmd_run(args: &[String]) -> Result<()> {
     let mut auto_heal = true;
     let mut timing = false;
     let mut timeout_secs = DEFAULT_TIMEOUT_SECS;
+    let mut timeout_given = false;
     let mut max_output: usize = 0;
     let mut save_as: Option<String> = None;
     let mut save_scope: Option<ToolScope> = None;
@@ -136,6 +171,7 @@ fn cmd_run(args: &[String]) -> Result<()> {
                 bail!("missing seconds after --timeout");
             }
             timeout_secs = args[i].parse().context("invalid --timeout seconds")?;
+            timeout_given = true;
         } else if a == "--max-output" {
             i += 1;
             if i >= args.len() {
@@ -292,11 +328,14 @@ fn cmd_run(args: &[String]) -> Result<()> {
             || packs::packs_may_read_stdin(&packs, &raw_code);
         #[cfg(unix)]
         if !is_dash_source && may_read_stdin && unsafe { libc::isatty(0) == 0 } {
-            let mut buf = Vec::new();
-            std::io::stdin()
-                .read_to_end(&mut buf)
-                .context("failed to read piped stdin")?;
-            piped_stdin = Some(buf);
+            // Only a limit that the user set counts here: `cargo test | boiler run x.rs` can
+            // take longer than the default one.
+            let limit = (timeout_given && timeout_secs > 0).then_some(timeout_secs);
+            let (input, waited) = read_piped_stdin(limit)?;
+            piped_stdin = Some(input);
+            if limit.is_some() {
+                timeout_secs = timeout_secs.saturating_sub(waited.as_secs()).max(1);
+            }
         }
         let extra_env: Vec<(String, String)> = env::vars()
             .filter(|(k, _)| {
@@ -307,6 +346,9 @@ fn cmd_run(args: &[String]) -> Result<()> {
         let mut daemon_worker = worker::WarmWorker::daemon(sock_path);
         #[cfg(not(unix))]
         let mut daemon_worker = worker::WarmWorker::new();
+
+        #[cfg(not(unix))]
+        let _ = timeout_given;
 
         match run_snippet_warm(
             RunOptions {

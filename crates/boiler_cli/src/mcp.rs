@@ -431,6 +431,7 @@ fn apply_run_patches(mut src: String, patches: &[Value]) -> Result<String, Strin
 /// `boiler_run` sources by run id in `.boiler_cache/runs/r<N>.rs` (the session dir's cache, so one
 /// store per workspace), so a `run_id` outlives the MCP server that issued it.
 mod run_store {
+    use serde_json::{json, Value};
     use std::fs;
     use std::path::PathBuf;
 
@@ -460,6 +461,30 @@ mod run_store {
     /// `r<N>.ok` marks a run whose stored source exited 0.
     fn ok_marker(n: u64) -> PathBuf {
         dir().join(format!("r{n}.ok"))
+    }
+
+    /// `r<N>.edits.json`: the edits of a call in which some did not apply.
+    fn edits_file(n: u64) -> PathBuf {
+        dir().join(format!("r{n}.edits.json"))
+    }
+
+    /// Keep the edits of run `id` and the positions (from 0) of those that did not apply.
+    pub fn save_edits(id: &str, edits: &[Value], failed: &[usize]) -> Option<()> {
+        let kept = json!({"edits": edits, "failed": failed});
+        fs::write(edits_file(num(id)?), kept.to_string()).ok()
+    }
+
+    pub fn load_edits(id: &str) -> Option<(Vec<Value>, Vec<usize>)> {
+        let text = fs::read_to_string(edits_file(num(id)?)).ok()?;
+        let mut kept: Value = serde_json::from_str(&text).ok()?;
+        let failed = serde_json::from_value(kept["failed"].take()).ok()?;
+        Some((serde_json::from_value(kept["edits"].take()).ok()?, failed))
+    }
+
+    pub fn remove_edits(id: &str) {
+        if let Some(n) = num(id) {
+            let _ = fs::remove_file(edits_file(n));
+        }
     }
 
     pub fn mark_ok(id: &str) {
@@ -496,6 +521,7 @@ mod run_store {
         for stale in &ids[..ids.len().saturating_sub(KEEP - 1)] {
             let _ = fs::remove_file(dir().join(format!("r{stale}.rs")));
             let _ = fs::remove_file(ok_marker(*stale));
+            let _ = fs::remove_file(edits_file(*stale));
         }
         let mut n = ids.last().copied().unwrap_or(0) + 1;
         loop {
@@ -579,7 +605,16 @@ fn repeated_helper_note(code: &str, run_id: &str) -> Option<String> {
     ))
 }
 
-fn handle_boiler_run(args: &Value, ctx: Option<&mut SessionContext>) -> (Value, bool) {
+/// How to repeat a call in which some edits did not apply.
+fn repeat_edits_note(id: &str, failed: &[usize]) -> String {
+    let which: Vec<String> = failed.iter().map(|i| (i + 1).to_string()).collect();
+    format!(
+        "[boiler run_id={id}] The edits and the code are kept. Send run_id=\"{id}\" with only edits {}, corrected and in this order.",
+        which.join(", ")
+    )
+}
+
+fn handle_boiler_run(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Value, bool) {
     let flag = |k: &str| args.get(k).and_then(|v| v.as_bool()) == Some(true);
     let mut edits = match args.get("edits") {
         Some(Value::Array(edits)) => edits.clone(),
@@ -592,6 +627,31 @@ fn handle_boiler_run(args: &Value, ctx: Option<&mut SessionContext>) -> (Value, 
             Err(e) => return (tool_text_result(e, true), false),
         }
     }
+    let str_arg = |k: &str| {
+        args.get(k)
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    let run_id = str_arg("run_id");
+    let kept = run_id.and_then(|id| Some((id, run_store::load_edits(id)?)));
+    if let Some((id, (mut all, failed))) = kept {
+        // All edits again is fine too.
+        if edits.len() != all.len() {
+            if edits.len() != failed.len() {
+                let text = format!(
+                    "{} edits are missing, so nothing ran and no file was changed.\n{}",
+                    failed.len(),
+                    repeat_edits_note(id, &failed)
+                );
+                return (tool_text_result(text, true), false);
+            }
+            for (at, edit) in failed.into_iter().zip(edits) {
+                all[at] = edit;
+            }
+            edits = all;
+        }
+    }
     if edits.is_empty() {
         return run_script(args, ctx);
     }
@@ -601,19 +661,42 @@ fn handle_boiler_run(args: &Value, ctx: Option<&mut SessionContext>) -> (Value, 
     }
     let note = match apply_file_edits(&edits, flag("dry_run")) {
         Ok(note) => note,
-        Err(e) => return (tool_text_result(e, true), false),
+        Err(e) => {
+            let mut text = e.text;
+            let id = run_id.map(str::to_string).or_else(|| {
+                let c = ctx.as_deref_mut()?;
+                let code = str_arg("code").unwrap_or("");
+                c.next_run_id = run_store::alloc(code)?;
+                Some(format!("r{}", c.next_run_id))
+            });
+            if let Some(id) = id.filter(|_| !e.failed.is_empty()) {
+                if let (Some(id), Some(code)) = (run_id, str_arg("code")) {
+                    run_store::save(id, code);
+                }
+                if run_store::save_edits(&id, &edits, &e.failed).is_some() {
+                    text = format!("{text}\n{}", repeat_edits_note(&id, &e.failed));
+                }
+            }
+            return (tool_text_result(text, true), false);
+        }
     };
-    let has = |k: &str| {
-        args.get(k)
-            .and_then(|v| v.as_str())
-            .is_some_and(|s| !s.trim().is_empty())
-    };
-    if !has("code") && !has("run_id") {
+    if let Some(id) = run_id.filter(|_| !flag("dry_run")) {
+        run_store::remove_edits(id);
+    }
+    // A kept call without code has an empty script.
+    let no_code =
+        || run_id.is_none_or(|id| run_store::load(id).is_some_and(|c| c.trim().is_empty()));
+    if str_arg("code").is_none() && no_code() {
         return (tool_text_result(note, false), false);
     }
     let (mut res, changed) = run_script(args, ctx);
     let text = res["content"][0]["text"].as_str().unwrap_or("");
-    res["content"][0]["text"] = Value::String(format!("{note}\n{text}"));
+    let hint = if res["isError"] == true && !flag("dry_run") {
+        " The edits are written, only the code failed. Run it again with run_id, without the edits."
+    } else {
+        ""
+    };
+    res["content"][0]["text"] = Value::String(format!("{note}{hint}\n{text}"));
     (res, changed)
 }
 

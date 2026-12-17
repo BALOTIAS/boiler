@@ -105,7 +105,21 @@ renamed($1)
 >>>>>>> REPLACE
 ```
 
-A block without a path line uses the file of the block before it. An empty new part removes whole lines. If the text itself has a line of seven `=`, write all three markers of that block longer, with the same length.
+A block without a path line uses the file of the block before it. An empty new part removes whole lines. To delete from one marker to another, use a regex that starts and ends with them; `\n` at the end also takes the line break:
+
+```
+src/app.js
+<<<<<<< SEARCH regex
+(?s)    // old block start.*?// old block end\n
+=======
+>>>>>>> REPLACE
+```
+
+When some edits do not match, no file changes and boiler keeps the edits and the `code`. Send the `run_id` of the error with only the edits it names, corrected and in the same order. When the result says that the edits are written and only the code failed, repeat with `run_id` and without the edits.
+
+Merge conflicts need no regex: `resolve_conflicts(p, |ours, theirs| ...)?` calls the closure for each conflict block and writes the text it returns. Keep both sides with `format!("{ours}{theirs}")`, or decide by the text of each side.
+
+If the text itself has a line of seven `=`, write all three markers of that block longer, with the same length.
 
 `sh`, `sh_strict`, `checks` and `mutate` (one run of the command per edit, plus one) wait as long as the run's `timeout_secs` (default 30): raise it for a slow command. A subagent does not use boiler unless its brief says so; paste this line into the brief: "Use the boiler MCP tools (`boiler_run`, `boiler_mem`) for scripts, file edits and data questions, not python3, node or jq."
 

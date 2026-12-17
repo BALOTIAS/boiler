@@ -103,7 +103,7 @@ pub const COMMANDS: &[CommandDoc] = &[
             ("blocks.txt | -", "File with the blocks. Without it, boiler reads stdin, and keeps that text in a file when a block fails."),
             ("--dry-run", "Say which files would change, and write nothing."),
             ("path line", "Write the file path on the line before a block. Later blocks without a path use the same file."),
-            ("SEARCH regex", "Read the old text as a regular expression. The new text can use $1."),
+            ("SEARCH regex", "Read the old text as a regular expression. The new text can use $1. (?s)start.*?end finds everything from one marker to another."),
             ("SEARCH count=<n>", "Number of matches that the old text must have. Default: 1."),
         ],
         example: "boiler edit <<'EOF'\nsrc/app.js\n<<<<<<< SEARCH\nconst port = 3000;\n=======\nconst port = 8080;\n>>>>>>> REPLACE\nEOF",

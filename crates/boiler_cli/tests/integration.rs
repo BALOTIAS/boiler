@@ -6812,3 +6812,87 @@ fn test_deep_folders_are_walked_with_few_open_files() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+#[test]
+fn test_mcp_failed_edits_are_kept_and_repeated_by_run_id() {
+    let dir = TempDir::new("edit_repeat");
+    let path = dir.path().join("a.txt");
+    fs::write(&path, "one\ntwo\nthree\nfour\n").unwrap();
+    let block = |old: &str, new: &str| {
+        format!("a.txt\n<<<<<<< SEARCH\n{old}\n=======\n{new}\n>>>>>>> REPLACE\n")
+    };
+    let first = [
+        block("one", "1"),
+        block("twoo", "2"),
+        block("three", "3"),
+        block("fourr", "4"),
+    ]
+    .concat();
+    let code = "println!(\"code ran: {}\", read(\"a.txt\")?.replace('\\n', \" \"));";
+    let run = |args: Value| {
+        let got = mcp_calls(&dir, &[("boiler_run", args)]);
+        (
+            result_text(&got[0]).to_string(),
+            got[0]["isError"].as_bool().unwrap_or(false),
+        )
+    };
+    let (text, failed) = run(serde_json::json!({"edit_blocks": first, "code": code}));
+    assert!(
+        failed && text.contains("edit 2") && text.contains("edit 4"),
+        "{text}"
+    );
+    assert!(
+        text.contains("[boiler run_id=r1]") && text.contains("only edits 2, 4"),
+        "{text}"
+    );
+    assert!(fs::read_to_string(&path).unwrap().starts_with("one"));
+
+    // The code does not run before the edits are in.
+    let (text, failed) = run(serde_json::json!({"run_id": "r1"}));
+    assert!(failed && text.contains("only edits 2, 4"), "{text}");
+    // A wrong number of edits is refused.
+    let (text, failed) = run(serde_json::json!({"run_id": "r1", "edit_blocks": block("two", "2")}));
+    assert!(failed && text.contains("only edits 2, 4"), "{text}");
+    // One of the two is still wrong: now only that one is asked for. Another server each time.
+    let fix = [block("two", "2"), block("5", "4")].concat();
+    let (text, failed) = run(serde_json::json!({"run_id": "r1", "edit_blocks": fix}));
+    assert!(failed && text.contains("only edits 4"), "{text}");
+    let fix = serde_json::json!([{"path": "a.txt", "old": "four", "new": "4"}]);
+    let (text, failed) = run(serde_json::json!({"run_id": "r1", "edits": fix}));
+    assert!(!failed, "{text}");
+    assert!(
+        text.contains("[edited a.txt (4)]") && text.contains("code ran: 1 2 3 4"),
+        "{text}"
+    );
+    // The edits are done: the id is a normal run again.
+    let (text, failed) = run(serde_json::json!({"run_id": "r1"}));
+    assert!(
+        !failed && text.contains("code ran") && !text.contains("edited"),
+        "{text}"
+    );
+
+    // Edits without code work the same way.
+    let (text, _) = run(serde_json::json!({"edit_blocks": block("nope", "x")}));
+    assert!(text.contains("[boiler run_id=r2]"), "{text}");
+    let (text, failed) = run(serde_json::json!({"run_id": "r2", "edit_blocks": block("1", "x")}));
+    assert!(!failed && text.contains("[edited a.txt (1)]"), "{text}");
+
+    // New code next to a run_id is kept as well; an unknown id is still an error.
+    let args = serde_json::json!({"run_id": "r2", "edit_blocks": block("nope", "x"), "code": "println!(\"later\");"});
+    let (text, _) = run(args);
+    assert!(text.contains("only edits 1"), "{text}");
+    let (text, failed) = run(serde_json::json!({"run_id": "r2", "edit_blocks": block("x", "x")}));
+    assert!(!failed && text.contains("later"), "{text}");
+    let (text, failed) = run(serde_json::json!({"run_id": "r77", "edit_blocks": block("x", "x")}));
+    assert!(failed && text.contains("unknown `run_id`"), "{text}");
+
+    // Edits that are written before the code fails.
+    let (text, failed) = run(serde_json::json!({
+        "edit_blocks": block("x", "y"), "code": "bail!(\"stop\");"
+    }));
+    assert!(
+        failed && text.contains("[edited a.txt (1)]") && text.contains("without the edits"),
+        "{text}"
+    );
+    assert!(fs::read_to_string(&path).unwrap().starts_with("y\n"));
+}

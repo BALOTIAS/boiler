@@ -1286,7 +1286,7 @@ boiler run &lt;script | - | -e code&gt; [options] [args...]</code></pre>
                   <div><dt><code>blocks.txt | -</code></dt><dd>File with the blocks. Without it, boiler reads stdin, and keeps that text in a file when a block fails.</dd></div>
                   <div><dt><code>--dry-run</code></dt><dd>Say which files would change, and write nothing.</dd></div>
                   <div><dt><code>path line</code></dt><dd>Write the file path on the line before a block. Later blocks without a path use the same file.</dd></div>
-                  <div><dt><code>SEARCH regex</code></dt><dd>Read the old text as a regular expression. The new text can use $1.</dd></div>
+                  <div><dt><code>SEARCH regex</code></dt><dd>Read the old text as a regular expression. The new text can use $1. (?s)start.*?end finds everything from one marker to another.</dd></div>
                   <div><dt><code>SEARCH count=&lt;n&gt;</code></dt><dd>Number of matches that the old text must have. Default: 1.</dd></div>
                 </dl>
                 <p class="ref-label">Example</p>

@@ -1,0 +1,16 @@
+{
+  "created_at_unix": 1797490800,
+  "description": "Wait for CI of origin/main, push the tag vX.Y.Z, wait for the Release workflow, and report `released` or `not released` (dry run unless --apply)",
+  "has_source": true,
+  "last_used_unix": 0,
+  "name": "release-tag",
+  "release": false,
+  "run_count": 0,
+  "scope": "project",
+  "tags": [
+    "rust",
+    "release",
+    "git"
+  ],
+  "usage": "boiler plate release-tag <X.Y.Z> [--apply] --timeout 7500"
+}

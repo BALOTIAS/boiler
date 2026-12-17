@@ -57,7 +57,7 @@ fn parse_version(s: &str) -> Option<(u64, u64, u64)> {
     parts.next().is_none().then_some(v)
 }
 
-fn is_newer(tag: &str, current: &str) -> bool {
+pub fn is_newer(tag: &str, current: &str) -> bool {
     matches!((parse_version(tag), parse_version(current)), (Some(a), Some(b)) if a > b)
 }
 

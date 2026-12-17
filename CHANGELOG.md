@@ -6,7 +6,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- **A failed batch of edits can be repeated without sending it again:** when some `edits` or `edit_blocks` of MCP `boiler_run` do not match, boiler keeps all of them and the `code`. The error names a `run_id` and the edits to correct; a call with that `run_id` and only those edits applies the whole batch and then runs the code. Until then, `run_id` alone does not run the code.
+
 ### Changed
+- **An update no longer breaks open assistant sessions:** it deleted the toolchain files of the old version, so every `boiler_run` of a session that was still open failed until a restart. An update now keeps the files of the version before (about 1 GB), and a running server uses those of its own version. This works for sessions that run this version or a later one. After a second update, the error says to restart the session and no longer names `boiler setup --auto`.
+- **A failed script after edits says that the edits are written** and that the repeat needs only the `run_id`.
 - **Updated crates:** `jsonschema` 0.66, `rusqlite` 0.44 (SQLite 3.55), `rust_xlsxwriter` 0.106, `walkdir` 3, and smaller updates of `ahash`, `chrono`, `indexmap`, `roxmltree`, `rustls`, `similar` and `tokio`. A script that uses `WalkDir` itself gets `walkdir` 3: its entries return the crate's own `Metadata`, `FileType` and `Permissions` in place of the `std::fs` types, and it has no limit for open folders unless you set `.max_open(10)`. The helpers (`walk_files`, `glob_files`, `boiler mem inspect`) keep the limit of 10, so they also read very deep folders.
 
 ## [0.2.4] - 2026-12-16

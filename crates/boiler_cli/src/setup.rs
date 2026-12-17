@@ -126,6 +126,14 @@ pub fn manifest_field(dir: &Path, key: &str) -> Option<String> {
 fn check_private_bundle(root: &Path) -> Result<PathBuf> {
     let cli = env!("CARGO_PKG_VERSION");
     let bundle = manifest_field(root, "boiler_version");
+    if let Some(new) = bundle
+        .as_deref()
+        .filter(|b| crate::update::is_newer(b, cli))
+    {
+        bail!(
+            "boiler {new} is installed, but this process is still boiler {cli}. Restart the assistant session that uses it; if this is a new session or a shell, run `boiler update`"
+        );
+    }
     if bundle.as_deref() != Some(cli) {
         bail!(
             "the toolchain bundle at {} is for boiler {}, this is boiler {cli}; run `boiler setup --auto`",
@@ -327,8 +335,27 @@ pub fn private_toolchain_root() -> Option<PathBuf> {
         // A build tree has the same version as the installed release, so the version check
         // cannot tell them apart: it uses its own prelude and worker, never an installed bundle.
         _ if env::current_exe().is_ok_and(|exe| is_build_tree(&exe)) => None,
-        _ => default_setup_dest().ok().map(|d| d.join("current")),
+        _ => default_setup_dest().ok().map(|d| bundle_root_in(&d)),
     }
+}
+
+/// `<dest>/current`, or the bundle of this version when an update moved `current` on while this
+/// process runs: `install_bundle_from_tarball` keeps the previous bundle for that.
+fn bundle_root_in(dest: &Path) -> PathBuf {
+    let cli = env!("CARGO_PKG_VERSION");
+    let is_mine = |root: &Path| manifest_field(root, "boiler_version").as_deref() == Some(cli);
+    let current = dest.join("current");
+    if is_mine(&current) {
+        return current;
+    }
+    fs::read_dir(dest.join("versions"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+        .map(|e| e.path())
+        .find(|root| is_mine(root))
+        .unwrap_or(current)
 }
 
 /// `exe` sits in the layout `scripts/build.sh` makes: `target/release/boiler` next to
@@ -597,7 +624,11 @@ fn install_bundle_from_tarball(
         }
     }
 
-    let final_dir = versions_dir.join(&version);
+    // With the boiler version in the name, a new release does not replace the files of the one
+    // before, which can have the same rustc.
+    let final_dir = versions_dir.join(format!("{}-{version}", env!("CARGO_PKG_VERSION")));
+    let current_link = dest.join("current");
+    let previous = fs::canonicalize(&current_link).ok();
     if final_dir.exists() {
         fs::remove_dir_all(&final_dir)?;
     }
@@ -614,7 +645,6 @@ fn install_bundle_from_tarball(
 
     let tc = load_toolchain_from_root(&final_dir, "private_cache")?;
 
-    let current_link = dest.join("current");
     let tmp_link = dest.join(format!(".current_tmp_{}", std::process::id()));
     if tmp_link.exists() {
         let _ = fs::remove_file(&tmp_link);
@@ -623,10 +653,16 @@ fn install_bundle_from_tarball(
         .context("failed to create toolchain current symlink")?;
     fs::rename(&tmp_link, &current_link).context("failed to update current symlink")?;
 
-    // Each old bundle is about 1 GB and nothing else removes it.
-    for entry in fs::read_dir(&versions_dir).into_iter().flatten().flatten() {
-        if entry.path() != final_dir {
-            let _ = fs::remove_dir_all(entry.path());
+    // Each bundle is about 1 GB and nothing else removes it. Keep the one before this, because
+    // open sessions still run it (see `bundle_root_in`). A repeated install of the same version
+    // does not know which one that is, so it removes none.
+    let installed = fs::canonicalize(&final_dir).ok();
+    if previous != installed {
+        for entry in fs::read_dir(&versions_dir).into_iter().flatten().flatten() {
+            let path = fs::canonicalize(entry.path()).ok();
+            if path != installed && path != previous {
+                let _ = fs::remove_dir_all(entry.path());
+            }
         }
     }
 
@@ -979,6 +1015,74 @@ mod tests {
         fs::write(root.join("manifest.json"), manifest.to_string()).unwrap();
         assert_eq!(check_private_bundle(&root).unwrap(), libstd);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A server that still runs after an update finds the bundle of its own version.
+    #[cfg(unix)]
+    #[test]
+    fn test_update_keeps_the_previous_bundle_for_open_sessions() {
+        let home = env::temp_dir().join(format!("boiler_home_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let (src, _) = fake_bundle("update");
+        let cli = env!("CARGO_PKG_VERSION");
+        // The same rustc in both releases, as it often is.
+        let manifest = |v: &str| serde_json::json!({"boiler_version": v, "version": "1.0-x"});
+        let install = |at: &Path, v: &str| {
+            fs::create_dir_all(at).unwrap();
+            fs::write(at.join("manifest.json"), manifest(v).to_string()).unwrap();
+        };
+        fs::write(src.join("manifest.json"), manifest(cli).to_string()).unwrap();
+        let tarball = home.join("b.tar.gz");
+        fs::create_dir_all(&home).unwrap();
+        let ok = Command::new("tar")
+            .args(["-czf"])
+            .arg(&tarball)
+            .arg("-C")
+            .arg(&src)
+            .arg(".")
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+
+        // Two older bundles, `current` is the newer one (named as 0.2.4 named it).
+        let versions = home.join("versions");
+        install(&versions.join("older"), "0.0.1");
+        install(&versions.join("1.0-x"), "0.0.2");
+        create_dir_symlink(&versions.join("1.0-x"), &home.join("current")).unwrap();
+        install_bundle_from_tarball(&tarball, None, &home).unwrap();
+        let names = || {
+            let mut n: Vec<String> = fs::read_dir(&versions)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect();
+            n.sort();
+            n
+        };
+        let new = format!("{cli}-1.0-x");
+        assert_eq!(names(), [new.clone(), "1.0-x".to_string()]);
+        assert_eq!(bundle_root_in(&home), home.join("current"));
+        // A second install of the same version keeps it too.
+        install_bundle_from_tarball(&tarball, None, &home).unwrap();
+        assert_eq!(names(), [new.clone(), "1.0-x".to_string()]);
+
+        // Now this process is the old server: `current` is a newer release.
+        install(&versions.join("99.0.0-1.0-x"), "99.0.0");
+        fs::remove_file(home.join("current")).unwrap();
+        create_dir_symlink(&versions.join("99.0.0-1.0-x"), &home.join("current")).unwrap();
+        assert_eq!(bundle_root_in(&home), versions.join(&new));
+        // A half-extracted bundle does not count.
+        fs::rename(versions.join(&new), versions.join(".tmp_1")).unwrap();
+        assert_eq!(bundle_root_in(&home), home.join("current"));
+        let err = check_private_bundle(&home.join("current")).unwrap_err();
+        let err = err.to_string();
+        assert!(
+            err.contains("boiler 99.0.0 is installed") && err.contains("Restart"),
+            "{err}"
+        );
+        assert!(!err.contains("setup --auto"), "{err}");
+        let _ = fs::remove_dir_all(&home);
+        let _ = fs::remove_dir_all(&src);
     }
 
     /// The cc probe spawns a shell: a bundle with no fallback linker (every release) never runs it.

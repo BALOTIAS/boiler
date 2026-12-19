@@ -80,7 +80,7 @@ boiler exec -- cargo test
 
 ## Helpers
 
-Boiler brings 192 helpers. `boiler docs <words>` shows their signatures and examples.
+Boiler brings 193 helpers. `boiler docs <words>` shows their signatures and examples.
 
 <!-- helpers:start -->
 ### Files and folders
@@ -312,6 +312,7 @@ Boiler brings 192 helpers. `boiler docs <words>` shows their signatures and exam
 
 - `local_llm`: Asks an AI model that runs on your machine.
 - `local_llm_with`: Does the same with a model and instructions you name.
+- `local_llm_opts`: Sends a prompt to a local AI model with custom settings such as temperature, timeout and no thinking mode.
 - `mcp_servers`: Lists the other MCP servers you connected.
 - `mcp_tools`: Lists the tools of those servers.
 - `mcp_call`: Calls one of those tools and returns data.

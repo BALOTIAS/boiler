@@ -42,6 +42,7 @@ pub const COMMANDS: &[CommandDoc] = &[
             ("--with <pkg,...>", "Python packages to install for this run, through uv."),
             ("--save-as <name>", "Keep the script as a plate. Goes with --scope, --desc, --tags and --usage."),
             ("--no-heal", "Do not repair common compile errors."),
+            ("--emit-healed <path>", "When auto-heal repairs the script, write the repaired source to this file."),
             ("--no-cache", "Compile again, even when nothing changed."),
             ("--backend <name>", "Compiler backend: auto, llvm or cranelift. Default: auto."),
             ("--timing", "Print compile and run times as JSON on stderr."),
@@ -57,6 +58,7 @@ pub const COMMANDS: &[CommandDoc] = &[
         params: &[
             ("-e, --eval <code>", "Check this code."),
             ("--auto-heal", "Apply the repairs that `run` would apply, then check."),
+            ("--emit-healed <path>", "When auto-heal repairs the script, write the repaired source to this file."),
             ("--release", "Check with release settings."),
             ("--pack <name>", "Use a helper or crate pack."),
             ("--backend <name>", "Compiler backend: auto, llvm or cranelift."),

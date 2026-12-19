@@ -319,6 +319,7 @@ b64_decode | Turns Base64 text back into bytes.
 # AI models and other tools | Use a local model or another MCP server
 local_llm | Asks an AI model that runs on your machine.
 local_llm_with | Does the same with a model and instructions you name.
+local_llm_opts | Sends a prompt to a local AI model with custom settings such as temperature, timeout and no thinking mode.
 mcp_servers | Lists the other MCP servers you connected.
 mcp_tools | Lists the tools of those servers.
 mcp_call | Calls one of those tools and returns data.

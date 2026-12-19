@@ -161,4 +161,4 @@ boiler exec -- cargo test      # compact noisy CLI output when rtk is not instal
 - Named memory sessions: `boiler mem --session <name> ...` isolates SQLite/KV state across workflows (`boiler mem sessions` lists them).
 - Python only for PyPI/ML: `boiler_run(lang="python", py_packages=["numpy"])` or `boiler --py --with numpy`.
 - Shell script with quotes or `#`: `boiler_run(lang="sh", code=...)` takes the text as it is, with no Rust string around it. It runs in `bash` with `pipefail`; `args` are `$1`, `$2`. To leave a process running, redirect its output (`cmd >/dev/null 2>&1 &`), or the run waits for it until the time limit and stops it.
-- Full list (74 crates, 192 helpers), packs, and `mcp_call`: [references/helpers.md](references/helpers.md).
+- Full list (74 crates, 193 helpers), packs, and `mcp_call`: [references/helpers.md](references/helpers.md).

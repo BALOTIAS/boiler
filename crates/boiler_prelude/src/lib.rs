@@ -1543,26 +1543,102 @@ pub fn shell_quote(s: &str) -> String {
     shell_words::quote(s).into_owned()
 }
 
-/// Query an OpenAI-compatible local LLM server (LM Studio, Ollama, vLLM) via blocking HTTP.
-pub fn local_llm_with(url: &str, model: &str, system: &str, prompt: &str) -> Result<String> {
+fn strip_think_tags(s: &str) -> String {
+    let mut out = s.to_string();
+    while let Some(start) = out.find("<think>") {
+        if let Some(rel_end) = out[start..].find("</think>") {
+            let end = start + rel_end + "</think>".len();
+            out.replace_range(start..end, "");
+        } else {
+            out.truncate(start);
+            break;
+        }
+    }
+    out.trim().to_string()
+}
+
+/// Query an OpenAI-compatible chat completions endpoint with configurable request options.
+/// Control keys in `opts`: `timeout_secs` (default env `BOILER_LOCAL_LLM_TIMEOUT_SECS` or 120),
+/// `no_think` (default env `BOILER_LOCAL_LLM_NO_THINK`; sets `think: false` / `chat_template_kwargs.enable_thinking: false` and strips `<think>` blocks),
+/// `api_key` (sent as Bearer token), and `messages` (replaces `[system, prompt]`).
+/// All other keys (e.g. `temperature`, `max_tokens`, `top_p`, `stop`, `seed`, `response_format`) are merged into the request body.
+pub fn local_llm_opts(
+    url: &str,
+    model: &str,
+    system: &str,
+    prompt: &str,
+    opts: &Value,
+) -> Result<String> {
     if is_no_net() {
-        bail!("blocked by --no-net: local_llm_with({url})");
+        bail!("blocked by --no-net: local_llm_opts({url})");
     }
     __boiler_init_tls();
+    let opts_obj = opts.as_object();
+    let env_timeout = env_var("BOILER_LOCAL_LLM_TIMEOUT_SECS")
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(120);
+    let timeout_secs = opts_obj
+        .and_then(|m| m.get("timeout_secs"))
+        .and_then(|v| v.as_u64())
+        .filter(|&n| n > 0)
+        .unwrap_or(env_timeout);
+    let env_no_think = env_var("BOILER_LOCAL_LLM_NO_THINK")
+        .is_some_and(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
+    let no_think = opts_obj
+        .and_then(|m| m.get("no_think"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(env_no_think);
+    let api_key = opts_obj
+        .and_then(|m| m.get("api_key"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty());
+
+    let mut body = serde_json::Map::new();
+    body.insert("model".into(), json!(model));
+    let messages = opts_obj
+        .and_then(|m| m.get("messages"))
+        .filter(|v| v.is_array())
+        .cloned()
+        .unwrap_or_else(|| {
+            json!([
+                { "role": "system", "content": system },
+                { "role": "user", "content": prompt }
+            ])
+        });
+    body.insert("messages".into(), messages);
+
+    if let Some(m) = opts_obj {
+        for (k, v) in m {
+            if matches!(
+                k.as_str(),
+                "timeout_secs" | "no_think" | "api_key" | "messages"
+            ) {
+                continue;
+            }
+            body.insert(k.clone(), v.clone());
+        }
+    }
+    if no_think {
+        body.insert("think".into(), json!(false));
+        let kwargs = body
+            .entry("chat_template_kwargs".to_string())
+            .or_insert_with(|| json!({}));
+        if let Some(km) = kwargs.as_object_mut() {
+            km.entry("enable_thinking".to_string())
+                .or_insert_with(|| json!(false));
+        }
+    }
+
     let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(30))
+        .timeout(Duration::from_secs(timeout_secs))
         .build()
         .context("failed to build HTTP client for local LLM")?;
-    let body = json!({
-        "model": model,
-        "messages": [
-            { "role": "system", "content": system },
-            { "role": "user", "content": prompt }
-        ]
-    });
-    let resp = client
-        .post(url)
-        .json(&body)
+    let mut req = client.post(url).json(&Value::Object(body));
+    if let Some(key) = api_key {
+        req = req.bearer_auth(key);
+    }
+    let resp = req
         .send()
         .with_context(|| {
             format!(
@@ -1574,10 +1650,27 @@ pub fn local_llm_with(url: &str, model: &str, system: &str, prompt: &str) -> Res
     let val: Value = resp
         .json()
         .context("failed to parse JSON response from local LLM")?;
-    val.pointer("/choices/0/message/content")
+    let content = val
+        .pointer("/choices/0/message/content")
         .and_then(|v| v.as_str())
         .map(|s| s.trim().to_string())
-        .ok_or_else(|| anyhow!("missing choices[0].message.content in local LLM response"))
+        .ok_or_else(|| anyhow!("missing choices[0].message.content in local LLM response"))?;
+    if no_think {
+        Ok(strip_think_tags(&content))
+    } else {
+        Ok(content)
+    }
+}
+
+/// Query an OpenAI-compatible local LLM server (LM Studio, Ollama, vLLM) via blocking HTTP.
+/// Honors `BOILER_LOCAL_LLM_TIMEOUT_SECS`, `BOILER_LOCAL_LLM_TEMP`, and `BOILER_LOCAL_LLM_NO_THINK`.
+pub fn local_llm_with(url: &str, model: &str, system: &str, prompt: &str) -> Result<String> {
+    let mut opts = serde_json::Map::new();
+    if let Some(temp) = env_var("BOILER_LOCAL_LLM_TEMP").and_then(|s| s.trim().parse::<f64>().ok())
+    {
+        opts.insert("temperature".into(), json!(temp));
+    }
+    local_llm_opts(url, model, system, prompt, &Value::Object(opts))
 }
 
 /// Query a local LLM using `BOILER_LOCAL_LLM_URL` (default `http://127.0.0.1:1234/v1/chat/completions`) and `BOILER_LOCAL_LLM_MODEL` (default `local-model`).
@@ -12436,5 +12529,64 @@ RX4MzusreyKRGdvr2IN2gYCDPOgOiqp3YKkOnXV8/pya1KSGrT51fEYTdUrjJ6dr\n\
         assert_eq!(rows[2]["level"], "WARN");
         assert_eq!(rows[2]["service"], "api");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_strip_think_tags_and_local_llm_opts() {
+        assert_eq!(
+            strip_think_tags("<think>line1\nline2</think>\n  hello  "),
+            "hello"
+        );
+        assert_eq!(strip_think_tags("plain<think>unclosed"), "plain");
+
+        // Loopback mock server verifying payload, Authorization header, no_think, and messages.
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 8192];
+            let n = stream.read(&mut buf).unwrap();
+            let raw = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let body_str = raw.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
+            let resp_body = serde_json::json!({
+                "choices": [{ "message": { "content": "<think>reasoning</think>\nOK_RESULT" } }]
+            })
+            .to_string();
+            let http = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                resp_body.len(),
+                resp_body
+            );
+            stream.write_all(http.as_bytes()).unwrap();
+            (raw, body_str)
+        });
+
+        let url = format!("http://{addr}/v1/chat/completions");
+        let opts = json!({
+            "temperature": 0.0,
+            "max_tokens": 64,
+            "no_think": true,
+            "timeout_secs": 10,
+            "api_key": "tok-test-123",
+            "messages": [
+                { "role": "user", "content": "multi-turn" }
+            ]
+        });
+        let ans = local_llm_opts(&url, "qwen3.5:9b", "sys", "ignored", &opts).unwrap();
+        let (raw_req, body_str) = srv.join().unwrap();
+        assert_eq!(ans, "OK_RESULT");
+        assert!(
+            raw_req
+                .to_ascii_lowercase()
+                .contains("authorization: bearer tok-test-123"),
+            "{raw_req}"
+        );
+        let parsed: Value = serde_json::from_str(&body_str).unwrap();
+        assert_eq!(parsed["temperature"], 0.0);
+        assert_eq!(parsed["max_tokens"], 64);
+        assert_eq!(parsed["think"], false);
+        assert_eq!(parsed["chat_template_kwargs"]["enable_thinking"], false);
+        assert_eq!(parsed["messages"][0]["content"], "multi-turn");
     }
 }

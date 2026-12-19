@@ -75,12 +75,12 @@ fn tools_schema_with_dynamic(dynamic: &[ToolMeta]) -> Value {
         json!({
             "name": "boiler_run",
             "_meta": { "anthropic/alwaysLoad": true },
-            "description": "Run a Rust (or `lang`) script instead of python3/node/bash: boiler_prelude in scope, fn main optional.",
+            "description": "Run Rust (or `lang`) script instead of python3/node/bash; prelude in scope, fn main optional.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "code": { "type": "string" },
-                    "run_id": { "type": "string", "description": "Prior run ID (rN, ends each result, errors too) to rerun/patch." },
+                    "run_id": { "type": "string", "description": "Prior rN ID to rerun/patch." },
                     "patch": {
                         "type": "array",
                         "items": {
@@ -105,10 +105,10 @@ fn tools_schema_with_dynamic(dynamic: &[ToolMeta]) -> Value {
                             },
                             "required": ["path", "old", "new"]
                         },
-                        "description": "File edits before `code` (then optional), all or none. `old` must match `count` times (default 1); `regex`: $1 in `new`."
+                        "description": "Atomic edits before `code` (`count`=1; `regex`: $1)."
                     },
-                    "edit_blocks": { "type": "string", "description": "`edits` as raw text: path line, <<<<<<< SEARCH [regex] [count=2], old, =======, new, >>>>>>> REPLACE." },
-                    "release": { "type": "boolean", "description": "-O3 for >50MB." },
+                    "edit_blocks": { "type": "string", "description": "path line + SEARCH/REPLACE blocks." },
+                    "release": { "type": "boolean", "description": "-O3 (>50MB)." },
                     "save_as": { "type": "string" },
                     "save_scope": { "type": "string", "enum": ["local", "project", "global"] },
                     "save_description": { "type": "string" },
@@ -130,7 +130,7 @@ fn tools_schema_with_dynamic(dynamic: &[ToolMeta]) -> Value {
         }),
         json!({
             "name": "boiler_plate",
-            "description": "Run or manage saved plates (.boiler/plates, global, local; alias: boiler_tool).",
+            "description": "Saved plates (alias: boiler_tool).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -164,7 +164,7 @@ fn tools_schema_with_dynamic(dynamic: &[ToolMeta]) -> Value {
         }),
         json!({
             "name": "boiler_pack",
-            "description": "Helper/crate packs. extend adds helpers (or creates the pack), add replaces it. crates.io needs BOILER_ALLOW_MCP_PACK_ADD=1.",
+            "description": "Helper/crate packs (extend adds, add replaces). crates.io needs BOILER_ALLOW_MCP_PACK_ADD=1.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -205,7 +205,7 @@ fn tools_schema_with_dynamic(dynamic: &[ToolMeta]) -> Value {
         }),
         json!({
             "name": "boiler_state",
-            "description": "Persistent JSON KV in .boiler_cache/state (shared with store()/load()).",
+            "description": "KV in .boiler_cache/state (store()/load()).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -222,7 +222,7 @@ fn tools_schema_with_dynamic(dynamic: &[ToolMeta]) -> Value {
         json!({
             "name": "boiler_mem",
             "_meta": { "anthropic/alwaysLoad": true },
-            "description": "SQLite & inspector over data files, dirs, docs and git, no compile. Multi-query JSON & .svg out.",
+            "description": "SQLite & inspector over files, dirs, code, docs, git; no compile.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -230,9 +230,9 @@ fn tools_schema_with_dynamic(dynamic: &[ToolMeta]) -> Value {
                     "key": { "type": "string" },
                     "value": {},
                     "sql": { "type": "string" },
-                    "queries": { "type": "object", "additionalProperties": { "type": "string" }, "description": "{k: SELECT...}, run in order; errors per query." },
-                    "flatten": { "type": "boolean", "description": "Flatten 1-col queries (default: true)." },
-                    "path": { "type": "string", "description": "File/dir/glob or fs:|text:|lines:|symbols:|imports:|deps:|schema:|pdf:|docx:|env:|git: (yaml/toml/json@a.b, xlsx@*)." },
+                    "queries": { "type": "object", "additionalProperties": { "type": "string" }, "description": "{k: SELECT...}" },
+                    "flatten": { "type": "boolean", "description": "Default: true." },
+                    "path": { "type": "string", "description": "fs:|text:|lines:|symbols:|imports:|deps:|schema:|pdf:|docx:|logs:|env:|git: (yaml/toml/json@a.b, xlsx@*)." },
                     "table": { "type": "string" },
                     "sheet": { "type": "string" },
                     "filter_regex": { "type": "string", "description": "Parallel regex pre-filter." },
@@ -1998,10 +1998,10 @@ fn handle_dynamic_tool(
 }
 
 /// Injected into the client's system prompt via the `initialize` result.
-const MCP_INSTRUCTIONS: &str = "Use boiler instead of python3/node/bash scripts for file processing, repo audits, codemods, configs, JSON/CSV/YAML/TOML/HTML/XLSX/PDF, logs, stats, reports. Python (`lang=\"python\"`) only for PyPI/ML; shell: `lang=\"sh\"`.\n\
-Look first: `boiler_mem(action=\"inspect\", path=\"f\")` shows fields, samples, counts, ranges, `action=\"load\"` SQL column names. Never guess column or field names; use few calls. boiler output is authoritative. Relative paths resolve from the session working dir.\n\
-`boiler_run`: Rust statements (`fn`s allowed, `fn main` optional). In scope: json!, Value, Regex, Result, anyhow!, bail!, BTreeMap, HashMap, HashSet, Serialize/Deserialize, Itertools, rayon `.par_iter()`, all bundled crates by path. Helpers, `?` as shown (&str or PathBuf): read(p)?->String, read_symbol(p, name)?, repo_overview(dir)?, write(p, s)?, append(p, s)?, write_json(p, &v)?, glob_files(\"src/**/*.rs\")?->Vec<PathBuf>, walk_repo(dir, &[\".rs\"]), json_file(p)?, jsonl_file(p)?->Vec<Value>, yaml_to_json(&s)?, toml_file(p)?, toml_set(&mut doc, \"a.b\", val, None)?, v.str_at(\"k\")/i64_at/f64_at/arr_at, regex_cached(pat)?, counter(iter), percentile(&xs, 99.0), xlsx_rows(p, sheet)?, pdf_text(p)?, sh(cmd)?, checks(&[cmd])?. Text edits: `edits`, `edit_blocks`. Fix errors via `run_id`+`patch`; save via `save_as`. More: `boiler_info(query=...)`.\n\
-`boiler_mem(action=\"sql\")`: `path` loads jsonl/csv/tsv/json/yaml/toml(@key.path)/xlsx(@Sheet,@*), fs:, text:, lines:, symbols:, imports:, deps:, schema:, pdf:, docx:, logs:(stack,fingerprint), env:, git:log|files|blame|diff as table named after stem (`table` overrides; multi: `load=[{path, table}]`). SQL adds percentile, median, stddev, REGEXP, sha256, html_select/attr_all/count, FTS5, ATTACH. `queries={k:SQL}`+`out=\"r.json\"` writes multi-query report. `action=\"inspect\"` surveys files/repo.";
+const MCP_INSTRUCTIONS: &str = "Use boiler over python3/node/bash scripts for files, audits, edits, configs, logs, stats. Python (`lang=\"python\"`) only for PyPI/ML; shell: `lang=\"sh\"`.\n\
+Look first: `boiler_mem(action=\"inspect\", path=\"f\")` (files/repo), `action=\"load\"` (columns). Never guess columns; boiler output is authoritative.\n\
+`boiler_run`: Rust statements (`fn main` optional); json!, Value, Regex, Result, anyhow!, bail!, maps/sets, Serde, Itertools, rayon, bundled crates in scope. Helpers (&str|PathBuf): read(p)?, read_symbol(p,n)?, repo_overview(d)?, write(p,s)?, append(p,s)?, write_json(p,&v)?, glob_files(\"src/**/*.rs\")?, walk_repo(d,&[\".rs\"]), json_file(p)?, jsonl_file(p)?, yaml_to_json(&s)?, toml_file(p)?, toml_set(&mut doc,k,v,None)?, v.str_at/i64_at/f64_at/arr_at, regex_cached(p)?, counter(it), percentile(&xs,99.0), xlsx_rows(p,s)?, pdf_text(p)?, sh(c)?, checks(&[c])?. Edits: `edits`/`edit_blocks`. Patch via `run_id`; save via `save_as`. More: `boiler_info(query=...)`.\n\
+`boiler_mem(action=\"sql\")`: jsonl/csv/tsv/json/yaml/toml(@k.p)/xlsx(@S,@*), fs:|text:|lines:|symbols:|imports:|deps:|schema:|pdf:|docx:|logs:|env:|git:log|files|blame|diff (`load=[{path,table}]`). SQL: percentile, median, stddev, REGEXP, sha256, html_*, FTS5, ATTACH. `queries`+`out=\"r.json\"` writes reports.";
 
 fn dispatch_with_context(
     req: &Value,

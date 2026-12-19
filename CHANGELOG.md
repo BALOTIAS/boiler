@@ -7,7 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Added
-- **`read_symbol(path, name)` and `repo_overview(dir)`** bring Boiler to **192 helpers**. `read_symbol` returns only the lines of one function, class, method, or type (`name` or `Parent::name` / `Parent.name`), and `repo_overview` emits a compact summary of a repository's manifests, stack, scripts, and git branch/dirty file count.
+- **`read_symbol(path, name)`, `repo_overview(dir)`, and `local_llm_opts(url, model, system, prompt, &opts)`** bring Boiler to **193 helpers**. `read_symbol` returns only the lines of one function, class, method, or type (`name` or `Parent::name` / `Parent.name`), and `repo_overview` emits a compact summary of a repository's manifests, stack, scripts, and git branch/dirty file count.
 - **New `boiler mem` / `boiler_mem` loaders:**
   - `symbols:<dir|glob>` (`path, kind, name, parent, line, end_line, lines, visibility, signature`) and `imports:<dir|glob>` (`path, target, raw`) for zero-compile codebase discovery.
   - `deps:<dir|file>` normalizing `package.json`, `composer.json`, `Cargo.toml`, `pyproject.toml` (PEP 621 and Poetry), `requirements*.txt`, and `go.mod`.
@@ -21,7 +21,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **`logs:` and `parse_log_line`** now parse Laravel/Monolog and `logfmt`, fold multi-line stack trace continuation lines onto their parent event, and append `stack` and normalized `fingerprint` columns after the existing 14 columns.
 - **`boiler mem inspect` / `mem_inspect_path`** now attaches a `"repo"` card (`repo_overview`) when inspecting a directory with `.git` or project manifests, and skips common vendor/build folders (`vendor`, `dist`, `build`, `.next`, `__pycache__`, `.venv`, `venv`).
 - **`boiler exec` / `cmd_compact`** adds diagnostic grouping (`tsc`, `eslint`, `biome`, `ruff`, `mypy`, `pyright`, `phpstan`, `psalm`, `larastan`, `golangci-lint`, `dotnet build`), expanded test-runner compaction with repeated-failure grouping (`go test`, `bun test`, `php artisan test`, `phpunit`, `pest`, `playwright`, `rspec`, `mvn`, `gradle`, dot-progress lines), build-noise stripping (`vite`, `next`, `docker`, `terraform`), and launcher unwrapping (`composer exec`, `bundle exec`, `npm run`, `pnpm run`, `bun run`).
-- **`boiler_run` and `boiler_mem` stay fully exposed** in MCP (`initialize` + `tools/list` remains `7419 B`, under the `7500 B` budget).
+- **`boiler run --emit-healed <path>` and `boiler check --auto-heal --emit-healed <path>`** write the unwrapped, auto-healed source code to `<path>` when auto-heal repairs a script (works alongside `--read-only --no-net`).
+- **`local_llm_with` now honors `BOILER_LOCAL_LLM_TIMEOUT_SECS` (default 120s), `BOILER_LOCAL_LLM_TEMP`, and `BOILER_LOCAL_LLM_NO_THINK`**, and `local_llm_opts` exposes `timeout_secs`, `no_think`, `api_key`, `messages`, and passthrough OpenAI chat parameters (stripping `<think>...</think>` blocks when `no_think` is enabled).
+- **MCP schema tightened** to keep `initialize` + `tools/list` well under the `7500 B` budget while keeping `boiler_run` and `boiler_mem` fully exposed.
 
 ## [0.2.5] - 2026-12-17
 

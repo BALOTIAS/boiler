@@ -151,6 +151,7 @@ pub const BUNDLED_HELPERS: &[&str] = &[
     "shell_quote",
     "local_llm",
     "local_llm_with",
+    "local_llm_opts",
     "read_text_auto",
     "decode_bytes",
     "multi_match_counts",
@@ -931,8 +932,15 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
         category: "Local LLM",
         name: "local_llm_with",
         signature: "local_llm_with(url, model, system, prompt) -> Result<String>",
-        summary: "Send a chat prompt with custom endpoint URL, model name, and system instruction.",
+        summary: "Send a chat prompt with custom endpoint URL, model name, and system instruction. Honors BOILER_LOCAL_LLM_TIMEOUT_SECS (default 120), BOILER_LOCAL_LLM_TEMP, and BOILER_LOCAL_LLM_NO_THINK.",
         example: r#"let ans = local_llm_with("http://127.0.0.1:11434/v1/chat/completions", "qwen2.5:7b", "Be brief", "Classify")?;"#,
+    },
+    DocEntry {
+        category: "Local LLM",
+        name: "local_llm_opts",
+        signature: "local_llm_opts(url, model, system, prompt, &opts) -> Result<String>",
+        summary: "Call an OpenAI-compatible chat endpoint with JSON opts (`timeout_secs`, `no_think`, `api_key`, `messages`, plus passthrough keys like `temperature`, `max_tokens`, `stop`, `seed`, `response_format`).",
+        example: r#"let ans = local_llm_opts(url, model, sys, prompt, &json!({"temperature": 0.0, "no_think": true}))?;"#,
     },
     DocEntry {
         category: "File, Repo & Mmap",
@@ -1954,7 +1962,7 @@ mod tests {
     #[test]
     fn test_bundled_crate_count() {
         assert_eq!(BUNDLED_CRATES.len(), 74);
-        assert_eq!(BUNDLED_HELPERS.len(), 192);
+        assert_eq!(BUNDLED_HELPERS.len(), 193);
     }
 
     #[test]

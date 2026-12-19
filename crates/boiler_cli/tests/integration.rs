@@ -1210,7 +1210,7 @@ fn test_cli_version_info_json_and_docs() {
     let parsed: Value = serde_json::from_slice(&info_json.stdout).unwrap();
     assert_eq!(parsed["boiler_version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(parsed["crates"].as_array().unwrap().len(), 74);
-    assert_eq!(parsed["helpers"].as_array().unwrap().len(), 192);
+    assert_eq!(parsed["helpers"].as_array().unwrap().len(), 193);
 
     let docs_all = boiler_cmd(&dir).arg("docs").output().unwrap();
     assert!(docs_all.status.success());
@@ -3968,7 +3968,7 @@ fn test_mcp_token_cuts_row_cap_and_info_query() {
         "expected compact boiler_info JSON"
     );
     let full_info: Value = serde_json::from_str(full_info_txt).unwrap();
-    assert_eq!(full_info["helpers"].as_array().unwrap().len(), 192);
+    assert_eq!(full_info["helpers"].as_array().unwrap().len(), 193);
     let filt_info_txt = resps[3]["result"]["content"][0]["text"].as_str().unwrap();
     assert!(
         filt_info_txt.contains("sqlite_open(path) -> Result<rusqlite::Connection>  // ")
@@ -7233,5 +7233,79 @@ fn test_mem_dev_loaders_and_repo_inspect() {
             .iter()
             .any(|v| v == "react"),
         "{inspect_out}"
+    );
+}
+
+#[test]
+fn test_emit_healed_writes_clean_repaired_snippet() {
+    let dir = TempDir::new("emit_healed");
+    let src = dir.path().join("broken.rs");
+    let healed_run = dir.path().join("healed_run.rs");
+    let healed_chk = dir.path().join("healed_chk.rs");
+    let sample = dir.path().join("data.txt");
+    fs::write(&sample, "hello\n").unwrap();
+    // Missing `?` on `read(...)` triggers auto-heal.
+    fs::write(&src, "let s = read(\"data.txt\");\nprintln!(\"{s}\");\n").unwrap();
+
+    let run_out = boiler_cmd(&dir)
+        .args([
+            "run",
+            "--read-only",
+            "--no-net",
+            "--timing",
+            "--emit-healed",
+            healed_run.to_str().unwrap(),
+            src.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        run_out.status.success(),
+        "run failed: {}",
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+    let run_err = String::from_utf8_lossy(&run_out.stderr);
+    assert!(run_err.contains("\"healed\":true"), "{run_err}");
+    let repaired = fs::read_to_string(&healed_run).unwrap();
+    assert!(repaired.contains("read(\"data.txt\")?"), "{repaired}");
+    assert!(
+        !repaired.contains("fn main()") && !repaired.contains("__BoilerTelemetryGuard"),
+        "wrapper leaked: {repaired}"
+    );
+
+    // Re-running the emitted file with --no-heal must succeed with healed:false.
+    let rerun = boiler_cmd(&dir)
+        .args(["run", "--no-heal", "--timing", healed_run.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        rerun.status.success(),
+        "re-run failed: {}",
+        String::from_utf8_lossy(&rerun.stderr)
+    );
+    let rerun_err = String::from_utf8_lossy(&rerun.stderr);
+    assert!(rerun_err.contains("\"healed\":false"), "{rerun_err}");
+
+    // Same for `boiler check --auto-heal --emit-healed`.
+    let chk_out = boiler_cmd(&dir)
+        .args([
+            "check",
+            "--auto-heal",
+            "--timing",
+            "--emit-healed",
+            healed_chk.to_str().unwrap(),
+            src.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        chk_out.status.success(),
+        "check failed: {}",
+        String::from_utf8_lossy(&chk_out.stderr)
+    );
+    let chk_repaired = fs::read_to_string(&healed_chk).unwrap();
+    assert!(
+        chk_repaired.contains("read(\"data.txt\")?"),
+        "{chk_repaired}"
     );
 }

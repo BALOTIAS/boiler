@@ -7,7 +7,7 @@
   <title>Boiler, local speed for everyday AI work</title>
   <meta name="description" content="Boiler gives your AI assistant ready tools for spreadsheets, PDFs, logs, and code, and shortens noisy build output. Runs on your machine. MIT licensed.">
   <meta property="og:title" content="Boiler, local speed for everyday AI work">
-  <meta property="og:description" content="Ready tools for spreadsheets, PDFs, logs, and code, shorter build and test output, and an MCP server with 74 crates and 192 helpers. Runs on your machine.">
+  <meta property="og:description" content="Ready tools for spreadsheets, PDFs, logs, and code, shorter build and test output, and an MCP server with 74 crates and 193 helpers. Runs on your machine.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://boiler.sh/">
   <meta property="og:image" content="https://boiler.sh/assets/og-image.png">
@@ -17,7 +17,7 @@
   <meta property="og:image:alt" content="Boiler, local speed for everyday AI work.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Boiler, local speed for everyday AI work">
-  <meta name="twitter:description" content="Ready tools for spreadsheets, PDFs, logs, and code, shorter build and test output, and an MCP server with 74 crates and 192 helpers. Runs on your machine.">
+  <meta name="twitter:description" content="Ready tools for spreadsheets, PDFs, logs, and code, shorter build and test output, and an MCP server with 74 crates and 193 helpers. Runs on your machine.">
   <meta name="twitter:image" content="https://boiler.sh/assets/og-image.png">
   <meta name="twitter:image:alt" content="Boiler, local speed for everyday AI work.">
   <link rel="icon" type="image/svg+xml" href="assets/logo.svg">
@@ -1219,6 +1219,7 @@ boiler run &lt;script | - | -e code&gt; [options] [args...]</code></pre>
                   <div><dt><code>--with &lt;pkg,...&gt;</code></dt><dd>Python packages to install for this run, through uv.</dd></div>
                   <div><dt><code>--save-as &lt;name&gt;</code></dt><dd>Keep the script as a plate. Goes with <code>--scope</code>, <code>--desc</code>, <code>--tags</code> and <code>--usage</code>.</dd></div>
                   <div><dt><code>--no-heal</code></dt><dd>Do not repair common compile errors.</dd></div>
+                  <div><dt><code>--emit-healed &lt;path&gt;</code></dt><dd>When auto heal repairs the script, write the repaired source to this file.</dd></div>
                   <div><dt><code>--no-cache</code></dt><dd>Compile again, even when nothing changed.</dd></div>
                   <div><dt><code>--backend &lt;name&gt;</code></dt><dd>Compiler backend: auto, llvm or cranelift. Default: auto.</dd></div>
                   <div><dt><code>--timing</code></dt><dd>Print compile and run times as JSON on stderr.</dd></div>
@@ -1236,6 +1237,7 @@ boiler run &lt;script | - | -e code&gt; [options] [args...]</code></pre>
                 <dl class="param-list">
                   <div><dt><code>-e</code> <code>--eval &lt;code&gt;</code></dt><dd>Check this code.</dd></div>
                   <div><dt><code>--auto-heal</code></dt><dd>Apply the repairs that <code>run</code> would apply, then check.</dd></div>
+                  <div><dt><code>--emit-healed &lt;path&gt;</code></dt><dd>When auto heal repairs the script, write the repaired source to this file.</dd></div>
                   <div><dt><code>--release</code></dt><dd>Check with release settings.</dd></div>
                   <div><dt><code>--pack &lt;name&gt;</code></dt><dd>Use a helper or crate pack.</dd></div>
                   <div><dt><code>--backend &lt;name&gt;</code></dt><dd>Compiler backend: auto, llvm or cranelift.</dd></div>
@@ -1639,7 +1641,7 @@ boiler docs --json</code></pre>
     <section id="helpers" class="band band-stone">
       <div class="container">
         <h2 class="band-title">Helpers that come with it.</h2>
-        <p class="band-lead">Boiler brings 192 helpers for everyday jobs, so your assistant calls one instead of writing it again. Open a topic to see what each one does. How to call them is in the <a class="prose-link" href="https://github.com/BALOTIAS/boiler/blob/main/plugin/skills/boiler/references/helpers.md" target="_blank" rel="noopener noreferrer">repository</a>.</p>
+        <p class="band-lead">Boiler brings 193 helpers for everyday jobs, so your assistant calls one instead of writing it again. Open a topic to see what each one does. How to call them is in the <a class="prose-link" href="https://github.com/BALOTIAS/boiler/blob/main/plugin/skills/boiler/references/helpers.md" target="_blank" rel="noopener noreferrer">repository</a>.</p>
         <!-- helpers:start -->
           <div class="ref-list">
             <details class="ref-item" id="helpers-1">
@@ -1925,6 +1927,7 @@ boiler docs --json</code></pre>
                 <dl class="param-list">
                   <div><dt><code>local_llm</code></dt><dd>Asks an AI model that runs on your machine.</dd></div>
                   <div><dt><code>local_llm_with</code></dt><dd>Does the same with a model and instructions you name.</dd></div>
+                  <div><dt><code>local_llm_opts</code></dt><dd>Sends a prompt to a local AI model with custom settings such as temperature, timeout and no thinking mode.</dd></div>
                   <div><dt><code>mcp_servers</code></dt><dd>Lists the other MCP servers you connected.</dd></div>
                   <div><dt><code>mcp_tools</code></dt><dd>Lists the tools of those servers.</dd></div>
                   <div><dt><code>mcp_call</code></dt><dd>Calls one of those tools and returns data.</dd></div>

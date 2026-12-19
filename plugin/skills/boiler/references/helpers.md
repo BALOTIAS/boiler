@@ -1,4 +1,4 @@
-# Boiler Prelude Reference (74 Crates, 192 Helpers), Crate Packs & Local Code Mode
+# Boiler Prelude Reference (74 Crates, 193 Helpers), Crate Packs & Local Code Mode
 
 `use boiler_prelude::*;` is injected automatically in every `boiler_run` / `boiler run` snippet (`?` and `.await` work without boilerplate). Helpers shown with `?` return `Result`: keep the `?` when calling them. Path arguments take `&str`, `String` or `PathBuf`.
 
@@ -44,7 +44,7 @@ Every bundled crate is also nameable directly by path (`regex::Regex::new(..)`, 
 - `xlsx_sheets(path)?` → `Vec<String>` | `xlsx_rows(path, sheet)?` → `Vec<Vec<String>>` | `xlsx_write(path, sheet, &rows)?` | `docx_text(path)?` → `String` | `pptx_slides(path)?` → `Vec<String>` (slide text, presentation order) / `pptx_notes(path)?` → `Vec<String>` (speaker notes per slide, `""` if none) / `pptx_text(path)?` (both, `--- Slide N ---` and `--- Slide N notes ---` blocks) | `pdf_pages(path)?` → `usize` | `pdf_text(path)?` → `String`
 - `img_info(path)?` → `(u32, u32, String)` (`w, h, fmt`) | `img_resize(src, dst, w, h)?` | `img_convert(src, dst)?` | `md_to_html(md)` → `String` | `fuzzy_score(a, b)` → `f64`
 - `qr_svg(data)?` / `qr_text(data)?` | `cron_next(expr, n)?` | `parse_tz("Europe/Berlin")?` | `ip_in_cidr(ip, cidr)?` | `humantime` | `jwt_decode(tok)?` | `x509_inspect_pem(pem)?` | `format_table(&hdrs, &rows)` / `print_table(&hdrs, &rows)`
-- `local_llm(prompt)?` / `local_llm_with(url, model, system, prompt)?` (uses `BOILER_LOCAL_LLM_URL` / `BOILER_LOCAL_LLM_MODEL`)
+- `local_llm(prompt)?` / `local_llm_with(url, model, system, prompt)?` / `local_llm_opts(url, model, system, prompt, &opts)?` (uses `BOILER_LOCAL_LLM_URL` / `BOILER_LOCAL_LLM_MODEL` / `BOILER_LOCAL_LLM_TIMEOUT_SECS` / `BOILER_LOCAL_LLM_TEMP` / `BOILER_LOCAL_LLM_NO_THINK`; `opts`: `timeout_secs`, `no_think`, `api_key`, `messages`, `temperature`, `max_tokens`, etc.)
 - `zip_list(path)?`, `zip_read_entry(path, name)?` | `tar` | `gzip_compress(bytes)?` → `Vec<u8>` | `gzip_decompress(bytes)?` | `brotli_compress(bytes)?` / `brotli_decompress(bytes)?` | `par_gzip_sizes(&paths)?` → `Vec<(PathBuf, usize, usize, String)>` (`path, raw, gz, sha256`; RFC 1952 `zlib-rs` level 6) | `zstd_compress(bytes)?` / `zstd_decompress(bytes)?`
 - `lines.par_iter()` / `text.par_lines()` (`rayon`) | `run_async(fut)?` (Tokio runtime; used automatically when a snippet has `.await`) | `Itertools` (`.unique()`, `.chunks()`, `.join()`) | `AHashMap` / `AHashSet` / `IndexMap` / `IndexSet` | `petgraph` | `bstr` | `futures_util` | `serde_urlencoded` | `pem`
 - `sha256_hex(bytes)` | `blake3_hex(bytes)` | `md5_hex(bytes)` | `crc32_u32(bytes)` | `hmac_sha256_hex(secret, data)?` | `hex_encode(bytes)` / `hex_decode(s)?` | `fnv1a_hex(str)` | `scan_secrets(path)?` / `redact_secrets(s)` / `redact_pii(s)`

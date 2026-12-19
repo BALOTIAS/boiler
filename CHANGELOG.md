@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-19
+
 ### Added
 - **`read_symbol(path, name)`, `repo_overview(dir)`, and `local_llm_opts(url, model, system, prompt, &opts)`** bring Boiler to **193 helpers**. `read_symbol` returns only the lines of one function, class, method, or type (`name` or `Parent::name` / `Parent.name`), and `repo_overview` emits a compact summary of a repository's manifests, stack, scripts, and git branch/dirty file count.
 - **New `boiler mem` / `boiler_mem` loaders:**

@@ -7,7 +7,7 @@
   <title>Boiler, local speed for everyday AI work</title>
   <meta name="description" content="Boiler gives your AI assistant ready tools for spreadsheets, PDFs, logs, and code, and shortens noisy build output. Runs on your machine. MIT licensed.">
   <meta property="og:title" content="Boiler, local speed for everyday AI work">
-  <meta property="og:description" content="Ready tools for spreadsheets, PDFs, logs, and code, shorter build and test output, and an MCP server with 74 crates and 190 helpers. Runs on your machine.">
+  <meta property="og:description" content="Ready tools for spreadsheets, PDFs, logs, and code, shorter build and test output, and an MCP server with 74 crates and 192 helpers. Runs on your machine.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://boiler.sh/">
   <meta property="og:image" content="https://boiler.sh/assets/og-image.png">
@@ -17,7 +17,7 @@
   <meta property="og:image:alt" content="Boiler, local speed for everyday AI work.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Boiler, local speed for everyday AI work">
-  <meta name="twitter:description" content="Ready tools for spreadsheets, PDFs, logs, and code, shorter build and test output, and an MCP server with 74 crates and 190 helpers. Runs on your machine.">
+  <meta name="twitter:description" content="Ready tools for spreadsheets, PDFs, logs, and code, shorter build and test output, and an MCP server with 74 crates and 192 helpers. Runs on your machine.">
   <meta name="twitter:image" content="https://boiler.sh/assets/og-image.png">
   <meta name="twitter:image:alt" content="Boiler, local speed for everyday AI work.">
   <link rel="icon" type="image/svg+xml" href="assets/logo.svg">
@@ -1330,8 +1330,8 @@ boiler mem &lt;get key | set key json | rm key&gt;</code></pre>
                   <div><dt><code>-l</code> <code>--load [table=]path</code></dt><dd>Load a file as a table first. Repeat it for more files.</dd></div>
                   <div><dt><code>-o</code> <code>--out &lt;file&gt;</code></dt><dd>Write the result as .json, .jsonl or .csv, or as an .svg chart.</dd></div>
                   <div><dt><code>--title &lt;text&gt;</code></dt><dd>Title of the chart.</dd></div>
-                  <div><dt><code>path</code></dt><dd>jsonl, csv, tsv, json (<code>data.json@key.path</code>), xlsx (<code>book.xlsx@Sheet</code>, or @* for all sheets).</dd></div>
-                  <div><dt><code>path with a prefix</code></dt><dd><code>fs:dir</code>, <code>text:glob</code> (one row per file), <code>lines:glob</code> (one row per line), <code>pdf:</code>, <code>docx:</code>, <code>pptx:</code>, <code>logs:</code>, <code>env:</code>, <code>git:log</code> and <code>git:files</code> with git log arguments, or <code>git:blame</code> (one row per line, with its commit).</dd></div>
+                  <div><dt><code>path</code></dt><dd>jsonl, csv, tsv, json/yaml/yml/toml (@key.path), xlsx (<code>book.xlsx@Sheet</code>, or @* for all sheets).</dd></div>
+                  <div><dt><code>path with a prefix</code></dt><dd><code>fs:dir</code>, <code>text:glob</code>, <code>lines:glob</code>, <code>symbols:dir</code>, <code>imports:dir</code>, <code>deps:dir</code>, <code>schema:dir</code>, <code>pdf:</code>, <code>docx:</code>, <code>pptx:</code>, <code>logs:</code> (folds stacks, logfmt, fingerprint), <code>env:</code>, <code>git:log</code>|files|blame|diff.</dd></div>
                 </dl>
                 <p class="ref-label">Example</p>
                 <pre class="code-block"><code data-lang="sh">boiler mem sql --load sales.csv "SELECT region, SUM(total) FROM sales GROUP BY region"</code></pre>
@@ -1639,7 +1639,7 @@ boiler docs --json</code></pre>
     <section id="helpers" class="band band-stone">
       <div class="container">
         <h2 class="band-title">Helpers that come with it.</h2>
-        <p class="band-lead">Boiler brings 190 helpers for everyday jobs, so your assistant calls one instead of writing it again. Open a topic to see what each one does. How to call them is in the <a class="prose-link" href="https://github.com/BALOTIAS/boiler/blob/main/plugin/skills/boiler/references/helpers.md" target="_blank" rel="noopener noreferrer">repository</a>.</p>
+        <p class="band-lead">Boiler brings 192 helpers for everyday jobs, so your assistant calls one instead of writing it again. Open a topic to see what each one does. How to call them is in the <a class="prose-link" href="https://github.com/BALOTIAS/boiler/blob/main/plugin/skills/boiler/references/helpers.md" target="_blank" rel="noopener noreferrer">repository</a>.</p>
         <!-- helpers:start -->
           <div class="ref-list">
             <details class="ref-item" id="helpers-1">
@@ -1788,10 +1788,12 @@ boiler docs --json</code></pre>
                   <div><dt><code>stage_text</code></dt><dd>Puts a prepared version of a file into the next commit.</dd></div>
                   <div><dt><code>new_findings</code></dt><dd>Shows linter messages that were not there in an earlier version.</dd></div>
                   <div><dt><code>resolve_conflicts</code></dt><dd>Resolves all merge conflicts of a file by your rule.</dd></div>
-                  <div><dt><code>code_symbols</code></dt><dd>Lists the functions and types of source files.</dd></div>
-                  <div><dt><code>code_imports</code></dt><dd>Lists what source files import.</dd></div>
+                  <div><dt><code>code_symbols</code></dt><dd>Lists the functions and types of source files across common languages, with their enclosing type.</dd></div>
+                  <div><dt><code>code_imports</code></dt><dd>Lists what source files import, including imports that span several lines.</dd></div>
                   <div><dt><code>code_outline</code></dt><dd>Gives a short overview of the source files in a folder.</dd></div>
                   <div><dt><code>code_find_refs</code></dt><dd>Finds where a name is used, and ignores comments and texts.</dd></div>
+                  <div><dt><code>read_symbol</code></dt><dd>Reads only the lines of one function or type from a source file.</dd></div>
+                  <div><dt><code>repo_overview</code></dt><dd>Summarizes a project folder with its manifests, stack, scripts and git state.</dd></div>
                   <div><dt><code>diff_text</code></dt><dd>Compares two texts line by line.</dd></div>
                   <div><dt><code>diff</code></dt><dd>Short name for the same comparison.</dd></div>
                 </dl>

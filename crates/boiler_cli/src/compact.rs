@@ -1,7 +1,7 @@
 use crate::runner::{truncate_head_tail, truncation_log_path};
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -548,31 +548,230 @@ fn compact_git_log(text: &str) -> String {
     joined
 }
 
+fn normalize_failure_cause(line: &str) -> String {
+    let re_num = regex::Regex::new(r"\b\d+\b").unwrap();
+    let re_hex = regex::Regex::new(r"\b0x[0-9a-fA-F]+\b").unwrap();
+    let s = re_hex.replace_all(line.trim(), "<HEX>");
+    let s = re_num.replace_all(&s, "<N>");
+    s.chars().take(120).collect()
+}
+
+fn is_dot_progress_line(t: &str) -> bool {
+    t.len() >= 5 && t.chars().all(|c| matches!(c, '.' | 'S' | 'I' | 's'))
+}
+
 fn compact_test_runner(text: &str) -> String {
     let mut pass_count = 0usize;
     let is_pass_line = |l: &str| {
         let t = l.trim();
-        t.contains(" PASSED") || t.starts_with("✓ ") || t.starts_with("PASS ")
+        t.contains(" PASSED")
+            || t.starts_with("✓ ")
+            || t.starts_with("✔ ")
+            || t.starts_with("PASS ")
+            || t.starts_with("--- PASS:")
+            || t.starts_with("ok  \t")
+            || t.starts_with("Passed!")
+            || is_dot_progress_line(t)
     };
     for line in text.lines() {
         if is_pass_line(line) {
             pass_count += 1;
         }
     }
-    if pass_count <= 10 {
+
+    // Group repeated failure/error causes (occur >= 3 times) and trim redundant stack frames.
+    let is_error_cause = |t: &str| {
+        t.contains("Exception:")
+            || t.contains("Error:")
+            || t.contains("AssertionError")
+            || t.contains("Integrity constraint violation")
+            || t.starts_with("FAILED ")
+            || t.starts_with("FAIL:")
+            || t.starts_with("⨯ ")
+            || t.starts_with("E   ")
+    };
+    let is_stack_frame = |raw: &str, t: &str| {
+        (raw.starts_with("    at ") || raw.starts_with("\tat "))
+            || (t.starts_with('#') && t.chars().nth(1).is_some_and(|c| c.is_ascii_digit()))
+    };
+    let mut cause_counts: BTreeMap<String, usize> = BTreeMap::new();
+    for line in text.lines() {
+        let t = line.trim();
+        if is_error_cause(t) {
+            *cause_counts.entry(normalize_failure_cause(t)).or_insert(0) += 1;
+        }
+    }
+    let repeated: Vec<(String, usize)> =
+        cause_counts.into_iter().filter(|(_, n)| *n >= 3).collect();
+
+    if pass_count <= 5 && repeated.is_empty() {
         return text.to_string();
     }
     let mut out = Vec::new();
+    if !repeated.is_empty() {
+        out.push("[grouped failures]".to_string());
+        let mut sorted = repeated.clone();
+        sorted.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        for (cause, n) in sorted.iter().take(10) {
+            out.push(format!("  {n}x: {cause}"));
+        }
+    }
     let mut note_added = false;
+    let mut seen_stack_blocks = 0usize;
+    let mut in_stack = false;
+    let mut skipped_frames = 0usize;
     for line in text.lines() {
-        if is_pass_line(line) {
+        let t = line.trim();
+        if pass_count > 5 && is_pass_line(line) {
             if !note_added {
                 out.push(format!("[tests: {pass_count} passed lines omitted]"));
                 note_added = true;
             }
+            in_stack = false;
+            continue;
+        }
+        if !repeated.is_empty() && is_stack_frame(line, t) {
+            if !in_stack {
+                in_stack = true;
+                seen_stack_blocks += 1;
+            }
+            if seen_stack_blocks > 2 {
+                skipped_frames += 1;
+                continue;
+            }
+        } else if in_stack {
+            if skipped_frames > 0 {
+                out.push(format!(
+                    "[... {skipped_frames} duplicate stack frames omitted]"
+                ));
+                skipped_frames = 0;
+            }
+            in_stack = false;
+        }
+        out.push(line.to_string());
+    }
+    if skipped_frames > 0 {
+        out.push(format!(
+            "[... {skipped_frames} duplicate stack frames omitted]"
+        ));
+    }
+    let mut joined = out.join("\n");
+    if text.ends_with('\n') && !joined.is_empty() {
+        joined.push('\n');
+    }
+    joined
+}
+
+fn compact_diagnostics(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.len() <= 35 {
+        return text.to_string();
+    }
+    let re_code = regex::Regex::new(
+        r"\b(TS\d{3,5}|CS\d{4}|[A-Z]{1,4}\d{3,4})\b|\[([A-Za-z0-9][A-Za-z0-9_.-]{1,32}(?:/[A-Za-z0-9_.-]+)?)\]",
+    )
+    .unwrap();
+    let re_file = regex::Regex::new(r"([A-Za-z0-9_./-]+\.[A-Za-z0-9]{1,6})(?::\d+|\(\d+)").unwrap();
+
+    let mut by_code: BTreeMap<String, (usize, BTreeSet<String>)> = BTreeMap::new();
+    let mut code_emitted: BTreeMap<String, usize> = BTreeMap::new();
+    let mut code_suppressed: BTreeMap<String, usize> = BTreeMap::new();
+    let mut body = Vec::new();
+    let mut total_diags = 0usize;
+
+    for line in &lines {
+        let t = line.trim();
+        let code_opt = re_code.captures(t).and_then(|c| {
+            c.get(1)
+                .or_else(|| c.get(2))
+                .map(|m| m.as_str().to_string())
+        });
+        if let Some(code) = code_opt {
+            // Skip plain summary lines like "Found 12 errors."
+            if t.starts_with("Found ") || t.starts_with("ERROR ") {
+                body.push((*line).to_string());
+                continue;
+            }
+            total_diags += 1;
+            let file = re_file
+                .captures(t)
+                .map(|c| c[1].to_string())
+                .unwrap_or_default();
+            let entry = by_code.entry(code.clone()).or_insert((0, BTreeSet::new()));
+            entry.0 += 1;
+            if !file.is_empty() {
+                entry.1.insert(file);
+            }
+            let emitted = code_emitted.entry(code.clone()).or_insert(0);
+            if *emitted < 5 {
+                *emitted += 1;
+                body.push((*line).to_string());
+            } else {
+                *code_suppressed.entry(code).or_insert(0) += 1;
+            }
+        } else {
+            body.push((*line).to_string());
+        }
+    }
+
+    if total_diags == 0 {
+        return text.to_string();
+    }
+    let mut ranked: Vec<(String, usize, usize)> = by_code
+        .into_iter()
+        .map(|(c, (cnt, files))| (c, cnt, files.len()))
+        .collect();
+    ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let summary_parts: Vec<String> = ranked
+        .iter()
+        .take(8)
+        .map(|(c, cnt, fcnt)| {
+            if *fcnt > 0 {
+                format!("{c} ({cnt} in {fcnt} files)")
+            } else {
+                format!("{c} ({cnt})")
+            }
+        })
+        .collect();
+    let mut out = vec![format!(
+        "[diagnostics: {total_diags} total — {}]",
+        summary_parts.join(", ")
+    )];
+    out.extend(body);
+    for (c, sup) in code_suppressed {
+        out.push(format!("[+{sup} more of {c}]"));
+    }
+    let mut joined = out.join("\n");
+    if text.ends_with('\n') && !joined.is_empty() {
+        joined.push('\n');
+    }
+    joined
+}
+
+fn compact_build_output(text: &str) -> String {
+    let mut out = Vec::new();
+    let mut skipped = 0usize;
+    for line in text.lines() {
+        let t = line.trim();
+        let is_noise = t.starts_with("transforming (")
+            || t.starts_with("rendering chunks (")
+            || t.starts_with("computing gzip size")
+            || t.contains("Refreshing state...")
+            || (t.starts_with('#')
+                && t.contains("sha256:")
+                && (t.contains("MB /") || t.contains("kB /")))
+            || (t.contains("Pulling fs layer")
+                || t.contains("Waiting")
+                || t.contains("Downloading")
+                || t.contains("Extracting"));
+        if is_noise {
+            skipped += 1;
             continue;
         }
         out.push(line.to_string());
+    }
+    if skipped > 0 {
+        out.insert(0, format!("[build: {skipped} progress lines omitted]"));
     }
     let mut joined = out.join("\n");
     if text.ends_with('\n') && !joined.is_empty() {
@@ -598,7 +797,39 @@ fn compact_ls(text: &str) -> String {
 
 /// Programs with a dedicated filter in `compact_command_output`.
 const FILTERED_PROGRAMS: &[&str] = &[
-    "cargo", "git", "pytest", "vitest", "jest", "npm", "pnpm", "ls",
+    "cargo",
+    "git",
+    "pytest",
+    "vitest",
+    "jest",
+    "npm",
+    "pnpm",
+    "ls",
+    "tsc",
+    "eslint",
+    "biome",
+    "ruff",
+    "mypy",
+    "pyright",
+    "phpstan",
+    "psalm",
+    "larastan",
+    "golangci-lint",
+    "go",
+    "php",
+    "phpunit",
+    "pest",
+    "bun",
+    "playwright",
+    "rspec",
+    "dotnet",
+    "mvn",
+    "gradle",
+    "gradlew",
+    "vite",
+    "next",
+    "docker",
+    "terraform",
 ];
 
 pub fn basename(prog: &str) -> &str {
@@ -609,9 +840,9 @@ pub fn basename(prog: &str) -> &str {
 }
 
 /// Look through launchers that only start another program (`uv run`, `uvx`, `python -m`, `poetry run`,
-/// `pipenv run`, `npx`, `pnpm exec`, `yarn`, `bun x`, `bunx`, `env VAR=value`) to the program whose
-/// output this is, and return the argv from that program on. Not a shell parser: when the launcher's
-/// options are not recognised or the inner program has no filter, `argv` comes back unchanged.
+/// `pipenv run`, `npx`, `pnpm exec`, `yarn`, `bun x`, `bunx`, `composer exec`, `bundle exec`,
+/// `npm run`, `pnpm run`, `bun run`, `env VAR=value`) to the program whose output this is, and
+/// return the argv from that program on.
 pub fn filter_argv(argv: &[String]) -> &[String] {
     let mut rest = argv;
     while let Some(first) = rest.first() {
@@ -650,10 +881,12 @@ pub fn filter_argv(argv: &[String]) -> &[String] {
                 ],
             ),
             "poetry" | "pipenv" if next == Some("run") => (2, &[]),
+            "composer" | "bundle" if next == Some("exec") => (2, &[]),
             "npx" => (1, &["--package", "-p"]),
             "bunx" => (1, &[]),
-            "bun" if next == Some("x") => (2, &[]),
-            "pnpm" if next == Some("exec") => (2, &[]),
+            "bun" if matches!(next, Some("x" | "run")) => (2, &[]),
+            "npm" if next == Some("run") => (2, &[]),
+            "pnpm" if matches!(next, Some("exec" | "run")) => (2, &[]),
             "yarn" if matches!(next, Some("run" | "exec")) => (2, &[]),
             "yarn" => (1, &[]),
             "env" => (1, &["-u", "--unset", "-C", "--chdir"]),
@@ -757,7 +990,21 @@ pub fn compact_command_output(
             }
             _ => stripped,
         },
-        "pytest" | "vitest" | "jest" | "npm" | "pnpm" => compact_test_runner(&stripped),
+        "pytest" | "vitest" | "jest" | "npm" | "pnpm" | "phpunit" | "pest" | "playwright"
+        | "rspec" | "mvn" | "gradle" | "gradlew" => compact_test_runner(&stripped),
+        "go" if sub == "test" => compact_test_runner(&stripped),
+        "bun" if sub == "test" => compact_test_runner(&stripped),
+        "php" if sub == "artisan" || args.iter().any(|a| a.contains("artisan")) => {
+            compact_test_runner(&stripped)
+        }
+        "tsc" | "eslint" | "biome" | "ruff" | "mypy" | "pyright" | "phpstan" | "psalm"
+        | "larastan" | "golangci-lint" => compact_diagnostics(&stripped),
+        "dotnet" => match sub {
+            "test" => compact_test_runner(&stripped),
+            "build" => compact_diagnostics(&stripped),
+            _ => stripped,
+        },
+        "vite" | "next" | "docker" | "terraform" => compact_build_output(&stripped),
         "ls" => compact_ls(&stripped),
         _ => stripped,
     };
@@ -1382,5 +1629,81 @@ new file mode 100644
         assert_eq!(cmds[0]["cmd"], "git log");
         assert!(cmds.iter().any(|c| c["cmd"] == "plate:bundle-landing"));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn compacts_diagnostics_test_runners_and_builds() {
+        let mut tsc = String::new();
+        for i in 0..40 {
+            tsc.push_str(&format!(
+                "src/file_{}.ts({i},1): error TS2339: Property 'foo' does not exist\n",
+                i % 4
+            ));
+        }
+        let c = compact_command_output("tsc", &argv("--noEmit"), &tsc, 2, 65_536, None);
+        assert!(c.text.contains("[diagnostics: 40 total"), "{}", c.text);
+        assert!(c.text.contains("TS2339 (40 in 4 files)"), "{}", c.text);
+        assert!(c.text.contains("[+35 more of TS2339]"), "{}", c.text);
+
+        let mut eslint = String::new();
+        for i in 0..40 {
+            eslint.push_str(&format!(
+                "src/a{i}.ts:1:1 error no-unused-vars [no-unused-vars]\n"
+            ));
+        }
+        let ce = compact_command_output("eslint", &argv("."), &eslint, 1, 65_536, None);
+        assert!(ce.text.contains("no-unused-vars"), "{}", ce.text);
+
+        let mut ruff = String::new();
+        for i in 0..40 {
+            ruff.push_str(&format!("app/m{i}.py:3:1: F401 'os' imported but unused\n"));
+        }
+        let cr = compact_command_output("ruff", &argv("check ."), &ruff, 1, 65_536, None);
+        assert!(cr.text.contains("F401"), "{}", cr.text);
+
+        let mut phpstan = String::new();
+        for i in 0..40 {
+            phpstan.push_str(&format!(
+                "app/Model{i}.php:{i} [method.notFound] Undefined method\n"
+            ));
+        }
+        let cp = compact_command_output("phpstan", &argv("analyse"), &phpstan, 1, 65_536, None);
+        assert!(cp.text.contains("[diagnostics: 40 total"), "{}", cp.text);
+
+        let mut go_test = String::new();
+        for i in 0..10 {
+            go_test.push_str(&format!("--- PASS: TestCase{i} (0.00s)\n"));
+        }
+        go_test.push_str("--- FAIL: TestBoom (0.01s)\n");
+        let cg = compact_command_output("go", &argv("test ./..."), &go_test, 1, 65_536, None);
+        assert!(cg.text.contains("10 passed lines omitted"), "{}", cg.text);
+        assert!(cg.text.contains("TestBoom"), "{}", cg.text);
+
+        let mut pest = String::new();
+        pest.push_str("............\n");
+        for i in 0..4 {
+            pest.push_str(&format!(
+                "FAIL: test_{i}\nIntegrity constraint violation: team_id cannot be null (row {i})\n    at Factory.php:12\n    at Test.php:40\n"
+            ));
+        }
+        let cpest = compact_command_output("php", &argv("artisan test"), &pest, 1, 65_536, None);
+        assert!(cpest.text.contains("[grouped failures]"), "{}", cpest.text);
+        assert!(cpest.text.contains("4x:"), "{}", cpest.text);
+        assert!(
+            cpest.text.contains("duplicate stack frames omitted"),
+            "{}",
+            cpest.text
+        );
+
+        let vite =
+            "transforming (1) src/main.ts\ntransforming (2) src/app.ts\ndist/index.js 42.1 kB\n";
+        let cv = compact_command_output("vite", &argv("build"), vite, 0, 65_536, None);
+        assert!(cv.text.contains("2 progress lines omitted"), "{}", cv.text);
+        assert!(cv.text.contains("dist/index.js 42.1 kB"), "{}", cv.text);
+
+        let docker = "#4 sha256:abc 1.2MB / 4.0MB\nSuccessfully built deadbeef\n";
+        let cd = compact_command_output("docker", &argv("build ."), docker, 0, 65_536, None);
+        assert!(cd.text.contains("1 progress lines omitted"), "{}", cd.text);
+        assert!(cd.text.contains("Successfully built"), "{}", cd.text);
     }
 }

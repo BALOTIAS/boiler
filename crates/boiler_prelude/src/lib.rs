@@ -3277,7 +3277,10 @@ fn split_sql_path_and_sheet(raw: &Path) -> (PathBuf, Option<String>) {
         if (low.ends_with(".xlsx")
             || low.ends_with(".xls")
             || low.ends_with(".ods")
-            || low.ends_with(".json"))
+            || low.ends_with(".json")
+            || low.ends_with(".yaml")
+            || low.ends_with(".yml")
+            || low.ends_with(".toml"))
             && !right.trim().is_empty()
         {
             return (PathBuf::from(left), Some(right.to_string()));
@@ -3640,6 +3643,69 @@ fn mem_sql_load_pptx(table: &str, spec: &str) -> Result<usize> {
     )
 }
 
+fn is_stack_continuation(raw_line: &str, trimmed: &str) -> bool {
+    if raw_line.starts_with(' ') || raw_line.starts_with('\t') {
+        return true;
+    }
+    if trimmed.starts_with("at ")
+        || trimmed.starts_with("Caused by:")
+        || trimmed.starts_with("Traceback (most recent call last):")
+        || trimmed.starts_with("File \"")
+        || trimmed.starts_with("Stack trace:")
+        || trimmed.starts_with("goroutine ")
+        || trimmed.starts_with("[stacktrace]")
+        || trimmed == "\"}"
+        || trimmed == "}"
+    {
+        return true;
+    }
+    if let Some(rest) = trimmed.strip_prefix('#') {
+        if rest.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+            return true;
+        }
+    }
+    if let Some(rest) = trimmed.strip_prefix("... ") {
+        if rest.ends_with(" more") && rest.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+            return true;
+        }
+    }
+    false
+}
+
+fn log_fingerprint(msg: &str) -> String {
+    let s = if let Ok(re) =
+        regex_cached(r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\b")
+    {
+        re.replace_all(msg, "<TS>").into_owned()
+    } else {
+        msg.to_string()
+    };
+    let s = if let Ok(re) = regex_cached(
+        r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b",
+    ) {
+        re.replace_all(&s, "<UUID>").into_owned()
+    } else {
+        s
+    };
+    let s = if let Ok(re) = regex_cached(r"\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b") {
+        re.replace_all(&s, "<IP>").into_owned()
+    } else {
+        s
+    };
+    let s = if let Ok(re) = regex_cached(r"\b0x[0-9a-fA-F]+\b|\b[0-9a-fA-F]{12,}\b") {
+        re.replace_all(&s, "<HEX>").into_owned()
+    } else {
+        s
+    };
+    let s = if let Ok(re) = regex_cached(r"\b\d+\b") {
+        re.replace_all(&s, "<N>").into_owned()
+    } else {
+        s
+    };
+    let collapsed = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    collapsed.chars().take(160).collect()
+}
+
 fn mem_sql_load_logs(table: &str, spec: &str, filter_regex: Option<&str>) -> Result<usize> {
     validate_sql_ident(table)?;
     let files = expand_doc_paths(spec, None)?;
@@ -3647,23 +3713,50 @@ fn mem_sql_load_logs(table: &str, spec: &str, filter_regex: Option<&str>) -> Res
         Some(pat) => Some(regex_cached(pat)?),
         None => None,
     };
+    struct LogEvent {
+        line_no: usize,
+        raw: String,
+        stack: Vec<String>,
+    }
     let per_file: Result<Vec<Vec<Vec<rusqlite::types::Value>>>> = files
         .par_iter()
         .map(|p| {
             let raw = read_text_auto(p)?;
             let f_str = p.to_string_lossy().into_owned();
-            let mut local_rows = Vec::new();
+            let mut events: Vec<LogEvent> = Vec::new();
             for (idx, line) in raw.lines().enumerate() {
                 let trimmed = line.trim();
                 if trimmed.is_empty() {
                     continue;
                 }
-                if let Some(ref re) = re_opt {
-                    if !re.is_match(trimmed) {
+                if let Some(last) = events.last_mut() {
+                    if is_stack_continuation(line, trimmed) {
+                        last.stack.push(trimmed.to_string());
                         continue;
                     }
                 }
-                let parsed = parse_log_line(trimmed);
+                events.push(LogEvent {
+                    line_no: idx + 1,
+                    raw: trimmed.to_string(),
+                    stack: Vec::new(),
+                });
+            }
+
+            let mut local_rows = Vec::new();
+            for ev in events {
+                let stack_text = if ev.stack.is_empty() {
+                    None
+                } else {
+                    Some(ev.stack.join("\n"))
+                };
+                if let Some(ref re) = re_opt {
+                    let matched = re.is_match(&ev.raw)
+                        || stack_text.as_deref().is_some_and(|st| re.is_match(st));
+                    if !matched {
+                        continue;
+                    }
+                }
+                let parsed = parse_log_line(&ev.raw);
                 let opt_str = |k: &str| {
                     parsed
                         .get(k)
@@ -3685,9 +3778,15 @@ fn mem_sql_load_logs(table: &str, spec: &str, filter_regex: Option<&str>) -> Res
                         .map(rusqlite::types::Value::Real)
                         .unwrap_or(rusqlite::types::Value::Null)
                 };
+                let fp_src = parsed
+                    .get("msg")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&ev.raw);
+                let fp = log_fingerprint(fp_src);
                 local_rows.push(vec![
                     rusqlite::types::Value::Text(f_str.clone()),
-                    rusqlite::types::Value::Integer((idx + 1) as i64),
+                    rusqlite::types::Value::Integer(ev.line_no as i64),
                     opt_str("format"),
                     opt_str("ts"),
                     opt_str("level"),
@@ -3699,7 +3798,11 @@ fn mem_sql_load_logs(table: &str, spec: &str, filter_regex: Option<&str>) -> Res
                     opt_str("ip"),
                     opt_str("service"),
                     opt_str("msg"),
-                    rusqlite::types::Value::Text(trimmed.to_string()),
+                    rusqlite::types::Value::Text(ev.raw),
+                    stack_text
+                        .map(rusqlite::types::Value::Text)
+                        .unwrap_or(rusqlite::types::Value::Null),
+                    rusqlite::types::Value::Text(fp),
                 ]);
             }
             Ok(local_rows)
@@ -3723,12 +3826,929 @@ fn mem_sql_load_logs(table: &str, spec: &str, filter_regex: Option<&str>) -> Res
             "service",
             "msg",
             "raw",
+            "stack",
+            "fingerprint",
         ],
         &rows,
     )
 }
 
-/// Load a JSONL, NDJSON, CSV, TSV, Excel (`path.xlsx`, `path.xlsx@Sheet`, or `path.xlsx@*`), JSON (`path.json@nested.rows`), `git:[log|files] [git log args]`, `git:blame [version] [-- paths]`, `fs:<dir|glob>`, `text:<dir|glob>`, `lines:<dir|glob>`, `pdf:<file|glob>`, `docx:<file|glob>`, `pptx:<file|glob>`, `logs:<file|glob>`, or `env:<file|glob>` source into a session SQLite table.
+fn expand_code_paths(spec: &str) -> Result<Vec<PathBuf>> {
+    let trimmed = spec.trim();
+    if trimmed.is_empty() {
+        bail!("empty directory/glob path spec");
+    }
+    let has_glob = trimmed.contains('*') || trimmed.contains('?') || trimmed.contains('[');
+    if !has_glob && Path::new(trimmed).is_dir() {
+        let mut files = walk_repo(trimmed, DEFAULT_CODE_EXTS);
+        files.sort();
+        Ok(files)
+    } else {
+        expand_sql_path_spec(trimmed)
+    }
+}
+
+fn mem_sql_load_symbols(table: &str, spec: &str) -> Result<usize> {
+    use rusqlite::types::Value as Sql;
+    validate_sql_ident(table)?;
+    let files = expand_code_paths(spec)?;
+    let per_file: Vec<Vec<Vec<Sql>>> = files
+        .par_iter()
+        .filter_map(|p| {
+            let syms = code_symbols(p).ok()?;
+            let path = p.to_string_lossy().into_owned();
+            Some(
+                syms.into_iter()
+                    .map(|s| {
+                        let line = s.i64_at("line");
+                        let end_line = s.i64_at("end_line").max(line);
+                        vec![
+                            Sql::Text(path.clone()),
+                            Sql::Text(s.str_at("kind").to_string()),
+                            Sql::Text(s.str_at("name").to_string()),
+                            Sql::Text(s.str_at("parent").to_string()),
+                            Sql::Integer(line),
+                            Sql::Integer(end_line),
+                            Sql::Integer(end_line - line + 1),
+                            Sql::Text(s.str_at("visibility").to_string()),
+                            Sql::Text(s.str_at("signature").to_string()),
+                        ]
+                    })
+                    .collect(),
+            )
+        })
+        .collect();
+    let rows: Vec<Vec<Sql>> = per_file.into_iter().flatten().collect();
+    bulk_insert_sqlite_rows(
+        table,
+        &[
+            "path",
+            "kind",
+            "name",
+            "parent",
+            "line",
+            "end_line",
+            "lines",
+            "visibility",
+            "signature",
+        ],
+        &rows,
+    )
+}
+
+fn mem_sql_load_imports(table: &str, spec: &str) -> Result<usize> {
+    use rusqlite::types::Value as Sql;
+    validate_sql_ident(table)?;
+    let files = expand_code_paths(spec)?;
+    let per_file: Vec<Vec<Vec<Sql>>> = files
+        .par_iter()
+        .filter_map(|p| {
+            let imps = code_imports_detailed(p).ok()?;
+            let path = p.to_string_lossy().into_owned();
+            Some(
+                imps.into_iter()
+                    .map(|(raw, target)| {
+                        vec![Sql::Text(path.clone()), Sql::Text(target), Sql::Text(raw)]
+                    })
+                    .collect(),
+            )
+        })
+        .collect();
+    let rows: Vec<Vec<Sql>> = per_file.into_iter().flatten().collect();
+    bulk_insert_sqlite_rows(table, &["path", "target", "raw"], &rows)
+}
+
+fn is_dep_manifest(p: &Path) -> bool {
+    let Some(name) = p.file_name().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    matches!(
+        name,
+        "package.json" | "composer.json" | "Cargo.toml" | "pyproject.toml" | "go.mod"
+    ) || (name.starts_with("requirements") && name.ends_with(".txt"))
+}
+
+fn parse_dep_manifest(p: &Path) -> Vec<(String, String, String, String, String, i64)> {
+    let name = p
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_string();
+    let manifest = p.to_string_lossy().into_owned();
+    let mut out = Vec::new();
+    let Ok(text) = read_text_auto(p) else {
+        return out;
+    };
+    match name.as_str() {
+        "package.json" => {
+            if let Ok(v) = serde_json::from_str::<Value>(&text) {
+                for (sec, dev) in [
+                    ("dependencies", 0i64),
+                    ("devDependencies", 1),
+                    ("peerDependencies", 0),
+                    ("optionalDependencies", 0),
+                ] {
+                    if let Some(obj) = v.get(sec).and_then(|x| x.as_object()) {
+                        for (k, ver) in obj {
+                            out.push((
+                                manifest.clone(),
+                                "npm".to_string(),
+                                k.clone(),
+                                ver.as_str().unwrap_or("").to_string(),
+                                sec.to_string(),
+                                dev,
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        "composer.json" => {
+            if let Ok(v) = serde_json::from_str::<Value>(&text) {
+                for (sec, dev) in [("require", 0i64), ("require-dev", 1)] {
+                    if let Some(obj) = v.get(sec).and_then(|x| x.as_object()) {
+                        for (k, ver) in obj {
+                            out.push((
+                                manifest.clone(),
+                                "composer".to_string(),
+                                k.clone(),
+                                ver.as_str().unwrap_or("").to_string(),
+                                sec.to_string(),
+                                dev,
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        "Cargo.toml" => {
+            if let Ok(v) = toml_str(&text) {
+                let mut push_tbl =
+                    |tbl: &toml::map::Map<String, toml::Value>, sec: &str, dev: i64| {
+                        for (k, spec) in tbl {
+                            let ver = match spec {
+                                toml::Value::String(s) => s.clone(),
+                                toml::Value::Table(t) => t
+                                    .get("version")
+                                    .and_then(|x| x.as_str())
+                                    .map(str::to_string)
+                                    .or_else(|| {
+                                        t.get("path")
+                                            .and_then(|x| x.as_str())
+                                            .map(|s| format!("path:{s}"))
+                                    })
+                                    .or_else(|| {
+                                        t.get("git")
+                                            .and_then(|x| x.as_str())
+                                            .map(|s| format!("git:{s}"))
+                                    })
+                                    .or_else(|| {
+                                        t.get("workspace")
+                                            .and_then(|x| x.as_bool())
+                                            .filter(|b| *b)
+                                            .map(|_| "workspace".to_string())
+                                    })
+                                    .unwrap_or_default(),
+                                _ => String::new(),
+                            };
+                            out.push((
+                                manifest.clone(),
+                                "cargo".to_string(),
+                                k.clone(),
+                                ver,
+                                sec.to_string(),
+                                dev,
+                            ));
+                        }
+                    };
+                for (sec, dev) in [
+                    ("dependencies", 0i64),
+                    ("dev-dependencies", 1),
+                    ("build-dependencies", 1),
+                ] {
+                    if let Some(tbl) = v.get(sec).and_then(|x| x.as_table()) {
+                        push_tbl(tbl, sec, dev);
+                    }
+                }
+                if let Some(tbl) = v
+                    .get("workspace")
+                    .and_then(|w| w.get("dependencies"))
+                    .and_then(|x| x.as_table())
+                {
+                    push_tbl(tbl, "workspace.dependencies", 0);
+                }
+            }
+        }
+        "pyproject.toml" => {
+            if let Ok(v) = toml_str(&text) {
+                let split_pep508 = |raw: &str| -> (String, String) {
+                    let s = raw.split(';').next().unwrap_or(raw).trim();
+                    for op in ["==", ">=", "<=", "~=", "!=", ">", "<"] {
+                        if let Some((pkg, rest)) = s.split_once(op) {
+                            let pkg_name = pkg.split('[').next().unwrap_or(pkg).trim().to_string();
+                            return (pkg_name, format!("{op}{}", rest.trim()));
+                        }
+                    }
+                    let pkg_name = s.split('[').next().unwrap_or(s).trim().to_string();
+                    (pkg_name, String::new())
+                };
+                if let Some(arr) = v
+                    .get("project")
+                    .and_then(|p| p.get("dependencies"))
+                    .and_then(|d| d.as_array())
+                {
+                    for item in arr.iter().filter_map(|x| x.as_str()) {
+                        let (pkg, ver) = split_pep508(item);
+                        if !pkg.is_empty() {
+                            out.push((
+                                manifest.clone(),
+                                "python".to_string(),
+                                pkg,
+                                ver,
+                                "project.dependencies".to_string(),
+                                0,
+                            ));
+                        }
+                    }
+                }
+                if let Some(opt_tbl) = v
+                    .get("project")
+                    .and_then(|p| p.get("optional-dependencies"))
+                    .and_then(|d| d.as_table())
+                {
+                    for (grp, arr_val) in opt_tbl {
+                        if let Some(arr) = arr_val.as_array() {
+                            for item in arr.iter().filter_map(|x| x.as_str()) {
+                                let (pkg, ver) = split_pep508(item);
+                                if !pkg.is_empty() {
+                                    out.push((
+                                        manifest.clone(),
+                                        "python".to_string(),
+                                        pkg,
+                                        ver,
+                                        format!("project.optional-dependencies.{grp}"),
+                                        1,
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(poetry) = v
+                    .get("tool")
+                    .and_then(|t| t.get("poetry"))
+                    .and_then(|p| p.as_table())
+                {
+                    if let Some(tbl) = poetry.get("dependencies").and_then(|d| d.as_table()) {
+                        for (k, spec) in tbl {
+                            let ver = match spec {
+                                toml::Value::String(s) => s.clone(),
+                                toml::Value::Table(t) => t
+                                    .get("version")
+                                    .and_then(|x| x.as_str())
+                                    .unwrap_or("")
+                                    .to_string(),
+                                _ => String::new(),
+                            };
+                            out.push((
+                                manifest.clone(),
+                                "poetry".to_string(),
+                                k.clone(),
+                                ver,
+                                "tool.poetry.dependencies".to_string(),
+                                0,
+                            ));
+                        }
+                    }
+                    if let Some(groups) = poetry.get("group").and_then(|g| g.as_table()) {
+                        for (grp, gval) in groups {
+                            if let Some(tbl) = gval.get("dependencies").and_then(|d| d.as_table()) {
+                                for (k, spec) in tbl {
+                                    let ver = match spec {
+                                        toml::Value::String(s) => s.clone(),
+                                        toml::Value::Table(t) => t
+                                            .get("version")
+                                            .and_then(|x| x.as_str())
+                                            .unwrap_or("")
+                                            .to_string(),
+                                        _ => String::new(),
+                                    };
+                                    out.push((
+                                        manifest.clone(),
+                                        "poetry".to_string(),
+                                        k.clone(),
+                                        ver,
+                                        format!("tool.poetry.group.{grp}.dependencies"),
+                                        1,
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        "go.mod" => {
+            let mut in_require = false;
+            for raw in text.lines() {
+                let line = raw.split("//").next().unwrap_or(raw).trim();
+                if line.is_empty() {
+                    continue;
+                }
+                if line.starts_with("require (") || line == "require(" {
+                    in_require = true;
+                    continue;
+                }
+                if in_require && line == ")" {
+                    in_require = false;
+                    continue;
+                }
+                let entry = if in_require {
+                    Some(line)
+                } else {
+                    line.strip_prefix("require ").map(str::trim)
+                };
+                if let Some(e) = entry {
+                    let parts: Vec<&str> = e.split_whitespace().collect();
+                    if parts.len() >= 2 {
+                        let indirect = raw.contains("// indirect");
+                        out.push((
+                            manifest.clone(),
+                            "go".to_string(),
+                            parts[0].to_string(),
+                            parts[1].to_string(),
+                            if indirect { "indirect" } else { "require" }.to_string(),
+                            0,
+                        ));
+                    }
+                }
+            }
+        }
+        other if other.starts_with("requirements") && other.ends_with(".txt") => {
+            for raw in text.lines() {
+                let line = raw.split('#').next().unwrap_or(raw).trim();
+                if line.is_empty() || line.starts_with('-') {
+                    continue;
+                }
+                let s = line.split(';').next().unwrap_or(line).trim();
+                let mut found = None;
+                for op in ["==", ">=", "<=", "~=", "!=", ">", "<"] {
+                    if let Some((pkg, rest)) = s.split_once(op) {
+                        found = Some((pkg.trim().to_string(), format!("{op}{}", rest.trim())));
+                        break;
+                    }
+                }
+                let (pkg, ver) = found.unwrap_or_else(|| (s.to_string(), String::new()));
+                if !pkg.is_empty() {
+                    out.push((
+                        manifest.clone(),
+                        "python".to_string(),
+                        pkg,
+                        ver,
+                        "requirements".to_string(),
+                        0,
+                    ));
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+fn mem_sql_load_deps(table: &str, spec: &str) -> Result<usize> {
+    use rusqlite::types::Value as Sql;
+    validate_sql_ident(table)?;
+    let trimmed = spec.trim();
+    let files: Vec<PathBuf> = if Path::new(trimmed).is_file() {
+        vec![PathBuf::from(trimmed)]
+    } else if Path::new(trimmed).is_dir() {
+        let mut v: Vec<PathBuf> = walk_repo(trimmed, &[])
+            .into_iter()
+            .filter(|p| is_dep_manifest(p))
+            .collect();
+        v.sort();
+        v
+    } else {
+        expand_sql_path_spec(trimmed)?
+            .into_iter()
+            .filter(|p| is_dep_manifest(p))
+            .collect()
+    };
+    let mut rows = Vec::new();
+    for f in files {
+        for (manifest, eco, name, ver, sec, dev) in parse_dep_manifest(&f) {
+            rows.push(vec![
+                Sql::Text(manifest),
+                Sql::Text(eco),
+                Sql::Text(name),
+                Sql::Text(ver),
+                Sql::Text(sec),
+                Sql::Integer(dev),
+            ]);
+        }
+    }
+    bulk_insert_sqlite_rows(
+        table,
+        &["manifest", "ecosystem", "name", "version", "section", "dev"],
+        &rows,
+    )
+}
+
+#[derive(Default)]
+struct SchemaCol {
+    table_name: String,
+    column_name: String,
+    col_type: String,
+    nullable: i64,
+    primary_key: i64,
+    indexed: i64,
+    fk_table: String,
+    fk_col: String,
+    source_file: String,
+    line: i64,
+}
+
+fn strip_sql_ident_quotes(s: &str) -> String {
+    s.trim()
+        .trim_matches(|c| matches!(c, '"' | '`' | '[' | ']' | '\''))
+        .to_string()
+}
+
+fn parse_schema_sql(src_path: &str, text: &str, cols: &mut Vec<SchemaCol>) {
+    let re_create = regex_cached(
+        r#"(?i)^\s*CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([`"\[]?[A-Za-z0-9_.\-]+[`"\]]?)\s*\("#,
+    )
+    .ok();
+    let re_alter = regex_cached(
+        r#"(?i)^\s*ALTER\s+TABLE\s+([`"\[]?[A-Za-z0-9_.\-]+[`"\]]?)\s+ADD\s+(?:COLUMN\s+)?([`"\[]?[A-Za-z0-9_]+[`"\]]?)\s+([A-Za-z0-9_().,]+)(.*)$"#,
+    )
+    .ok();
+    let re_index = regex_cached(
+        r#"(?i)^\s*CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?\S+\s+ON\s+([`"\[]?[A-Za-z0-9_.\-]+[`"\]]?)\s*\(([^)]+)\)"#,
+    )
+    .ok();
+    let re_fk_tbl = regex_cached(
+        r#"(?i)FOREIGN\s+KEY\s*\(([^)]+)\)\s+REFERENCES\s+([`"\[]?[A-Za-z0-9_.\-]+[`"\]]?)\s*\(([^)]+)\)"#,
+    )
+    .ok();
+    let re_pk_tbl =
+        regex_cached(r#"(?i)^\s*(?:CONSTRAINT\s+\S+\s+)?PRIMARY\s+KEY\s*\(([^)]+)\)"#).ok();
+    let re_inline_ref =
+        regex_cached(r#"(?i)REFERENCES\s+([`"\[]?[A-Za-z0-9_.\-]+[`"\]]?)\s*\(([^)]+)\)"#).ok();
+
+    let mut cur_table: Option<String> = None;
+    let mut indexes: Vec<(String, String)> = Vec::new();
+    let mut fks: Vec<(String, String, String, String)> = Vec::new();
+    let mut pks: Vec<(String, String)> = Vec::new();
+
+    for (idx, raw) in text.lines().enumerate() {
+        let line_no = idx as i64 + 1;
+        let line = raw.split("--").next().unwrap_or(raw).trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(ref tbl) = cur_table {
+            if line.starts_with(')') {
+                cur_table = None;
+                continue;
+            }
+            let entry = line.trim_end_matches([',', ';']).trim();
+            if entry.is_empty() {
+                continue;
+            }
+            let up = entry.to_ascii_uppercase();
+            if let Some(c) = re_fk_tbl.as_ref().and_then(|r| r.captures(entry)) {
+                let col_n = strip_sql_ident_quotes(&c[1]);
+                let fk_t = strip_sql_ident_quotes(&c[2]);
+                let fk_c = strip_sql_ident_quotes(&c[3]);
+                fks.push((tbl.clone(), col_n, fk_t, fk_c));
+                continue;
+            }
+            if let Some(c) = re_pk_tbl.as_ref().and_then(|r| r.captures(entry)) {
+                for part in c[1].split(',') {
+                    pks.push((tbl.clone(), strip_sql_ident_quotes(part)));
+                }
+                continue;
+            }
+            if up.starts_with("UNIQUE ")
+                || up.starts_with("CHECK ")
+                || up.starts_with("CONSTRAINT ")
+                || up.starts_with("KEY ")
+                || up.starts_with("INDEX ")
+            {
+                continue;
+            }
+            let mut parts = entry.split_whitespace();
+            let (Some(col_raw), Some(col_ty)) = (parts.next(), parts.next()) else {
+                continue;
+            };
+            let col_name = strip_sql_ident_quotes(col_raw);
+            let is_pk = up.contains("PRIMARY KEY");
+            let is_not_null = up.contains("NOT NULL") || is_pk;
+            let is_unique = up.contains("UNIQUE") || is_pk;
+            let (fk_table, fk_col) = re_inline_ref
+                .as_ref()
+                .and_then(|r| r.captures(entry))
+                .map(|c| (strip_sql_ident_quotes(&c[1]), strip_sql_ident_quotes(&c[2])))
+                .unwrap_or_default();
+            cols.push(SchemaCol {
+                table_name: tbl.clone(),
+                column_name: col_name,
+                col_type: col_ty.trim_end_matches(',').to_string(),
+                nullable: if is_not_null { 0 } else { 1 },
+                primary_key: if is_pk { 1 } else { 0 },
+                indexed: if is_unique { 1 } else { 0 },
+                fk_table,
+                fk_col,
+                source_file: src_path.to_string(),
+                line: line_no,
+            });
+            continue;
+        }
+        if let Some(c) = re_create.as_ref().and_then(|r| r.captures(line)) {
+            let tbl = strip_sql_ident_quotes(&c[1]);
+            if !line.contains(");") {
+                cur_table = Some(tbl);
+            }
+            continue;
+        }
+        if let Some(c) = re_alter.as_ref().and_then(|r| r.captures(line)) {
+            let tbl = strip_sql_ident_quotes(&c[1]);
+            let col_name = strip_sql_ident_quotes(&c[2]);
+            let col_ty = c[3].trim_end_matches(';').to_string();
+            let rest = &c[4];
+            let up = rest.to_ascii_uppercase();
+            let is_pk = up.contains("PRIMARY KEY");
+            let is_not_null = up.contains("NOT NULL") || is_pk;
+            let is_unique = up.contains("UNIQUE") || is_pk;
+            let (fk_table, fk_col) = re_inline_ref
+                .as_ref()
+                .and_then(|r| r.captures(rest))
+                .map(|rc| {
+                    (
+                        strip_sql_ident_quotes(&rc[1]),
+                        strip_sql_ident_quotes(&rc[2]),
+                    )
+                })
+                .unwrap_or_default();
+            cols.push(SchemaCol {
+                table_name: tbl,
+                column_name: col_name,
+                col_type: col_ty,
+                nullable: if is_not_null { 0 } else { 1 },
+                primary_key: if is_pk { 1 } else { 0 },
+                indexed: if is_unique { 1 } else { 0 },
+                fk_table,
+                fk_col,
+                source_file: src_path.to_string(),
+                line: line_no,
+            });
+            continue;
+        }
+        if let Some(c) = re_index.as_ref().and_then(|r| r.captures(line)) {
+            let tbl = strip_sql_ident_quotes(&c[1]);
+            for part in c[2].split(',') {
+                indexes.push((tbl.clone(), strip_sql_ident_quotes(part)));
+            }
+        }
+    }
+    for (t, c, ft, fc) in fks {
+        for col in cols.iter_mut() {
+            if col.table_name.eq_ignore_ascii_case(&t) && col.column_name.eq_ignore_ascii_case(&c) {
+                col.fk_table = ft.clone();
+                col.fk_col = fc.clone();
+            }
+        }
+    }
+    for (t, c) in pks {
+        for col in cols.iter_mut() {
+            if col.table_name.eq_ignore_ascii_case(&t) && col.column_name.eq_ignore_ascii_case(&c) {
+                col.primary_key = 1;
+                col.nullable = 0;
+                col.indexed = 1;
+            }
+        }
+    }
+    for (t, c) in indexes {
+        for col in cols.iter_mut() {
+            if col.table_name.eq_ignore_ascii_case(&t) && col.column_name.eq_ignore_ascii_case(&c) {
+                col.indexed = 1;
+            }
+        }
+    }
+}
+
+fn parse_schema_prisma(src_path: &str, text: &str, cols: &mut Vec<SchemaCol>) {
+    let re_model = regex_cached(r#"^\s*model\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{"#).ok();
+    let re_map = regex_cached(r#"@@map\s*\(\s*"([^"]+)"\s*\)"#).ok();
+    let re_idx = regex_cached(r#"@@(?:index|unique)\s*\(\s*\[([^\]]+)\]"#).ok();
+    let re_rel =
+        regex_cached(r#"@relation\s*\([^)]*fields:\s*\[([^\]]+)\][^)]*references:\s*\[([^\]]+)\]"#)
+            .ok();
+
+    let mut cur_model: Option<String> = None;
+    let mut start_idx = 0usize;
+    let mut model_map: Option<String> = None;
+    let mut model_indexes: Vec<String> = Vec::new();
+    let mut model_fks: Vec<(String, String, String)> = Vec::new();
+
+    for (idx, raw) in text.lines().enumerate() {
+        let line_no = idx as i64 + 1;
+        let line = raw.split("//").next().unwrap_or(raw).trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(mname) = cur_model.clone() {
+            if line == "}" {
+                let final_name = model_map.take().unwrap_or(mname);
+                for c in cols[start_idx..].iter_mut() {
+                    c.table_name = final_name.clone();
+                    if model_indexes.iter().any(|x| x == &c.column_name) {
+                        c.indexed = 1;
+                    }
+                    if let Some((_, ft, fc)) = model_fks
+                        .iter()
+                        .find(|(col_n, _, _)| col_n == &c.column_name)
+                    {
+                        c.fk_table = ft.clone();
+                        c.fk_col = fc.clone();
+                    }
+                }
+                model_indexes.clear();
+                model_fks.clear();
+                cur_model = None;
+                continue;
+            }
+            if let Some(c) = re_map.as_ref().and_then(|r| r.captures(line)) {
+                model_map = Some(c[1].to_string());
+                continue;
+            }
+            if let Some(c) = re_idx.as_ref().and_then(|r| r.captures(line)) {
+                for part in c[1].split(',') {
+                    model_indexes.push(part.trim().to_string());
+                }
+                continue;
+            }
+            if line.starts_with("@@") {
+                continue;
+            }
+            if let Some(c) = re_rel.as_ref().and_then(|r| r.captures(line)) {
+                let target_model = line
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or("")
+                    .trim_end_matches(['?', '[', ']'])
+                    .to_string();
+                let fk_field = c[1].split(',').next().unwrap_or("").trim().to_string();
+                let fk_ref = c[2].split(',').next().unwrap_or("").trim().to_string();
+                if !fk_field.is_empty() {
+                    model_fks.push((fk_field, target_model, fk_ref));
+                }
+                continue;
+            }
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            if parts.len() >= 2 {
+                let col_name = parts[0].to_string();
+                let raw_ty = parts[1];
+                let nullable = raw_ty.ends_with('?');
+                let clean_ty = raw_ty.trim_end_matches('?').to_string();
+                let is_pk = line.contains("@id");
+                let is_idx = is_pk || line.contains("@unique");
+                cols.push(SchemaCol {
+                    table_name: mname,
+                    column_name: col_name,
+                    col_type: clean_ty,
+                    nullable: if nullable { 1 } else { 0 },
+                    primary_key: if is_pk { 1 } else { 0 },
+                    indexed: if is_idx { 1 } else { 0 },
+                    fk_table: String::new(),
+                    fk_col: String::new(),
+                    source_file: src_path.to_string(),
+                    line: line_no,
+                });
+            }
+            continue;
+        }
+        if let Some(c) = re_model.as_ref().and_then(|r| r.captures(line)) {
+            cur_model = Some(c[1].to_string());
+            start_idx = cols.len();
+            model_map = None;
+            model_indexes.clear();
+            model_fks.clear();
+        }
+    }
+}
+
+fn parse_schema_laravel(src_path: &str, text: &str, cols: &mut Vec<SchemaCol>) {
+    let re_schema = regex_cached(r#"Schema::(?:create|table)\s*\(\s*['"]([^'"]+)['"]"#).ok();
+    let re_col =
+        regex_cached(r#"\$table->([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*(?:['"]([^'"]+)['"])?"#).ok();
+    let re_constrained = regex_cached(r#"->constrained\s*\(\s*(?:['"]([^'"]+)['"])?"#).ok();
+    let re_fk = regex_cached(
+        r#"->foreign\s*\(\s*['"]([^'"]+)['"]\s*\).*?->references\s*\(\s*['"]([^'"]+)['"]\s*\).*?->on\s*\(\s*['"]([^'"]+)['"]"#,
+    )
+    .ok();
+
+    let mut cur_table: Option<String> = None;
+    let mut brace_depth: i32 = 0;
+
+    for (idx, raw) in text.lines().enumerate() {
+        let line_no = idx as i64 + 1;
+        let line = raw.trim();
+        if let Some(c) = re_schema.as_ref().and_then(|r| r.captures(line)) {
+            cur_table = Some(c[1].to_string());
+            brace_depth = line.chars().filter(|&ch| ch == '{').count() as i32
+                - line.chars().filter(|&ch| ch == '}').count() as i32;
+            continue;
+        }
+        if let Some(ref tbl) = cur_table.clone() {
+            brace_depth += line.chars().filter(|&ch| ch == '{').count() as i32;
+            brace_depth -= line.chars().filter(|&ch| ch == '}').count() as i32;
+            if let Some(c) = re_fk.as_ref().and_then(|r| r.captures(line)) {
+                let col_n = &c[1];
+                let fk_c = &c[2];
+                let fk_t = &c[3];
+                for col in cols.iter_mut() {
+                    if col.table_name == *tbl && col.column_name == col_n {
+                        col.fk_table = fk_t.to_string();
+                        col.fk_col = fk_c.to_string();
+                    }
+                }
+            } else if let Some(c) = re_col.as_ref().and_then(|r| r.captures(line)) {
+                let method = &c[1];
+                let col_opt = c.get(2).map(|m| m.as_str());
+                match method {
+                    "timestamps" | "nullableTimestamps" => {
+                        for ts_col in ["created_at", "updated_at"] {
+                            cols.push(SchemaCol {
+                                table_name: tbl.clone(),
+                                column_name: ts_col.to_string(),
+                                col_type: "timestamp".to_string(),
+                                nullable: 1,
+                                primary_key: 0,
+                                indexed: 0,
+                                fk_table: String::new(),
+                                fk_col: String::new(),
+                                source_file: src_path.to_string(),
+                                line: line_no,
+                            });
+                        }
+                    }
+                    "softDeletes" => {
+                        let cn = col_opt.unwrap_or("deleted_at");
+                        cols.push(SchemaCol {
+                            table_name: tbl.clone(),
+                            column_name: cn.to_string(),
+                            col_type: "timestamp".to_string(),
+                            nullable: 1,
+                            primary_key: 0,
+                            indexed: 0,
+                            fk_table: String::new(),
+                            fk_col: String::new(),
+                            source_file: src_path.to_string(),
+                            line: line_no,
+                        });
+                    }
+                    "index" | "unique" | "primary" => {
+                        if let Some(cn) = col_opt {
+                            for col in cols.iter_mut() {
+                                if col.table_name == *tbl && col.column_name == cn {
+                                    col.indexed = 1;
+                                    if method == "primary" {
+                                        col.primary_key = 1;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    "id" => {
+                        cols.push(SchemaCol {
+                            table_name: tbl.clone(),
+                            column_name: col_opt.unwrap_or("id").to_string(),
+                            col_type: "bigint".to_string(),
+                            nullable: 0,
+                            primary_key: 1,
+                            indexed: 1,
+                            fk_table: String::new(),
+                            fk_col: String::new(),
+                            source_file: src_path.to_string(),
+                            line: line_no,
+                        });
+                    }
+                    "foreign" | "dropColumn" | "dropForeign" | "dropIndex" | "renameColumn" => {}
+                    _ => {
+                        if let Some(cn) = col_opt {
+                            let is_pk = line.contains("->primary()");
+                            let is_idx =
+                                is_pk || line.contains("->index()") || line.contains("->unique()");
+                            let nullable = line.contains("->nullable()") && !is_pk;
+                            let (mut fk_table, mut fk_col) = (String::new(), String::new());
+                            if method == "foreignId" {
+                                if let Some(cc) =
+                                    re_constrained.as_ref().and_then(|r| r.captures(line))
+                                {
+                                    fk_table =
+                                        cc.get(1).map(|m| m.as_str().to_string()).unwrap_or_else(
+                                            || format!("{}s", cn.strip_suffix("_id").unwrap_or(cn)),
+                                        );
+                                    fk_col = "id".to_string();
+                                }
+                            }
+                            cols.push(SchemaCol {
+                                table_name: tbl.clone(),
+                                column_name: cn.to_string(),
+                                col_type: method.to_string(),
+                                nullable: if nullable { 1 } else { 0 },
+                                primary_key: if is_pk { 1 } else { 0 },
+                                indexed: if is_idx { 1 } else { 0 },
+                                fk_table,
+                                fk_col,
+                                source_file: src_path.to_string(),
+                                line: line_no,
+                            });
+                        }
+                    }
+                }
+            }
+            if brace_depth <= 0 && line.contains("});") {
+                cur_table = None;
+            }
+        }
+    }
+}
+
+fn mem_sql_load_schema(table: &str, spec: &str) -> Result<usize> {
+    use rusqlite::types::Value as Sql;
+    validate_sql_ident(table)?;
+    let trimmed = spec.trim();
+    let files: Vec<PathBuf> = if !trimmed.contains('*')
+        && !trimmed.contains('?')
+        && !trimmed.contains('[')
+        && Path::new(trimmed).is_dir()
+    {
+        let mut v = walk_repo(trimmed, &["sql", "prisma", "php"]);
+        v.sort();
+        v
+    } else {
+        expand_sql_path_spec(trimmed)?
+    };
+    let mut cols: Vec<SchemaCol> = Vec::new();
+    for f in files {
+        let ext = f
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        let Ok(text) = read_text_auto(&f) else {
+            continue;
+        };
+        let src_path = f.to_string_lossy().into_owned();
+        match ext.as_str() {
+            "sql" => parse_schema_sql(&src_path, &text, &mut cols),
+            "prisma" => parse_schema_prisma(&src_path, &text, &mut cols),
+            "php" if text.contains("Schema::create") || text.contains("Schema::table") => {
+                parse_schema_laravel(&src_path, &text, &mut cols);
+            }
+            _ => {}
+        }
+    }
+    let rows: Vec<Vec<Sql>> = cols
+        .into_iter()
+        .map(|c| {
+            vec![
+                Sql::Text(c.table_name),
+                Sql::Text(c.column_name),
+                Sql::Text(c.col_type),
+                Sql::Integer(c.nullable),
+                Sql::Integer(c.primary_key),
+                Sql::Integer(c.indexed),
+                Sql::Text(c.fk_table),
+                Sql::Text(c.fk_col),
+                Sql::Text(c.source_file),
+                Sql::Integer(c.line),
+            ]
+        })
+        .collect();
+    bulk_insert_sqlite_rows(
+        table,
+        &[
+            "table_name",
+            "column_name",
+            "col_type",
+            "nullable",
+            "primary_key",
+            "indexed",
+            "fk_table",
+            "fk_col",
+            "source_file",
+            "line",
+        ],
+        &rows,
+    )
+}
+
+/// Load a JSONL, NDJSON, CSV, TSV, Excel (`path.xlsx`, `path.xlsx@Sheet`, or `path.xlsx@*`), JSON (`path.json@nested.rows`), YAML (`path.yaml@nested.rows`), TOML (`path.toml@nested.rows`), `git:[log|files|blame|diff] [args]`, `fs:<dir|glob>`, `text:<dir|glob>`, `lines:<dir|glob>`, `pdf:<file|glob>`, `docx:<file|glob>`, `pptx:<file|glob>`, `logs:<file|glob>`, `env:<file|glob>`, `symbols:<dir|glob>`, `imports:<dir|glob>`, `deps:<dir|file>`, or `schema:<dir|glob>` source into a session SQLite table.
 pub fn mem_sql_load_file(table: &str, path: impl AsRef<Path>) -> Result<usize> {
     validate_sql_ident(table)?;
     let raw = path.as_ref().to_string_lossy();
@@ -3759,8 +4779,49 @@ pub fn mem_sql_load_file(table: &str, path: impl AsRef<Path>) -> Result<usize> {
     if let Some(spec) = raw.strip_prefix("git:") {
         return mem_sql_load_git(table, spec);
     }
+    if let Some(spec) = raw.strip_prefix("symbols:") {
+        return mem_sql_load_symbols(table, spec);
+    }
+    if let Some(spec) = raw.strip_prefix("imports:") {
+        return mem_sql_load_imports(table, spec);
+    }
+    if let Some(spec) = raw.strip_prefix("deps:") {
+        return mem_sql_load_deps(table, spec);
+    }
+    if let Some(spec) = raw.strip_prefix("schema:") {
+        return mem_sql_load_schema(table, spec);
+    }
     let (actual_path, sheet) = split_sql_path_and_sheet(path.as_ref());
     load_file_with_sheet(table, &actual_path, sheet.as_deref())
+}
+
+fn load_structured_items(
+    table: &str,
+    path: &Path,
+    items: Vec<Value>,
+    sheet: Option<&str>,
+) -> Result<usize> {
+    let maps = match sheet.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(at) => {
+            let rows = json_rows_at(items, at);
+            if rows.is_empty() {
+                bail!("no rows at `{at}` in {}", path.display());
+            }
+            rows
+        }
+        None => items
+            .into_iter()
+            .map(|item| match item {
+                Value::Object(map) => Ok(map),
+                _ => bail!(
+                    "expected object or array of objects in {} (for a nested array use `{}@key.path`)",
+                    path.display(),
+                    path.display()
+                ),
+            })
+            .collect::<Result<Vec<_>>>()?,
+    };
+    insert_json_objects(table, &maps)
 }
 
 fn load_file_with_opts(
@@ -3781,27 +4842,32 @@ fn load_file_with_opts(
         "json" => {
             // One JSON value or several back to back; `sheet` (`file.json@a.b`) picks nested rows.
             let items = json_stream_file(path)?;
-            let maps = match sheet.map(str::trim).filter(|s| !s.is_empty()) {
-                Some(at) => {
-                    let rows = json_rows_at(items, at);
-                    if rows.is_empty() {
-                        bail!("no rows at `{at}` in {}", path.display());
-                    }
-                    rows
+            load_structured_items(table, path, items, sheet)
+        }
+        "yaml" | "yml" => {
+            use serde::Deserialize;
+            let raw = read_text_auto(path)?;
+            let mut items = Vec::new();
+            for doc in serde_yaml::Deserializer::from_str(&raw) {
+                let v = Value::deserialize(doc)
+                    .with_context(|| format!("failed to parse YAML {}", path.display()))?;
+                match v {
+                    Value::Array(arr) => items.extend(arr),
+                    Value::Null => {}
+                    other => items.push(other),
                 }
-                None => items
-                    .into_iter()
-                    .map(|item| match item {
-                        Value::Object(map) => Ok(map),
-                        _ => bail!(
-                            "expected JSON object or array of objects in {} (for a nested array use `{}@key.path`)",
-                            path.display(),
-                            path.display()
-                        ),
-                    })
-                    .collect::<Result<Vec<_>>>()?,
+            }
+            load_structured_items(table, path, items, sheet)
+        }
+        "toml" => {
+            let tv = toml_file(path)?;
+            let v = serde_json::to_value(tv)
+                .with_context(|| format!("failed to convert TOML {}", path.display()))?;
+            let items = match v {
+                Value::Array(arr) => arr,
+                other => vec![other],
             };
-            insert_json_objects(table, &maps)
+            load_structured_items(table, path, items, sheet)
         }
         other => bail!(
             "unsupported SQL load extension `.{other}` for `{}` (expected one of: {SQL_LOAD_SOURCES})",
@@ -3813,7 +4879,7 @@ fn load_file_with_opts(
 /// Every extension `load_file_with_opts` matches and every prefix `mem_sql_load_file` strips;
 /// `test_sql_load_sources_listed` fails when one is missing.
 const SQL_LOAD_SOURCES: &str =
-    "jsonl, ndjson, csv, tsv, xlsx, xls, ods, json, fs:, text:, lines:, pdf:, docx:, pptx:, logs:, env:, git:";
+    "jsonl, ndjson, csv, tsv, xlsx, xls, ods, json, yaml, yml, toml, fs:, text:, lines:, pdf:, docx:, pptx:, logs:, env:, git:, symbols:, imports:, deps:, schema:";
 
 fn load_file_with_sheet(table: &str, path: &Path, sheet: Option<&str>) -> Result<usize> {
     load_file_with_opts(table, path, sheet, None)
@@ -3826,9 +4892,20 @@ pub fn derive_sql_table_name(path: &Path) -> String {
         return match spec.split_whitespace().next() {
             Some("files") => "git_files",
             Some("blame") => "git_blame",
+            Some("diff") => "git_diff",
             _ => "git_log",
         }
         .to_string();
+    }
+    for (prefix, default_name) in [
+        ("symbols:", "symbols"),
+        ("imports:", "imports"),
+        ("deps:", "deps"),
+        ("schema:", "schema"),
+    ] {
+        if raw.starts_with(prefix) {
+            return default_name.to_string();
+        }
     }
     let stripped = raw
         .strip_prefix("fs:")
@@ -3996,6 +5073,30 @@ pub fn mem_sql_load_cached_opts(
     }
     if let Some(spec) = raw_str.strip_prefix("git:") {
         let count = mem_sql_load_git(table, spec)?;
+        create_table_indexes(table, indexes)?;
+        let (_, cols) = with_mem_conn(|conn| sqlite_table_columns(conn, table))?;
+        return Ok((count, false, cols));
+    }
+    if let Some(spec) = raw_str.strip_prefix("symbols:") {
+        let count = mem_sql_load_symbols(table, spec)?;
+        create_table_indexes(table, indexes)?;
+        let (_, cols) = with_mem_conn(|conn| sqlite_table_columns(conn, table))?;
+        return Ok((count, false, cols));
+    }
+    if let Some(spec) = raw_str.strip_prefix("imports:") {
+        let count = mem_sql_load_imports(table, spec)?;
+        create_table_indexes(table, indexes)?;
+        let (_, cols) = with_mem_conn(|conn| sqlite_table_columns(conn, table))?;
+        return Ok((count, false, cols));
+    }
+    if let Some(spec) = raw_str.strip_prefix("deps:") {
+        let count = mem_sql_load_deps(table, spec)?;
+        create_table_indexes(table, indexes)?;
+        let (_, cols) = with_mem_conn(|conn| sqlite_table_columns(conn, table))?;
+        return Ok((count, false, cols));
+    }
+    if let Some(spec) = raw_str.strip_prefix("schema:") {
+        let count = mem_sql_load_schema(table, spec)?;
         create_table_indexes(table, indexes)?;
         let (_, cols) = with_mem_conn(|conn| sqlite_table_columns(conn, table))?;
         return Ok((count, false, cols));
@@ -4822,6 +5923,192 @@ fn inspect_single_file(p: &Path) -> Value {
 }
 
 #[doc(hidden)]
+/// Produce a compact, deterministic overview of a repository directory (manifests, stack, scripts, git status).
+pub fn repo_overview(dir: impl AsRef<Path>) -> Result<Value> {
+    let root = dir.as_ref();
+    if !root.is_dir() {
+        bail!("directory `{}` does not exist", root.display());
+    }
+    let known_manifests = [
+        "Cargo.toml",
+        "package.json",
+        "composer.json",
+        "pyproject.toml",
+        "go.mod",
+        "pom.xml",
+        "build.gradle",
+        "build.gradle.kts",
+        "Gemfile",
+        "Makefile",
+        "Dockerfile",
+        "docker-compose.yml",
+        "docker-compose.yaml",
+        "compose.yml",
+        "compose.yaml",
+        "prisma/schema.prisma",
+        ".env.example",
+    ];
+    let mut manifests = Vec::new();
+    let mut stack = BTreeSet::new();
+    let mut scripts = serde_json::Map::new();
+
+    for m in known_manifests {
+        if root.join(m).is_file() {
+            manifests.push(m.to_string());
+        }
+    }
+    if root.join("Cargo.toml").is_file() {
+        stack.insert("rust");
+        if scripts.len() < 12 {
+            scripts.insert("test".into(), json!("cargo test"));
+            scripts.insert("build".into(), json!("cargo build"));
+        }
+    }
+    if root.join("go.mod").is_file() {
+        stack.insert("go");
+        if scripts.len() < 12 {
+            scripts
+                .entry("test")
+                .or_insert_with(|| json!("go test ./..."));
+        }
+    }
+    if root.join("Gemfile").is_file() {
+        stack.insert("ruby");
+    }
+    if root.join("pom.xml").is_file()
+        || root.join("build.gradle").is_file()
+        || root.join("build.gradle.kts").is_file()
+    {
+        stack.insert("java");
+    }
+    if root.join("Dockerfile").is_file()
+        || root.join("docker-compose.yml").is_file()
+        || root.join("compose.yml").is_file()
+    {
+        stack.insert("docker");
+    }
+    if root.join("package.json").is_file() {
+        stack.insert("node");
+        if let Ok(pkg) = json_file(root.join("package.json")) {
+            let has_dep = |name: &str| {
+                pkg.get("dependencies").and_then(|d| d.get(name)).is_some()
+                    || pkg
+                        .get("devDependencies")
+                        .and_then(|d| d.get(name))
+                        .is_some()
+            };
+            if has_dep("typescript") || root.join("tsconfig.json").is_file() {
+                stack.insert("typescript");
+            } else {
+                stack.insert("javascript");
+            }
+            if has_dep("react") {
+                stack.insert("react");
+            }
+            if has_dep("next") {
+                stack.insert("next");
+            }
+            if has_dep("vue") {
+                stack.insert("vue");
+            }
+            if has_dep("svelte") {
+                stack.insert("svelte");
+            }
+            if has_dep("vite") {
+                stack.insert("vite");
+            }
+            if let Some(sc) = pkg.get("scripts").and_then(|x| x.as_object()) {
+                for (k, v) in sc {
+                    if scripts.len() >= 12 {
+                        break;
+                    }
+                    if let Some(cmd_s) = v.as_str() {
+                        scripts.insert(k.clone(), json!(cmd_s));
+                    }
+                }
+            }
+        }
+    }
+    if root.join("composer.json").is_file() {
+        stack.insert("php");
+        if let Ok(cmp) = json_file(root.join("composer.json")) {
+            let has_dep = |name: &str| {
+                cmp.get("require").and_then(|d| d.get(name)).is_some()
+                    || cmp.get("require-dev").and_then(|d| d.get(name)).is_some()
+            };
+            if has_dep("laravel/framework") || root.join("artisan").is_file() {
+                stack.insert("laravel");
+            }
+            if let Some(sc) = cmp.get("scripts").and_then(|x| x.as_object()) {
+                for (k, v) in sc {
+                    if scripts.len() >= 12 {
+                        break;
+                    }
+                    if let Some(cmd_s) = v.as_str() {
+                        scripts.entry(k.clone()).or_insert_with(|| json!(cmd_s));
+                    }
+                }
+            }
+        }
+    }
+    if root.join("pyproject.toml").is_file() {
+        stack.insert("python");
+        if let Ok(raw) = read_text_auto(root.join("pyproject.toml")) {
+            let low = raw.to_ascii_lowercase();
+            if low.contains("fastapi") {
+                stack.insert("fastapi");
+            }
+            if low.contains("django") {
+                stack.insert("django");
+            }
+            if low.contains("pytest") {
+                scripts.entry("pytest").or_insert_with(|| json!("pytest"));
+            }
+        }
+    }
+    if root.join("Makefile").is_file() && scripts.len() < 12 {
+        if let Ok(mk) = read_text_auto(root.join("Makefile")) {
+            if let Ok(re_tgt) = regex_cached(r"^([a-zA-Z0-9_-]+):\s*(?:[^=]|$)") {
+                for l in mk.lines() {
+                    if scripts.len() >= 12 {
+                        break;
+                    }
+                    if let Some(c) = re_tgt.captures(l) {
+                        let t = &c[1];
+                        if !t.starts_with('.') {
+                            scripts
+                                .entry(format!("make:{t}"))
+                                .or_insert_with(|| json!(format!("make {t}")));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut out = serde_json::Map::new();
+    out.insert("manifests".into(), json!(manifests));
+    out.insert("stack".into(), json!(stack.into_iter().collect::<Vec<_>>()));
+    out.insert("scripts".into(), Value::Object(scripts));
+    if root.join(".git").exists() {
+        let branch = git_in(root, &["rev-parse", "--abbrev-ref", "HEAD"])
+            .ok()
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        let dirty_files = git_in(root, &["status", "--porcelain"])
+            .ok()
+            .map(|s| s.lines().filter(|l| !l.trim().is_empty()).count())
+            .unwrap_or(0);
+        out.insert(
+            "git".into(),
+            json!({
+                "branch": branch,
+                "dirty_files": dirty_files,
+            }),
+        );
+    }
+    Ok(Value::Object(out))
+}
+
 pub fn mem_inspect_path(path: impl AsRef<Path>) -> Result<Value> {
     let p = path.as_ref();
     if !p.exists() {
@@ -4837,7 +6124,17 @@ pub fn mem_inspect_path(path: impl AsRef<Path>) -> Result<Value> {
             let name = e.file_name().to_string_lossy().into_owned();
             if matches!(
                 name.as_str(),
-                ".git" | "node_modules" | ".boiler_cache" | "target"
+                ".git"
+                    | "node_modules"
+                    | ".boiler_cache"
+                    | "target"
+                    | "vendor"
+                    | "dist"
+                    | "build"
+                    | ".next"
+                    | "__pycache__"
+                    | ".venv"
+                    | "venv"
             ) {
                 continue;
             }
@@ -4857,7 +6154,19 @@ pub fn mem_inspect_path(path: impl AsRef<Path>) -> Result<Value> {
     let walker = walk_dir(p).into_iter().filter_entry(|e| {
         !matches!(
             e.file_name().to_str(),
-            Some(".git" | "node_modules" | ".boiler_cache" | "target")
+            Some(
+                ".git"
+                    | "node_modules"
+                    | ".boiler_cache"
+                    | "target"
+                    | "vendor"
+                    | "dist"
+                    | "build"
+                    | ".next"
+                    | "__pycache__"
+                    | ".venv"
+                    | "venv"
+            )
         )
     });
     for entry in walker.flatten() {
@@ -4897,13 +6206,25 @@ pub fn mem_inspect_path(path: impl AsRef<Path>) -> Result<Value> {
         .map(|dp| inspect_single_file(&dp))
         .collect();
 
-    Ok(serde_json::json!({
+    let mut out = serde_json::json!({
         "path": p.to_string_lossy(),
         "total_files": total_files,
         "by_ext": by_ext,
         "entries": entries,
         "data_files": data_files,
-    }))
+    });
+    let has_manifest = p.join(".git").exists()
+        || p.join("Cargo.toml").is_file()
+        || p.join("package.json").is_file()
+        || p.join("composer.json").is_file()
+        || p.join("pyproject.toml").is_file()
+        || p.join("go.mod").is_file();
+    if has_manifest {
+        if let Ok(ov) = repo_overview(p) {
+            out.as_object_mut().unwrap().insert("repo".into(), ov);
+        }
+    }
+    Ok(out)
 }
 
 /// Dispatch Python code transparently via `python3` (when `packages` is empty) or `uv run --with ...`.
@@ -5405,12 +6726,20 @@ pub fn git_hot_files(days: usize, limit: usize) -> Result<Vec<(String, usize)>> 
     Ok(top_n(counts, limit))
 }
 
+const DEFAULT_CODE_EXTS: &[&str] = &[
+    "rs", "ts", "tsx", "js", "jsx", "mjs", "cjs", "vue", "svelte", "py", "go", "php", "java", "cs",
+    "kt", "rb", "swift", "c", "cc", "cpp", "h", "hpp",
+];
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CodeLang {
     Rust,
     JsTs,
     Python,
     Go,
+    Php,
+    JavaCs,
+    Ruby,
     CStyle,
 }
 
@@ -5422,14 +6751,57 @@ fn detect_code_lang(path: &Path) -> CodeLang {
         .unwrap_or_default();
     match ext.as_str() {
         "rs" => CodeLang::Rust,
-        "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" => CodeLang::JsTs,
+        "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "vue" | "svelte" => CodeLang::JsTs,
         "py" | "pyi" => CodeLang::Python,
         "go" => CodeLang::Go,
+        "php" => CodeLang::Php,
+        "java" | "cs" | "kt" | "kts" | "swift" => CodeLang::JavaCs,
+        "rb" => CodeLang::Ruby,
         _ => CodeLang::CStyle,
     }
 }
 
-fn sanitize_code_mask_comments_and_strings(src: &str, hash_comments: bool) -> String {
+fn is_sfc_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("vue") || e.eq_ignore_ascii_case("svelte"))
+}
+
+fn extract_sfc_script_lines(src: &str) -> String {
+    let mut in_script = false;
+    let mut out = Vec::new();
+    for line in src.lines() {
+        let low = line.to_ascii_lowercase();
+        let opens = low.contains("<script");
+        let closes = low.contains("</script>");
+        if opens && closes {
+            out.push("");
+            continue;
+        }
+        if opens {
+            in_script = true;
+            out.push("");
+            continue;
+        }
+        if closes {
+            in_script = false;
+            out.push("");
+            continue;
+        }
+        if in_script {
+            out.push(line);
+        } else {
+            out.push("");
+        }
+    }
+    out.join("\n")
+}
+
+fn sanitize_code_mask_comments_and_strings(
+    src: &str,
+    hash_comments: bool,
+    slash_comments: bool,
+) -> String {
     let b = src.as_bytes();
     let n = b.len();
     let mut out = vec![b' '; n];
@@ -5469,13 +6841,13 @@ fn sanitize_code_mask_comments_and_strings(src: &str, hash_comments: bool) -> St
             }
             continue;
         }
-        if !hash_comments && b[i] == b'/' && i + 1 < n && b[i + 1] == b'/' {
+        if slash_comments && b[i] == b'/' && i + 1 < n && b[i + 1] == b'/' {
             while i < n && b[i] != b'\n' {
                 i += 1;
             }
             continue;
         }
-        if !hash_comments && b[i] == b'/' && i + 1 < n && b[i + 1] == b'*' {
+        if slash_comments && b[i] == b'/' && i + 1 < n && b[i + 1] == b'*' {
             in_block = true;
             i += 2;
             continue;
@@ -5489,6 +6861,14 @@ fn sanitize_code_mask_comments_and_strings(src: &str, hash_comments: bool) -> St
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+fn lang_comment_flags(lang: CodeLang) -> (bool, bool) {
+    match lang {
+        CodeLang::Python | CodeLang::Ruby => (true, false),
+        CodeLang::Php => (true, true),
+        _ => (false, true),
+    }
 }
 
 fn first_ident_token(s: &str) -> Option<String> {
@@ -5552,17 +6932,67 @@ fn find_python_end_line(raw_lines: &[&str], start_idx: usize) -> usize {
     last_body
 }
 
-/// Extract structural symbols (`fn`, `struct`, `enum`, `trait`, `impl`, `class`, `interface`, `type`, `const`) from a source file.
+fn find_ruby_end_line(raw_lines: &[&str], start_idx: usize) -> usize {
+    let base_indent = raw_lines[start_idx]
+        .chars()
+        .take_while(|c| *c == ' ' || *c == '\t')
+        .count();
+    for (offset, line) in raw_lines[start_idx + 1..].iter().enumerate() {
+        let trimmed = line.trim();
+        if trimmed == "end" || trimmed.starts_with("end ") || trimmed.starts_with("end#") {
+            let indent = line.chars().take_while(|c| *c == ' ' || *c == '\t').count();
+            if indent <= base_indent {
+                return start_idx + 1 + offset + 1;
+            }
+        }
+    }
+    find_python_end_line(raw_lines, start_idx)
+}
+
+fn is_control_flow_word(name: &str) -> bool {
+    matches!(
+        name,
+        "if" | "for"
+            | "while"
+            | "switch"
+            | "catch"
+            | "return"
+            | "else"
+            | "try"
+            | "do"
+            | "new"
+            | "throw"
+            | "yield"
+            | "await"
+            | "typeof"
+            | "instanceof"
+            | "super"
+    )
+}
+
+/// Extract structural symbols (`fn`, `method`, `struct`, `enum`, `trait`, `impl`, `class`, `interface`, `type`, `const`, `module`, `namespace`) from a source file.
+/// Includes `parent` for members nested inside a class, trait, impl, interface, or module.
 pub fn code_symbols(path: impl AsRef<Path>) -> Result<Vec<Value>> {
     let p = path.as_ref();
     let src = read(p)?;
     let lang = detect_code_lang(p);
-    let masked = sanitize_code_mask_comments_and_strings(&src, lang == CodeLang::Python);
+    let effective_src = if is_sfc_file(p) {
+        extract_sfc_script_lines(&src)
+    } else {
+        src.clone()
+    };
+    let (hash_c, slash_c) = lang_comment_flags(lang);
+    let masked = sanitize_code_mask_comments_and_strings(&effective_src, hash_c, slash_c);
     let raw_lines: Vec<&str> = src.lines().collect();
     let clean_lines: Vec<&str> = masked.lines().collect();
     let mut syms = Vec::new();
+    let mut containers: Vec<(String, usize)> = Vec::new();
 
     for (idx, clean) in clean_lines.iter().enumerate() {
+        let line_no = idx + 1;
+        while containers.last().is_some_and(|(_, end)| line_no > *end) {
+            containers.pop();
+        }
         let trimmed = clean.trim_start();
         if trimmed.is_empty() {
             continue;
@@ -5571,6 +7001,7 @@ pub fn code_symbols(path: impl AsRef<Path>) -> Result<Vec<Value>> {
         let mut vis = "private";
         let mut kind: Option<&str> = None;
         let mut name: Option<String> = None;
+        let in_container = !containers.is_empty();
 
         match lang {
             CodeLang::Rust => {
@@ -5632,8 +7063,26 @@ pub fn code_symbols(path: impl AsRef<Path>) -> Result<Vec<Value>> {
                 if let Some(r) = rest.strip_prefix("default ") {
                     rest = r.trim_start();
                 }
-                if let Some(r) = rest.strip_prefix("async ") {
-                    rest = r.trim_start();
+                for m in [
+                    "public ",
+                    "private ",
+                    "protected ",
+                    "static ",
+                    "abstract ",
+                    "readonly ",
+                    "override ",
+                    "async ",
+                    "get ",
+                    "set ",
+                ] {
+                    if let Some(r) = rest.strip_prefix(m) {
+                        if m == "public " {
+                            vis = "pub";
+                        } else if m == "protected " {
+                            vis = "protected";
+                        }
+                        rest = r.trim_start();
+                    }
                 }
                 if let Some(r) = rest.strip_prefix("function ") {
                     kind = Some("fn");
@@ -5652,12 +7101,24 @@ pub fn code_symbols(path: impl AsRef<Path>) -> Result<Vec<Value>> {
                     name = first_ident_token(r);
                 } else if let Some(r) = rest.strip_prefix("const ") {
                     if let Some(ident) = first_ident_token(r) {
-                        if r.contains("=>") || r.contains("function(") {
+                        if r.contains("=>") || r.contains("function(") || r.contains("function ") {
                             kind = Some("fn");
                         } else {
                             kind = Some("const");
                         }
                         name = Some(ident);
+                    }
+                } else if in_container {
+                    if let Some(ident) = first_ident_token(rest) {
+                        let after = rest[ident.len()..].trim_start();
+                        if !is_control_flow_word(&ident)
+                            && (after.starts_with('(') || after.starts_with('<'))
+                            && trimmed.contains('{')
+                            && !rest.starts_with("new ")
+                        {
+                            kind = Some("method");
+                            name = Some(ident);
+                        }
                     }
                 }
             }
@@ -5667,7 +7128,7 @@ pub fn code_symbols(path: impl AsRef<Path>) -> Result<Vec<Value>> {
                     rest = r.trim_start();
                 }
                 if let Some(r) = rest.strip_prefix("def ") {
-                    kind = Some("fn");
+                    kind = Some(if in_container { "method" } else { "fn" });
                     name = first_ident_token(r);
                     if name.as_deref().is_some_and(|n| !n.starts_with('_')) {
                         vis = "pub";
@@ -5710,6 +7171,159 @@ pub fn code_symbols(path: impl AsRef<Path>) -> Result<Vec<Value>> {
                     vis = "pub";
                 }
             }
+            CodeLang::Php => {
+                let mut rest = trimmed;
+                loop {
+                    let mut matched = false;
+                    for m in [
+                        "public ",
+                        "protected ",
+                        "private ",
+                        "static ",
+                        "abstract ",
+                        "final ",
+                        "readonly ",
+                    ] {
+                        if let Some(r) = rest.strip_prefix(m) {
+                            match m {
+                                "public " => vis = "pub",
+                                "protected " => vis = "protected",
+                                "private " => vis = "private",
+                                _ => {}
+                            }
+                            rest = r.trim_start();
+                            matched = true;
+                            break;
+                        }
+                    }
+                    if !matched {
+                        break;
+                    }
+                }
+                if let Some(r) = rest.strip_prefix("namespace ") {
+                    kind = Some("namespace");
+                    let ns = r.split([';', '{']).next().unwrap_or(r).trim();
+                    if !ns.is_empty() {
+                        name = Some(ns.to_string());
+                    }
+                    vis = "pub";
+                } else if let Some(r) = rest.strip_prefix("class ") {
+                    kind = Some("class");
+                    name = first_ident_token(r);
+                    vis = "pub";
+                } else if let Some(r) = rest.strip_prefix("interface ") {
+                    kind = Some("interface");
+                    name = first_ident_token(r);
+                    vis = "pub";
+                } else if let Some(r) = rest.strip_prefix("trait ") {
+                    kind = Some("trait");
+                    name = first_ident_token(r);
+                    vis = "pub";
+                } else if let Some(r) = rest.strip_prefix("enum ") {
+                    kind = Some("enum");
+                    name = first_ident_token(r);
+                    vis = "pub";
+                } else if let Some(r) = rest.strip_prefix("function ") {
+                    kind = Some(if in_container { "method" } else { "fn" });
+                    let r = r.strip_prefix('&').unwrap_or(r);
+                    name = first_ident_token(r);
+                }
+            }
+            CodeLang::JavaCs => {
+                let mut rest = trimmed;
+                let mut saw_mod = false;
+                loop {
+                    let mut matched = false;
+                    for m in [
+                        "public ",
+                        "private ",
+                        "protected ",
+                        "internal ",
+                        "abstract ",
+                        "final ",
+                        "sealed ",
+                        "static ",
+                        "partial ",
+                        "data ",
+                        "open ",
+                        "override ",
+                        "virtual ",
+                        "async ",
+                        "suspend ",
+                        "fileprivate ",
+                    ] {
+                        if let Some(r) = rest.strip_prefix(m) {
+                            match m {
+                                "public " | "open " => vis = "pub",
+                                "protected " | "internal " => vis = "protected",
+                                "private " | "fileprivate " => vis = "private",
+                                _ => {}
+                            }
+                            rest = r.trim_start();
+                            saw_mod = true;
+                            matched = true;
+                            break;
+                        }
+                    }
+                    if !matched {
+                        break;
+                    }
+                }
+                if let Some(r) = rest.strip_prefix("class ") {
+                    kind = Some("class");
+                    name = first_ident_token(r);
+                } else if let Some(r) = rest.strip_prefix("interface ") {
+                    kind = Some("interface");
+                    name = first_ident_token(r);
+                } else if let Some(r) = rest.strip_prefix("protocol ") {
+                    kind = Some("interface");
+                    name = first_ident_token(r);
+                } else if let Some(r) = rest.strip_prefix("enum ") {
+                    kind = Some("enum");
+                    name = first_ident_token(r);
+                } else if let Some(r) = rest.strip_prefix("record ") {
+                    kind = Some("struct");
+                    name = first_ident_token(r);
+                } else if let Some(r) = rest.strip_prefix("struct ") {
+                    kind = Some("struct");
+                    name = first_ident_token(r);
+                } else if let Some(r) = rest.strip_prefix("fun ") {
+                    kind = Some(if in_container { "method" } else { "fn" });
+                    name = first_ident_token(r);
+                } else if let Some(r) = rest.strip_prefix("func ") {
+                    kind = Some(if in_container { "method" } else { "fn" });
+                    name = first_ident_token(r);
+                } else if in_container
+                    && saw_mod
+                    && trimmed.contains('(')
+                    && (trimmed.contains('{') || trimmed.contains("=>"))
+                {
+                    let before_paren = rest.split('(').next().unwrap_or("").trim();
+                    if let Some(last_tok) = before_paren.split_whitespace().last() {
+                        let clean_tok = last_tok.split('<').next().unwrap_or(last_tok);
+                        if !clean_tok.is_empty() && !is_control_flow_word(clean_tok) {
+                            kind = Some("method");
+                            name = Some(clean_tok.to_string());
+                        }
+                    }
+                }
+            }
+            CodeLang::Ruby => {
+                if let Some(r) = trimmed.strip_prefix("module ") {
+                    kind = Some("module");
+                    name = first_ident_token(r);
+                    vis = "pub";
+                } else if let Some(r) = trimmed.strip_prefix("class ") {
+                    kind = Some("class");
+                    name = first_ident_token(r);
+                    vis = "pub";
+                } else if let Some(r) = trimmed.strip_prefix("def ") {
+                    kind = Some(if in_container { "method" } else { "fn" });
+                    let after_self = r.strip_prefix("self.").unwrap_or(r);
+                    name = first_ident_token(after_self);
+                    vis = "pub";
+                }
+            }
             CodeLang::CStyle => {
                 if let Some(r) = trimmed.strip_prefix("class ") {
                     kind = Some("class");
@@ -5728,53 +7342,285 @@ pub fn code_symbols(path: impl AsRef<Path>) -> Result<Vec<Value>> {
         }
 
         if let (Some(k), Some(n)) = (kind, name) {
-            let end_line = if lang == CodeLang::Python {
-                find_python_end_line(&raw_lines, idx)
-            } else {
-                find_brace_end_line(&clean_lines, idx)
+            let end_line = match lang {
+                CodeLang::Python => find_python_end_line(&raw_lines, idx),
+                CodeLang::Ruby => find_ruby_end_line(&raw_lines, idx),
+                _ => find_brace_end_line(&clean_lines, idx),
             };
+            let parent = containers
+                .last()
+                .map(|(p, _)| p.as_str())
+                .unwrap_or("")
+                .to_string();
             syms.push(json!({
                 "kind": k,
                 "name": n,
-                "line": idx + 1,
+                "parent": parent,
+                "line": line_no,
                 "end_line": end_line,
                 "visibility": vis,
                 "signature": raw_sig.chars().take(160).collect::<String>(),
             }));
+            if matches!(
+                k,
+                "class" | "interface" | "trait" | "impl" | "module" | "struct"
+            ) && end_line > line_no
+            {
+                containers.push((n, end_line));
+            }
         }
     }
     Ok(syms)
 }
 
-/// Extract import/`use`/`require` statements from a source file.
-pub fn code_imports(path: impl AsRef<Path>) -> Result<Vec<String>> {
+/// Read the source lines of a single symbol (`name` or `Parent::name` / `Parent.name`) from a file.
+pub fn read_symbol(path: impl AsRef<Path>, name: &str) -> Result<String> {
+    let p = path.as_ref();
+    let target = name.trim();
+    if target.is_empty() {
+        bail!("symbol name must not be empty");
+    }
+    let syms = code_symbols(p)?;
+    let src = read(p)?;
+    let lines: Vec<&str> = src.lines().collect();
+    let matches: Vec<&Value> = syms
+        .iter()
+        .filter(|s| {
+            let sname = s.str_at("name");
+            let parent = s.str_at("parent");
+            sname == target
+                || (!parent.is_empty()
+                    && (format!("{parent}::{sname}") == target
+                        || format!("{parent}.{sname}") == target))
+        })
+        .collect();
+    if matches.is_empty() {
+        let avail: Vec<String> = syms
+            .iter()
+            .take(15)
+            .map(|s| s.str_at("name").to_string())
+            .collect();
+        bail!(
+            "symbol `{target}` not found in {} (available: {})",
+            p.display(),
+            avail.join(", ")
+        );
+    }
+    let slice_body = |s: &Value| -> String {
+        let start = (s.i64_at("line").max(1) as usize) - 1;
+        let end = (s.i64_at("end_line").max(s.i64_at("line")) as usize).min(lines.len());
+        if start >= lines.len() {
+            String::new()
+        } else {
+            lines[start..end].join("\n")
+        }
+    };
+    if matches.len() == 1 {
+        return Ok(slice_body(matches[0]));
+    }
+    let blocks: Vec<String> = matches
+        .into_iter()
+        .map(|s| {
+            format!(
+                "// {}:{}-{}\n{}",
+                p.display(),
+                s.i64_at("line"),
+                s.i64_at("end_line"),
+                slice_body(s)
+            )
+        })
+        .collect();
+    Ok(blocks.join("\n\n"))
+}
+
+fn extract_quoted_value(s: &str) -> Option<String> {
+    let re = regex_cached(r#"["']([^"']+)["']"#).ok()?;
+    re.captures(s).map(|c| c[1].to_string())
+}
+
+fn code_imports_detailed(path: impl AsRef<Path>) -> Result<Vec<(String, String)>> {
     let p = path.as_ref();
     let src = read(p)?;
     let lang = detect_code_lang(p);
-    let mut out = Vec::new();
-    for line in src.lines() {
-        let t = line.trim();
-        let matched = match lang {
-            CodeLang::Rust => t.starts_with("use ") || t.starts_with("pub use "),
-            CodeLang::JsTs => {
-                t.starts_with("import ") || (t.contains("require(") && !t.starts_with("//"))
-            }
-            CodeLang::Python => t.starts_with("import ") || t.starts_with("from "),
-            CodeLang::Go => t.starts_with("import "),
-            CodeLang::CStyle => t.starts_with("import ") || t.starts_with("#include "),
-        };
-        if matched {
-            out.push(t.to_string());
+    let effective_src = if is_sfc_file(p) {
+        extract_sfc_script_lines(&src)
+    } else {
+        src
+    };
+    let lines: Vec<&str> = effective_src.lines().collect();
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut i = 0;
+
+    while i < lines.len() {
+        let t = lines[i].trim();
+        if t.is_empty() || t.starts_with("//") || t.starts_with("/*") || t.starts_with('#') {
+            i += 1;
+            continue;
         }
+        match lang {
+            CodeLang::Rust => {
+                if t.starts_with("use ") || t.starts_with("pub use ") {
+                    let mut buf = t.to_string();
+                    while !buf.contains(';') && i + 1 < lines.len() {
+                        i += 1;
+                        buf.push(' ');
+                        buf.push_str(lines[i].trim());
+                    }
+                    let rest = buf
+                        .strip_prefix("pub use ")
+                        .or_else(|| buf.strip_prefix("use "))
+                        .unwrap_or(&buf);
+                    let target = rest
+                        .split(['{', ';'])
+                        .next()
+                        .unwrap_or("")
+                        .trim()
+                        .trim_end_matches("::")
+                        .to_string();
+                    out.push((buf, target));
+                }
+            }
+            CodeLang::JsTs => {
+                if t.starts_with("import ") && !t.starts_with("import(") {
+                    let mut buf = t.to_string();
+                    let has_from = |s: &str| {
+                        s.contains(" from '")
+                            || s.contains(" from \"")
+                            || s.contains("from'")
+                            || s.contains("from\"")
+                    };
+                    while !(has_from(&buf)
+                        || buf.ends_with(';')
+                        || buf.starts_with("import '")
+                        || buf.starts_with("import \""))
+                        && i + 1 < lines.len()
+                    {
+                        i += 1;
+                        buf.push(' ');
+                        buf.push_str(lines[i].trim());
+                    }
+                    let target = buf
+                        .rsplit_once("from")
+                        .and_then(|(_, r)| extract_quoted_value(r))
+                        .or_else(|| extract_quoted_value(&buf))
+                        .unwrap_or_default();
+                    out.push((buf, target));
+                } else if t.contains("require(") || t.contains("import(") {
+                    let target = extract_quoted_value(t).unwrap_or_default();
+                    out.push((t.to_string(), target));
+                }
+            }
+            CodeLang::Python => {
+                if t.starts_with("import ") {
+                    let target = t
+                        .strip_prefix("import ")
+                        .unwrap_or("")
+                        .split([',', ' '])
+                        .next()
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    out.push((t.to_string(), target));
+                } else if t.starts_with("from ") {
+                    let mut buf = t.to_string();
+                    if buf.contains('(') && !buf.contains(')') {
+                        while !buf.contains(')') && i + 1 < lines.len() {
+                            i += 1;
+                            buf.push(' ');
+                            buf.push_str(lines[i].trim());
+                        }
+                    }
+                    let target = buf
+                        .strip_prefix("from ")
+                        .and_then(|r| r.split_whitespace().next())
+                        .unwrap_or("")
+                        .to_string();
+                    out.push((buf, target));
+                }
+            }
+            CodeLang::Go => {
+                if t == "import (" || t.starts_with("import(") {
+                    while i + 1 < lines.len() {
+                        i += 1;
+                        let inner = lines[i].trim();
+                        if inner == ")" {
+                            break;
+                        }
+                        if inner.is_empty() || inner.starts_with("//") {
+                            continue;
+                        }
+                        if let Some(q) = extract_quoted_value(inner) {
+                            out.push((inner.to_string(), q));
+                        }
+                    }
+                } else if t.starts_with("import ") {
+                    let target = extract_quoted_value(t).unwrap_or_default();
+                    out.push((t.to_string(), target));
+                }
+            }
+            CodeLang::Php => {
+                if t.starts_with("use ") {
+                    let target = t
+                        .strip_prefix("use ")
+                        .unwrap_or("")
+                        .split([';', ' '])
+                        .next()
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    out.push((t.to_string(), target));
+                } else if t.starts_with("require") || t.starts_with("include") {
+                    let target = extract_quoted_value(t).unwrap_or_default();
+                    if !target.is_empty() {
+                        out.push((t.to_string(), target));
+                    }
+                }
+            }
+            CodeLang::JavaCs => {
+                if t.starts_with("import ") || t.starts_with("using ") {
+                    let rest = t
+                        .strip_prefix("import ")
+                        .or_else(|| t.strip_prefix("using "))
+                        .unwrap_or("");
+                    let target = rest.trim_end_matches(';').trim().to_string();
+                    out.push((t.to_string(), target));
+                }
+            }
+            CodeLang::Ruby => {
+                if t.starts_with("require ") || t.starts_with("require_relative ") {
+                    let target = extract_quoted_value(t).unwrap_or_default();
+                    out.push((t.to_string(), target));
+                }
+            }
+            CodeLang::CStyle => {
+                if t.starts_with("import ") || t.starts_with("#include ") {
+                    let target = extract_quoted_value(t)
+                        .or_else(|| {
+                            t.split_once('<')
+                                .and_then(|(_, r)| r.split_once('>').map(|(m, _)| m.to_string()))
+                        })
+                        .unwrap_or_default();
+                    out.push((t.to_string(), target));
+                }
+            }
+        }
+        i += 1;
     }
     Ok(out)
 }
 
+/// Extract import/`use`/`require` statements from a source file (handles multi-line imports).
+pub fn code_imports(path: impl AsRef<Path>) -> Result<Vec<String>> {
+    Ok(code_imports_detailed(path)?
+        .into_iter()
+        .map(|(raw, _)| raw)
+        .collect())
+}
+
 /// Build a parallel symbol outline across source files in `dir`. Empty `exts` defaults to common code extensions.
 pub fn code_outline(dir: impl AsRef<Path>, exts: &[&str]) -> Result<Vec<Value>> {
-    let default_exts = ["rs", "ts", "tsx", "js", "jsx", "py", "go"];
     let effective = if exts.is_empty() {
-        &default_exts[..]
+        DEFAULT_CODE_EXTS
     } else {
         exts
     };
@@ -5804,9 +7650,8 @@ pub fn code_find_refs(dir: impl AsRef<Path>, symbol: &str, exts: &[&str]) -> Res
     }
     let pattern = format!(r"\b{}\b", regex::escape(sym));
     let re = regex_cached(&pattern)?;
-    let default_exts = ["rs", "ts", "tsx", "js", "jsx", "py", "go"];
     let effective = if exts.is_empty() {
-        &default_exts[..]
+        DEFAULT_CODE_EXTS
     } else {
         exts
     };
@@ -5821,7 +7666,8 @@ pub fn code_find_refs(dir: impl AsRef<Path>, symbol: &str, exts: &[&str]) -> Res
             LOCAL_READ_BYTES.fetch_add(raw.len() as u64, Ordering::Relaxed);
             LOCAL_READ_FILES.fetch_add(1, Ordering::Relaxed);
             let lang = detect_code_lang(p);
-            let masked = sanitize_code_mask_comments_and_strings(&raw, lang == CodeLang::Python);
+            let (hash_c, slash_c) = lang_comment_flags(lang);
+            let masked = sanitize_code_mask_comments_and_strings(&raw, hash_c, slash_c);
             let raw_lines: Vec<&str> = raw.lines().collect();
             let mut local = Vec::new();
             let f_str = p.to_string_lossy().into_owned();
@@ -6245,6 +8091,85 @@ pub fn parse_log_line(line: &str) -> Value {
                 "ip": Value::Null,
                 "msg": msg,
             });
+        }
+    }
+
+    if let Ok(re_monolog) = regex_cached(
+        r"^\[(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}[^\]]*)\]\s+([A-Za-z0-9_.-]+)\.(TRACE|DEBUG|INFO|NOTICE|WARNING|WARN|ERROR|CRITICAL|ALERT|EMERGENCY):\s+(.*)$",
+    ) {
+        if let Some(caps) = re_monolog.captures(trimmed) {
+            let raw_lvl = &caps[3];
+            let lvl = if raw_lvl == "WARNING" {
+                "WARN"
+            } else {
+                raw_lvl
+            };
+            return json!({
+                "format": "monolog",
+                "ts": &caps[1],
+                "level": lvl,
+                "service": &caps[2],
+                "method": Value::Null,
+                "path": Value::Null,
+                "status": Value::Null,
+                "bytes": Value::Null,
+                "latency_ms": Value::Null,
+                "ip": Value::Null,
+                "msg": &caps[4],
+            });
+        }
+    }
+
+    if let Ok(re_kv) = regex_cached(r#"([A-Za-z_][A-Za-z0-9_.-]*)=(?:"((?:[^"\\]|\\.)*)"|(\S+))"#) {
+        let caps_list: Vec<_> = re_kv.captures_iter(trimmed).collect();
+        if caps_list.len() >= 2 && !trimmed.starts_with('{') {
+            let mut map: HashMap<String, String> = HashMap::new();
+            for c in caps_list {
+                let k = c[1].to_ascii_lowercase();
+                let v = c
+                    .get(2)
+                    .or_else(|| c.get(3))
+                    .map(|m| m.as_str().to_string())
+                    .unwrap_or_default();
+                map.insert(k, v);
+            }
+            if map.keys().any(|k| {
+                matches!(
+                    k.as_str(),
+                    "level"
+                        | "lvl"
+                        | "severity"
+                        | "ts"
+                        | "time"
+                        | "timestamp"
+                        | "msg"
+                        | "message"
+                        | "err"
+                        | "error"
+                )
+            }) {
+                let pick = |keys: &[&str]| -> Option<String> {
+                    keys.iter().find_map(|k| map.get(*k).cloned())
+                };
+                let status =
+                    pick(&["status", "status_code", "code"]).and_then(|s| s.parse::<i64>().ok());
+                let bytes = pick(&["bytes", "size"]).and_then(|s| s.parse::<i64>().ok());
+                let latency_ms = pick(&["latency_ms", "duration_ms", "elapsed_ms", "rt"])
+                    .and_then(|s| s.trim_end_matches("ms").parse::<f64>().ok());
+                return json!({
+                    "format": "logfmt",
+                    "ts": pick(&["ts", "time", "timestamp"]),
+                    "level": pick(&["level", "lvl", "severity"]).map(|s| s.to_ascii_uppercase()),
+                    "service": pick(&["service", "logger", "app", "component"]),
+                    "method": pick(&["method", "http_method"]),
+                    "path": pick(&["path", "url", "uri"]),
+                    "status": status,
+                    "bytes": bytes,
+                    "latency_ms": latency_ms,
+                    "ip": pick(&["ip", "remote_addr", "client_ip"]),
+                    "msg": pick(&["msg", "message", "error", "err"]),
+                });
+            }
         }
     }
 
@@ -7727,6 +9652,65 @@ fn git_blame_rows(dir: &Path, words: &[String]) -> Result<Vec<Vec<rusqlite::type
 /// (one row per commit and path), then optional `git log` arguments such as
 /// `--since=2026-01-01 main..HEAD -- src`, or `blame` (see `git_blame_rows`). Author names and
 /// emails follow `.mailmap`.
+fn git_diff_rows(dir: &Path, extra: &[String]) -> Result<Vec<Vec<rusqlite::types::Value>>> {
+    use rusqlite::types::Value as Sql;
+    if let Some(bad) = extra.iter().find(|a| a.starts_with("--output")) {
+        bail!("git: `{bad}` is not allowed in a SQL source");
+    }
+    let mut args = vec!["diff", "--no-color", "--unified=0"];
+    args.extend(extra.iter().map(String::as_str));
+    let out = git_in(dir, &args)?;
+    let re_hunk = regex_cached(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")?;
+    let mut rows = Vec::new();
+    let mut path = String::new();
+    let mut status = "modified";
+    let mut old_ln = 0i64;
+    let mut new_ln = 0i64;
+
+    for raw in out.lines() {
+        if let Some(rest) = raw.strip_prefix("diff --git ") {
+            status = "modified";
+            path = rest
+                .split_whitespace()
+                .last()
+                .unwrap_or("")
+                .strip_prefix("b/")
+                .unwrap_or("")
+                .to_string();
+        } else if raw == "--- /dev/null" {
+            status = "added";
+        } else if raw == "+++ /dev/null" {
+            status = "deleted";
+        } else if let Some(p) = raw.strip_prefix("+++ b/") {
+            path = p.to_string();
+        } else if let Some(c) = re_hunk.captures(raw) {
+            old_ln = c[1].parse().unwrap_or(0);
+            new_ln = c[2].parse().unwrap_or(0);
+        } else if raw.starts_with('+') && !raw.starts_with("+++") {
+            rows.push(vec![
+                Sql::Text(path.clone()),
+                Sql::Text(status.to_string()),
+                Sql::Null,
+                Sql::Integer(new_ln),
+                Sql::Text("add".to_string()),
+                Sql::Text(raw[1..].to_string()),
+            ]);
+            new_ln += 1;
+        } else if raw.starts_with('-') && !raw.starts_with("---") {
+            rows.push(vec![
+                Sql::Text(path.clone()),
+                Sql::Text(status.to_string()),
+                Sql::Integer(old_ln),
+                Sql::Null,
+                Sql::Text("del".to_string()),
+                Sql::Text(raw[1..].to_string()),
+            ]);
+            old_ln += 1;
+        }
+    }
+    Ok(rows)
+}
+
 fn git_source_rows(
     dir: &Path,
     spec: &str,
@@ -7736,6 +9720,10 @@ fn git_source_rows(
     if words.first().is_some_and(|w| w == "blame") {
         let cols = vec!["path", "line_no", "hash", "date", "author", "line"];
         return Ok((cols, git_blame_rows(dir, &words[1..])?));
+    }
+    if words.first().is_some_and(|w| w == "diff") {
+        let cols = vec!["path", "status", "old_line", "new_line", "kind", "line"];
+        return Ok((cols, git_diff_rows(dir, &words[1..])?));
     }
     let (per_file, extra) = match words.first().map(String::as_str) {
         Some("files") => (true, &words[1..]),
@@ -10225,5 +12213,228 @@ RX4MzusreyKRGdvr2IN2gYCDPOgOiqp3YKkOnXV8/pya1KSGrT51fEYTdUrjJ6dr\n\
             .unwrap()
             .contains("example.com"));
         assert_eq!(cert_info["expired"], true);
+    }
+
+    #[test]
+    fn test_multilang_symbols_imports_and_read_symbol() {
+        let dir = test_dir("multilang");
+        let php = dir.join("InvoiceController.php");
+        fs::write(
+            &php,
+            "<?php\nnamespace App\\Http\\Controllers;\nuse App\\Models\\Invoice;\nclass InvoiceController {\n    public function index() {\n        return Invoice::all();\n    }\n    private function helper() {}\n}\n",
+        )
+        .unwrap();
+        let php_syms = code_symbols(&php).unwrap();
+        assert!(php_syms
+            .iter()
+            .any(|s| s["kind"] == "class" && s["name"] == "InvoiceController"));
+        assert!(php_syms.iter().any(|s| s["kind"] == "method"
+            && s["name"] == "index"
+            && s["parent"] == "InvoiceController"));
+        assert_eq!(code_imports(&php).unwrap().len(), 1);
+        let body = read_symbol(&php, "InvoiceController::index").unwrap();
+        assert!(body.contains("Invoice::all()"), "{body}");
+
+        let vue = dir.join("Card.vue");
+        fs::write(
+            &vue,
+            "<template><div>{{ title }}</div></template>\n<script setup lang=\"ts\">\nimport {\n  ref,\n  computed,\n} from 'vue';\nexport function useCard() {\n  return ref(0);\n}\n</script>\n",
+        )
+        .unwrap();
+        let vue_syms = code_symbols(&vue).unwrap();
+        assert!(
+            vue_syms
+                .iter()
+                .any(|s| s["name"] == "useCard" && s["line"] == 7),
+            "{vue_syms:?}"
+        );
+        let vue_imps = code_imports_detailed(&vue).unwrap();
+        assert_eq!(vue_imps.len(), 1, "{vue_imps:?}");
+        assert_eq!(vue_imps[0].1, "vue");
+
+        let java = dir.join("Service.java");
+        fs::write(
+            &java,
+            "import java.util.List;\npublic class Service {\n    public String greet(String name) {\n        return \"hi \" + name;\n    }\n}\n",
+        )
+        .unwrap();
+        let java_syms = code_symbols(&java).unwrap();
+        assert!(java_syms
+            .iter()
+            .any(|s| s["kind"] == "class" && s["name"] == "Service"));
+        assert!(java_syms
+            .iter()
+            .any(|s| s["kind"] == "method" && s["name"] == "greet" && s["parent"] == "Service"));
+
+        let rb = dir.join("worker.rb");
+        fs::write(
+            &rb,
+            "require 'json'\nclass Worker\n  def run(x)\n    x + 1\n  end\nend\n",
+        )
+        .unwrap();
+        let rb_syms = code_symbols(&rb).unwrap();
+        assert!(rb_syms
+            .iter()
+            .any(|s| s["kind"] == "class" && s["name"] == "Worker"));
+        assert!(rb_syms
+            .iter()
+            .any(|s| s["kind"] == "method" && s["name"] == "run" && s["parent"] == "Worker"));
+        assert_eq!(code_imports(&rb).unwrap(), vec!["require 'json'"]);
+
+        let go = dir.join("main.go");
+        fs::write(
+            &go,
+            "package main\nimport (\n  \"fmt\"\n  http \"net/http\"\n)\nfunc main() { fmt.Println(http.MethodGet) }\n",
+        )
+        .unwrap();
+        let go_imps = code_imports_detailed(&go).unwrap();
+        assert_eq!(go_imps.len(), 2);
+        assert_eq!(go_imps[1].1, "net/http");
+
+        // SQL loaders: symbols: and imports:
+        let n_sym = mem_sql_load_file("t_syms", format!("symbols:{}", dir.display())).unwrap();
+        assert!(n_sym >= 5);
+        let q =
+            mem_sql_query("SELECT COUNT(*) AS n FROM t_syms WHERE parent = 'InvoiceController'")
+                .unwrap();
+        assert_eq!(q[0]["n"], 2);
+        let n_imp = mem_sql_load_file("t_imps", format!("imports:{}", dir.display())).unwrap();
+        assert!(n_imp >= 4);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_yaml_toml_deps_schema_and_git_diff_loaders() {
+        let dir = test_dir("dev_loaders");
+        let yml = dir.join("items.yaml");
+        fs::write(
+            &yml,
+            "items:\n  - id: 1\n    name: a\n  - id: 2\n    name: b\n",
+        )
+        .unwrap();
+        let n_y = mem_sql_load_file("t_yaml", format!("{}@items", yml.display())).unwrap();
+        assert_eq!(n_y, 2);
+
+        let md_yml = dir.join("multi.yml");
+        fs::write(&md_yml, "a: 1\n---\na: 2\n").unwrap();
+        assert_eq!(mem_sql_load_file("t_myaml", &md_yml).unwrap(), 2);
+
+        let tml = dir.join("cfg.toml");
+        fs::write(&tml, "[[srv]]\nname = \"api\"\nport = 8080\n").unwrap();
+        assert_eq!(
+            mem_sql_load_file("t_toml", format!("{}@srv", tml.display())).unwrap(),
+            1
+        );
+
+        // deps:
+        fs::write(
+            dir.join("package.json"),
+            r#"{"dependencies":{"react":"^19.0.0"},"devDependencies":{"typescript":"^5.8.0"}}"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1.0\"\nanyhow = { version = \"1\" }\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("composer.json"),
+            r#"{"require":{"laravel/framework":"^12.0"}}"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("go.mod"),
+            "module example.com/app\nrequire (\n  github.com/gin-gonic/gin v1.10.0\n)\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("pyproject.toml"),
+            "[project]\ndependencies = [\"fastapi>=0.115\"]\n",
+        )
+        .unwrap();
+        let n_deps = mem_sql_load_file("t_deps", format!("deps:{}", dir.display())).unwrap();
+        assert!(n_deps >= 6, "deps={n_deps}");
+        let ecos = mem_sql_query("SELECT DISTINCT ecosystem FROM t_deps ORDER BY 1").unwrap();
+        assert_eq!(ecos.len(), 5, "{ecos:?}");
+
+        // schema:
+        fs::write(
+            dir.join("init.sql"),
+            "CREATE TABLE orders (\n  id INTEGER PRIMARY KEY,\n  user_id INTEGER NOT NULL REFERENCES users(id)\n);\nCREATE INDEX idx_orders_user ON orders (user_id);\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("schema.prisma"),
+            "model User {\n  id Int @id\n  email String? @unique\n  @@map(\"users\")\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("create_invoices.php"),
+            "<?php\nSchema::create('invoices', function (Blueprint $table) {\n  $table->id();\n  $table->foreignId('team_id')->constrained('teams');\n  $table->softDeletes();\n});\n",
+        )
+        .unwrap();
+        let n_sch = mem_sql_load_file("t_schema", format!("schema:{}", dir.display())).unwrap();
+        assert!(n_sch >= 7, "schema={n_sch}");
+        let fks = mem_sql_query("SELECT table_name, column_name, fk_table FROM t_schema WHERE fk_table != '' ORDER BY 1").unwrap();
+        assert_eq!(fks.len(), 2, "{fks:?}");
+
+        // repo_overview + mem_inspect_path repo card
+        let ov = repo_overview(&dir).unwrap();
+        let stack = ov["stack"].as_array().unwrap();
+        assert!(stack.iter().any(|x| x == "laravel"));
+        assert!(stack.iter().any(|x| x == "fastapi"));
+        let ins = mem_inspect_path(&dir).unwrap();
+        assert!(ins.get("repo").is_some(), "{ins}");
+
+        // git:diff
+        let _ = git_in(&dir, &["init"]);
+        let _ = git_in(&dir, &["config", "user.email", "t@example.com"]);
+        let _ = git_in(&dir, &["config", "user.name", "Tester"]);
+        fs::write(dir.join("a.txt"), "hello\n").unwrap();
+        let _ = git_in(&dir, &["add", "a.txt"]);
+        let _ = git_in(&dir, &["commit", "-m", "init"]);
+        fs::write(dir.join("a.txt"), "hello\nworld\n").unwrap();
+        let (cols, rows) = git_source_rows(&dir, "diff").unwrap();
+        assert_eq!(
+            cols,
+            vec!["path", "status", "old_line", "new_line", "kind", "line"]
+        );
+        assert_eq!(rows.len(), 1, "{rows:?}");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_logs_multiline_logfmt_monolog_and_fingerprint() {
+        let dir = test_dir("logs_v3");
+        let log = dir.join("app.log");
+        fs::write(
+            &log,
+            concat!(
+                "[2026-12-19 07:00:01] production.ERROR: SQL timeout for user 123\n",
+                "#0 /app/src/Db.php(42): query()\n",
+                "#1 /app/src/Index.php(10): run()\n",
+                "[2026-12-19 07:00:02] production.ERROR: SQL timeout for user 999\n",
+                "level=warn ts=2026-12-19T07:00:03Z service=api msg=\"retrying request 55\" latency_ms=12.5\n",
+            ),
+        )
+        .unwrap();
+        let n = mem_sql_load_file("t_logs", format!("logs:{}", log.display())).unwrap();
+        assert_eq!(n, 3);
+        let rows = mem_sql_query(
+            "SELECT format, service, level, stack, fingerprint FROM t_logs ORDER BY line_no",
+        )
+        .unwrap();
+        assert_eq!(rows[0]["format"], "monolog");
+        assert_eq!(rows[0]["service"], "production");
+        assert!(rows[0]["stack"]
+            .as_str()
+            .unwrap()
+            .contains("#0 /app/src/Db.php"));
+        assert_eq!(rows[0]["fingerprint"], rows[1]["fingerprint"]);
+        assert_eq!(rows[2]["format"], "logfmt");
+        assert_eq!(rows[2]["level"], "WARN");
+        assert_eq!(rows[2]["service"], "api");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

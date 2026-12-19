@@ -1210,7 +1210,7 @@ fn test_cli_version_info_json_and_docs() {
     let parsed: Value = serde_json::from_slice(&info_json.stdout).unwrap();
     assert_eq!(parsed["boiler_version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(parsed["crates"].as_array().unwrap().len(), 74);
-    assert_eq!(parsed["helpers"].as_array().unwrap().len(), 190);
+    assert_eq!(parsed["helpers"].as_array().unwrap().len(), 192);
 
     let docs_all = boiler_cmd(&dir).arg("docs").output().unwrap();
     assert!(docs_all.status.success());
@@ -3968,7 +3968,7 @@ fn test_mcp_token_cuts_row_cap_and_info_query() {
         "expected compact boiler_info JSON"
     );
     let full_info: Value = serde_json::from_str(full_info_txt).unwrap();
-    assert_eq!(full_info["helpers"].as_array().unwrap().len(), 190);
+    assert_eq!(full_info["helpers"].as_array().unwrap().len(), 192);
     let filt_info_txt = resps[3]["result"]["content"][0]["text"].as_str().unwrap();
     assert!(
         filt_info_txt.contains("sqlite_open(path) -> Result<rusqlite::Connection>  // ")
@@ -4784,7 +4784,7 @@ fn test_safety_rails_starter_tools_named_mem_sessions_and_universal_gain() {
         .unwrap();
     assert!(cat.status.success());
     let cat_v: Value = serde_json::from_slice(&cat.stdout).unwrap();
-    assert_eq!(cat_v["tools"].as_array().unwrap().len(), 16);
+    assert_eq!(cat_v["tools"].as_array().unwrap().len(), 19);
 
     let inst = boiler_cmd(&dir)
         .args(["tool", "install", "starter"])
@@ -5329,7 +5329,7 @@ fn test_all_starter_plates_compile_and_new_prelude_crates_smoke() {
             );
         }
     }
-    assert_eq!(checked, 16);
+    assert_eq!(checked, 19);
 
     // 2. Smoke-test new Tier 0 & Tier 1 prelude crates and helpers via `boiler run`
     let smoke = r#"
@@ -7139,4 +7139,99 @@ fn test_cli_run_says_that_it_waits_for_piped_input() {
         "stdin=\"now\""
     );
     assert!(!err(&quick).contains(note), "{}", err(&quick));
+}
+
+#[test]
+fn test_mem_dev_loaders_and_repo_inspect() {
+    let dir = TempDir::new("mem_dev_loaders");
+    let root = dir.path();
+
+    fs::write(
+        root.join("package.json"),
+        r#"{"dependencies":{"react":"^19.0.0"},"scripts":{"test":"vitest"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("items.yaml"),
+        "items:\n  - id: 1\n    name: alpha\n  - id: 2\n    name: beta\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("schema.sql"),
+        "CREATE TABLE users (\n  id INTEGER PRIMARY KEY,\n  email TEXT NOT NULL\n);\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("app.ts"),
+        "export class Greeter {\n  hello(name: string) {\n    return name;\n  }\n}\n",
+    )
+    .unwrap();
+
+    let run_mem = |args: &[&str]| {
+        let out = boiler_cmd(&dir).args(args).output().unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(
+            out.status.success(),
+            "args={args:?}\nstdout={stdout}\nstderr={stderr}"
+        );
+        stdout
+    };
+
+    let syms_out = run_mem(&[
+        "mem",
+        "sql",
+        "--load",
+        "symbols:.",
+        "SELECT kind, name, parent FROM symbols ORDER BY line",
+    ]);
+    assert!(
+        syms_out.contains("Greeter") && syms_out.contains("hello"),
+        "{syms_out}"
+    );
+
+    let deps_out = run_mem(&[
+        "mem",
+        "sql",
+        "--load",
+        "deps:.",
+        "SELECT ecosystem, name FROM deps",
+    ]);
+    assert!(
+        deps_out.contains("npm") && deps_out.contains("react"),
+        "{deps_out}"
+    );
+
+    let schema_out = run_mem(&[
+        "mem",
+        "sql",
+        "--load",
+        "schema:.",
+        "SELECT table_name, column_name FROM schema ORDER BY line",
+    ]);
+    assert!(
+        schema_out.contains("users") && schema_out.contains("email"),
+        "{schema_out}"
+    );
+
+    let yaml_out = run_mem(&[
+        "mem",
+        "sql",
+        "--load",
+        "items.yaml@items",
+        "SELECT COUNT(*) AS n FROM items",
+    ]);
+    assert!(yaml_out.contains("2"), "{yaml_out}");
+
+    let inspect_out = run_mem(&["mem", "inspect", "."]);
+    let inspect_json: serde_json::Value = serde_json::from_str(&inspect_out).unwrap();
+    assert!(inspect_json.get("repo").is_some(), "{inspect_out}");
+    assert!(
+        inspect_json["repo"]["stack"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "react"),
+        "{inspect_out}"
+    );
 }

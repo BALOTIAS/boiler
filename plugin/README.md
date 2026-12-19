@@ -1,7 +1,7 @@
 # Boiler Plugin
 
 Packages the **Boiler (`boiler` / `boil` / `bl`)** MCP server (`boiler_mcp`) along with two complementary skills:
-- `boiler` — Execute native multi-core scripts, zero-compile SQLite analytics, reusable plates (`.boiler/plates/`), and crate packs using the 74-crate / 190-helper prelude (about `3 ms` per warm MCP call with no process start, about `8 ms` for a cached script through the CLI, about `88 ms` for the first MCP call of a session, which compiles).
+- `boiler` — Execute native multi-core scripts, zero-compile SQLite analytics, reusable plates (`.boiler/plates/`), and crate packs using the 74-crate / 192-helper prelude (about `3 ms` per warm MCP call with no process start, about `8 ms` for a cached script through the CLI, about `88 ms` for the first MCP call of a session, which compiles).
 - `boiler-authoring` — Best practices and starter templates for designing reusable `.boiler/plates/`, companion `.boiler/packs/`, and Boiler-powered `SKILL.md` skills.
 
 ## When to Use Boiler

@@ -22,7 +22,7 @@
 
 Boiler (`boiler`, `boil`, `bl`) gives CLI workflows and AI coding assistants preheated native tools out of the box, without virtual environments, throwaway Cargo manifests, or noisy logs burning your budget:
 
-- **No per-project packages:** Open spreadsheets, PowerPoint, PDFs, Word docs, server logs, CSV/JSON/YAML, HTTP endpoints, and SQLite directly (`74` bundled crates, `190` helpers). Needs a C toolchain, see below.
+- **No per-project packages:** Open spreadsheets, PowerPoint, PDFs, Word docs, server logs, CSV/JSON/YAML, HTTP endpoints, and SQLite directly (`74` bundled crates, `192` helpers). Needs a C toolchain, see below.
 - **Where it is faster, and where not:** bun, deno, node, Python and `uv run` start a new small script sooner (bun `6.9 ms`, Boiler `63 ms` for a hello snippet neither has seen). With its daemon running, Boiler runs fresh Rust with crates about 4 to 5 times sooner than `cargo -Zscript`, needs no download on a first run that uses a library (`133 ms`, against `345 ms` to `923 ms` for bun, deno and `uv run`), and with a cached `--release` build on every core was about 4 times quicker than bun on a 300 MiB log. A cached script takes `8.3 ms` through the CLI (bun: `7.6 ms`) and `3.0 ms` as a warm MCP call, where no process starts. Details in [Against Other Runtimes](#against-other-runtimes).
 - **Measured on agent tasks:** five runs per arm on Fable. Incident log triage took `31%` less wall time with Boiler available and cost `23%` less; an Excel/PDF/CSV reconciliation took `27%` less and cost `30%` less. Over the five tasks Boiler was developed against, sessions took `9%` less time on the median (`13%` on the mean) and cost `6.6%` less. On three tasks written afterwards that its skill had never seen, they took `13%` more time on the median (`16%` on the mean) and cost `10%` more. Over all eight tasks that is about `2%` less time at the same cost; see [AI Agent Workflow](#ai-agent-workflow). Separately, `boiler exec` and MCP runs compact noisy output (coexists with [`rtk`](https://github.com/rtk-ai/rtk)), and `boiler gain` reports the output bytes that compaction saved, and separately the bytes that `run`, `mem`, and plates read from files and returned; bytes read from files are not counted as saved.
 - **Safe & compounding:** Contain Rust scripts with `--read-only`, `--dry-run` (diff preview), or `--no-net` (enforced by the OS sandbox on macOS and Linux, by source and helper checks on Windows), and save reusable **plates** in `.boiler/plates/` (`boiler plate install starter`, or `boiler tool` alias). A cloned repository's own plates, upstream servers and packs are used only after you run `boiler trust` in it, and a committed `.boiler_cache/` cannot swap in a prebuilt binary for the source you see.
@@ -240,7 +240,7 @@ See the full [Plugin README](plugin/README.md) for per-client configuration path
 </details>
 
 <details>
-<summary><strong>Bundled Capabilities (74 Crates, 190 Helpers) & Examples</strong></summary>
+<summary><strong>Bundled Capabilities (74 Crates, 192 Helpers) & Examples</strong></summary>
 
 Every script can call built-in helpers or reference any bundled crate directly by path (`csv::`, `toml_edit::`, `chrono::`, `regex::`) without editing `Cargo.toml`:
 

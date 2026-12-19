@@ -236,6 +236,8 @@ pub const BUNDLED_HELPERS: &[&str] = &[
     "git_hot_files",
     "code_symbols",
     "code_imports",
+    "read_symbol",
+    "repo_overview",
     "code_outline",
     "code_find_refs",
     "pptx_slides",
@@ -1153,7 +1155,7 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
         category: "File, Repo & Mmap",
         name: "cmd_compact",
         signature: "cmd_compact(prog, &[args]) -> Result<String>",
-        summary: "Execute a program and strip ANSI escapes, CR spinners, progress noise, and duplicate lines.",
+        summary: "Execute a program and strip ANSI escapes, CR spinners, progress noise, repeated errors, and duplicate lines across test runners, linters, typecheckers, and builds.",
         example: r#"let log = cmd_compact("git", &["status"])?;"#,
     },
     DocEntry {
@@ -1328,7 +1330,7 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
         category: "Live Session Memory & SQLite",
         name: "mem_sql_load_file",
         signature: "mem_sql_load_file(table, path) -> Result<usize>",
-        summary: "Auto-load JSONL, NDJSON, CSV, TSV, Excel (.xlsx[@Sheet]/.xls/.ods), JSON, or parallel directory/glob scans (`fs:<dir|glob>`, `text:<dir|glob>`, `lines:<dir|glob>`) into a session SQLite table.",
+        summary: "Auto-load JSONL, NDJSON, CSV, TSV, Excel (.xlsx[@Sheet]/.xls/.ods), JSON, YAML (.yaml/.yml), TOML (.toml), `git:log|files|blame|diff`, or scans (`fs:`, `text:`, `lines:`, `symbols:`, `imports:`, `deps:`, `schema:`, `pdf:`, `docx:`, `pptx:`, `logs:`, `env:`) into a session SQLite table.",
         example: r#"let n = mem_sql_load_file("assets", "fs:dist/assets")?;"#,
     },
     DocEntry {
@@ -1540,8 +1542,22 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
         category: "Code, Git & Ergonomics",
         name: "code_symbols / code_imports / code_outline / code_find_refs",
         signature: "code_symbols(p) | code_imports(p) | code_outline(dir, exts) | code_find_refs(dir, sym, exts)",
-        summary: "Comment- and string-aware symbol outlines, imports, and identifier reference search across Rust/TS/JS/Py/Go.",
+        summary: "Comment- and string-aware symbol outlines (with parent), multi-line imports, and reference search across Rust/TS/JS/Vue/Svelte/Py/Go/PHP/Java/C#/Kotlin/Ruby/Swift.",
         example: r#"for hit in code_find_refs("src", "compile", &["rs"])? { println!("{hit}"); }"#,
+    },
+    DocEntry {
+        category: "Code, Git & Ergonomics",
+        name: "read_symbol",
+        signature: "read_symbol(path, name) -> Result<String>",
+        summary: "Read only the lines of one symbol (`name` or `Parent::name` / `Parent.name`) from a source file.",
+        example: r#"println!("{}", read_symbol("src/lib.rs", "code_symbols")?);"#,
+    },
+    DocEntry {
+        category: "Code, Git & Ergonomics",
+        name: "repo_overview",
+        signature: "repo_overview(dir) -> Result<Value>",
+        summary: "Produce a compact deterministic overview of a repository (manifests, stack, scripts, git branch and dirty count).",
+        example: r#"println!("{}", repo_overview(".")?);"#,
     },
     DocEntry {
         category: "Office, PDF & Docs",
@@ -1561,7 +1577,7 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
         category: "Structured Data",
         name: "parse_log_line",
         signature: "parse_log_line(line: &str) -> Value",
-        summary: "Parse JSON, Nginx/Apache access, Syslog, or timestamped log lines into structured fields.",
+        summary: "Parse JSON, logfmt, Laravel/Monolog, Nginx/Apache access, Syslog, or timestamped log lines into structured fields.",
         example: r#"let v = parse_log_line(&line); println!("{}", v["status"]);"#,
     },
     DocEntry {
@@ -1938,7 +1954,7 @@ mod tests {
     #[test]
     fn test_bundled_crate_count() {
         assert_eq!(BUNDLED_CRATES.len(), 74);
-        assert_eq!(BUNDLED_HELPERS.len(), 190);
+        assert_eq!(BUNDLED_HELPERS.len(), 192);
     }
 
     #[test]

@@ -1207,7 +1207,10 @@ fn parse_mem_load_spec(raw: &str) -> Value {
         if (low.ends_with(".xlsx")
             || low.ends_with(".xls")
             || low.ends_with(".ods")
-            || low.ends_with(".json"))
+            || low.ends_with(".json")
+            || low.ends_with(".yaml")
+            || low.ends_with(".yml")
+            || low.ends_with(".toml"))
             && !right.trim().is_empty()
         {
             (left.to_string(), Some(right.trim().to_string()))

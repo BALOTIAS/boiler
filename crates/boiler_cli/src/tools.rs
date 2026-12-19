@@ -1111,15 +1111,30 @@ pub const STARTER_BUNDLES: &[(&str, &[&str])] = &[
     ),
     (
         "repo",
-        &["repo-health", "dep-audit", "pr-brief", "todo-blame"],
+        &[
+            "repo-health",
+            "dep-audit",
+            "pr-brief",
+            "todo-blame",
+            "env-drift",
+        ],
     ),
     (
         "ops",
-        &["log-triage", "env-check", "http-probe", "cron-preview"],
+        &[
+            "log-triage",
+            "env-check",
+            "env-drift",
+            "http-probe",
+            "cron-preview",
+        ],
     ),
     ("data", &["sheet-profile", "doc-extract", "csv-clean"]),
     ("security", &["secret-scan", "jwt-inspect", "cert-check"]),
-    ("web", &["link-check", "http-probe"]),
+    (
+        "web",
+        &["link-check", "http-probe", "route-audit", "i18n-audit"],
+    ),
 ];
 
 pub const STARTER_TOOLS: &[StarterToolSpec] = &[
@@ -1900,6 +1915,214 @@ let rows: Vec<Vec<String>> = runs
 table(&["#", "utc", tz_name], &rows);
 "##,
     },
+    StarterToolSpec {
+        name: "env-drift",
+        description: "Find env vars referenced in code vs .env and .env.example without printing secret values",
+        tags: &["ops", "repo", "env", "audit"],
+        usage: "boiler plate env-drift [dir]",
+        code: r###"let root = args().into_iter().next().unwrap_or_else(|| ".".to_string());
+let exts = ["ts", "tsx", "js", "jsx", "mjs", "cjs", "vue", "svelte", "py", "php", "go", "rs", "rb", "java"];
+let files = walk_repo(&root, &exts);
+let patterns = [
+    r"process\.env\.([A-Z][A-Z0-9_]+)",
+    r"import\.meta\.env\.([A-Z][A-Z0-9_]+)",
+    r#"env\(\s*['"]([A-Z][A-Z0-9_]+)['"]"#,
+    r#"getenv\(\s*['"]([A-Z][A-Z0-9_]+)['"]"#,
+    r#"os\.environ(?:\.get)?\s*[\[\(]\s*['"]([A-Z][A-Z0-9_]+)['"]"#,
+    r#"os\.getenv\(\s*['"]([A-Z][A-Z0-9_]+)['"]"#,
+    r#"os\.Getenv\(\s*"([A-Z][A-Z0-9_]+)""#,
+    r#"env_var\(\s*"([A-Z][A-Z0-9_]+)""#,
+    r#"env::var\(\s*"([A-Z][A-Z0-9_]+)""#,
+];
+let regexes: Vec<Regex> = patterns.iter().filter_map(|p| regex_cached(p).ok()).collect();
+let mut code_refs: BTreeSet<String> = BTreeSet::new();
+for p in &files {
+    let Ok(txt) = read_text_auto(p) else { continue };
+    for re in &regexes {
+        for c in re.captures_iter(&txt) {
+            code_refs.insert(c[1].to_string());
+        }
+    }
+}
+let env_path = Path::new(&root).join(".env");
+let ex_path = Path::new(&root).join(".env.example");
+let env_keys: BTreeSet<String> = if env_path.is_file() {
+    dotenv_file(&env_path)?.into_keys().collect()
+} else {
+    BTreeSet::new()
+};
+let ex_keys: BTreeSet<String> = if ex_path.is_file() {
+    dotenv_file(&ex_path)?.into_keys().collect()
+} else {
+    BTreeSet::new()
+};
+let missing_in_env: Vec<&String> = code_refs.iter().filter(|k| !env_keys.contains(*k)).collect();
+let missing_in_example: Vec<&String> = code_refs.iter().filter(|k| !ex_keys.contains(*k)).collect();
+let unused_in_env: Vec<&String> = env_keys.iter().filter(|k| !code_refs.contains(*k)).collect();
+println!(
+    "{}",
+    serde_json::to_string_pretty(&json!({
+        "code_refs": code_refs.iter().collect::<Vec<_>>(),
+        "missing_in_env": missing_in_env,
+        "missing_in_example": missing_in_example,
+        "unused_in_env": unused_in_env,
+    }))?
+);
+"###,
+    },
+    StarterToolSpec {
+        name: "route-audit",
+        description: "Cross-check backend routes (Next.js, Express, FastAPI, Laravel, OpenAPI) against frontend fetch/axios/route calls",
+        tags: &["web", "api", "audit"],
+        usage: "boiler plate route-audit [dir]",
+        code: r###"let root = args().into_iter().next().unwrap_or_else(|| ".".to_string());
+let root_p = Path::new(&root);
+let mut backend: BTreeSet<String> = BTreeSet::new();
+let mut frontend: BTreeSet<String> = BTreeSet::new();
+
+let norm_path = |raw: &str| -> String {
+    let p = raw.split('?').next().unwrap_or(raw).trim();
+    if p.is_empty() { return String::new(); }
+    let mut s = if p.starts_with('/') { p.to_string() } else { format!("/{p}") };
+    if s.len() > 1 && s.ends_with('/') { s.pop(); }
+    s
+};
+
+let re_express = regex_cached(r#"\.(?:get|post|put|patch|delete)\(\s*['"](/[^'"\s]+)['"]"#)?;
+let re_fastapi = regex_cached(r#"@(?:app|router)\.(?:get|post|put|patch|delete)\(\s*['"](/[^'"\s]+)['"]"#)?;
+let re_laravel = regex_cached(r#"Route::(?:get|post|put|patch|delete)\(\s*['"]([^'"\s]+)['"]"#)?;
+let re_fetch = regex_cached(r#"fetch\(\s*['"`](/[^'"`\s$]+)['"`]"#)?;
+let re_axios = regex_cached(r#"axios\.(?:get|post|put|patch|delete)\(\s*['"`](/[^'"`\s$]+)['"`]"#)?;
+let re_route_fn = regex_cached(r#"\broute\(\s*['"]([^'"\s]+)['"]"#)?;
+
+for p in walk_repo(&root, &["ts", "tsx", "js", "jsx", "mjs", "py", "php", "vue", "svelte"]) {
+    let ps = p.to_string_lossy().replace('\\', "/");
+    if ps.contains("/app/api/") && (ps.ends_with("/route.ts") || ps.ends_with("/route.js")) {
+        if let Some((_, tail)) = ps.split_once("/app/api/") {
+            let trimmed = tail
+                .trim_end_matches("/route.ts")
+                .trim_end_matches("/route.js");
+            backend.insert(norm_path(&format!("/api/{trimmed}")));
+        }
+    }
+    let Ok(txt) = read_text_auto(&p) else { continue };
+    for re in [&re_express, &re_fastapi, &re_laravel] {
+        for c in re.captures_iter(&txt) {
+            let np = norm_path(&c[1]);
+            if !np.is_empty() { backend.insert(np); }
+        }
+    }
+    for re in [&re_fetch, &re_axios] {
+        for c in re.captures_iter(&txt) {
+            let np = norm_path(&c[1]);
+            if !np.is_empty() { frontend.insert(np); }
+        }
+    }
+    for c in re_route_fn.captures_iter(&txt) {
+        let np = norm_path(&c[1]);
+        if !np.is_empty() { frontend.insert(np); }
+    }
+}
+
+for name in ["openapi.json", "openapi.yaml", "openapi.yml"] {
+    let op = root_p.join(name);
+    if !op.is_file() { continue; }
+    let val_opt = if name.ends_with(".json") {
+        json_file(&op).ok()
+    } else {
+        read_text_auto(&op).ok().and_then(|s| yaml_to_json(&s).ok())
+    };
+    if let Some(paths) = val_opt.and_then(|v| v.get("paths").and_then(|x| x.as_object()).cloned()) {
+        for k in paths.keys() {
+            backend.insert(norm_path(k));
+        }
+    }
+}
+
+let unmatched_frontend: Vec<&String> = frontend.iter().filter(|f| !backend.contains(*f)).collect();
+let unreferenced_backend: Vec<&String> = backend.iter().filter(|b| !frontend.contains(*b)).collect();
+println!(
+    "{}",
+    serde_json::to_string_pretty(&json!({
+        "backend_count": backend.len(),
+        "frontend_count": frontend.len(),
+        "unmatched_frontend": unmatched_frontend,
+        "unreferenced_backend": unreferenced_backend,
+    }))?
+);
+"###,
+    },
+    StarterToolSpec {
+        name: "i18n-audit",
+        description: "Compare locale JSON keys against t()/$t()/__()/i18n.t() usages to find missing and orphaned keys",
+        tags: &["web", "i18n", "audit"],
+        usage: "boiler plate i18n-audit [dir]",
+        code: r###"fn flatten_keys(prefix: &str, v: &Value, out: &mut BTreeSet<String>) {
+    match v {
+        Value::Object(map) => {
+            for (k, child) in map {
+                let next = if prefix.is_empty() { k.clone() } else { format!("{prefix}.{k}") };
+                flatten_keys(&next, child, out);
+            }
+        }
+        _ => {
+            if !prefix.is_empty() {
+                out.insert(prefix.to_string());
+            }
+        }
+    }
+}
+
+let root = args().into_iter().next().unwrap_or_else(|| ".".to_string());
+let mut locales: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+for p in walk_repo(&root, &["json"]) {
+    let ps = p.to_string_lossy().replace('\\', "/");
+    if !(ps.contains("/locales/") || ps.contains("/lang/") || ps.contains("/i18n/")
+        || ps.starts_with("locales/") || ps.starts_with("lang/") || ps.starts_with("i18n/"))
+    {
+        continue;
+    }
+    if let Ok(v) = json_file(&p) {
+        let mut keys = BTreeSet::new();
+        flatten_keys("", &v, &mut keys);
+        if !keys.is_empty() {
+            locales.insert(ps, keys);
+        }
+    }
+}
+
+let re_t = regex_cached(r#"(?:\bi18n\.t|\$t|\bt|__)\(\s*['"]([A-Za-z0-9_.\-]+)['"]"#)?;
+let mut used: BTreeSet<String> = BTreeSet::new();
+for p in walk_repo(&root, &["ts", "tsx", "js", "jsx", "vue", "svelte", "php", "blade.php", "py"]) {
+    let Ok(txt) = read_text_auto(&p) else { continue };
+    for c in re_t.captures_iter(&txt) {
+        used.insert(c[1].to_string());
+    }
+}
+
+let base_keys: BTreeSet<String> = locales.values().flat_map(|s| s.iter().cloned()).collect();
+let missing_in_locales: BTreeMap<String, Vec<String>> = locales
+    .iter()
+    .filter_map(|(loc, keys)| {
+        let miss: Vec<String> = base_keys.difference(keys).cloned().collect();
+        if miss.is_empty() { None } else { Some((loc.clone(), miss)) }
+    })
+    .collect();
+let missing_from_base: Vec<&String> = used.iter().filter(|k| !base_keys.contains(*k)).collect();
+let orphaned: Vec<&String> = base_keys.iter().filter(|k| !used.contains(*k)).collect();
+println!(
+    "{}",
+    serde_json::to_string_pretty(&json!({
+        "locale_files": locales.len(),
+        "total_keys": base_keys.len(),
+        "used_keys": used.len(),
+        "missing_in_locales": missing_in_locales,
+        "missing_from_base": missing_from_base,
+        "orphaned": orphaned,
+    }))?
+);
+"###,
+    },
 ];
 
 pub fn catalog_json() -> Value {
@@ -2204,7 +2427,7 @@ mod tests {
         let proj = dir.join(".boiler/plates");
 
         let cat = catalog_json();
-        assert_eq!(cat["tools"].as_array().unwrap().len(), 16);
+        assert_eq!(cat["tools"].as_array().unwrap().len(), 19);
         assert_eq!(cat["bundles"].as_array().unwrap().len(), 6);
 
         let installed =

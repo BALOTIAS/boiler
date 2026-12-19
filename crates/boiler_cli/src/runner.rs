@@ -1048,6 +1048,7 @@ fn compile_with_auto_heal(
     packs: &[ResolvedPack],
     emit: EmitKind,
 ) -> Result<(f64, bool, f64)> {
+    *LAST_HEALED_CODE.lock().unwrap_or_else(|e| e.into_inner()) = None;
     let uniq = format!(
         "{}_{}",
         std::process::id(),
@@ -1136,6 +1137,9 @@ fn compile_with_auto_heal(
                     healed_ok = true;
                     *LAST_HEAL_NOTE.lock().unwrap_or_else(|e| e.into_inner()) =
                         heal_note(wrapped_code, &current_code);
+                    *LAST_HEALED_CODE.lock().unwrap_or_else(|e| e.into_inner()) = Some(
+                        unwrap_healed_snippet(wrapped_code, &current_code, header_lines),
+                    );
                     break;
                 }
             }
@@ -1171,6 +1175,116 @@ fn compile_with_auto_heal(
     }
 
     Ok((compile_ms, healed, heal_ms))
+}
+
+static LAST_HEALED_CODE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Take the unwrapped source code of the last auto-healed compile (`None` when not healed).
+pub fn take_healed_code() -> Option<String> {
+    LAST_HEALED_CODE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+}
+
+/// Strip Boiler's wrapper header/footer from an auto-healed source, keeping any `use` lines
+/// added by the auto-healer.
+fn unwrap_healed_snippet(wrapped: &str, healed: &str, header_lines: usize) -> String {
+    let w_lines: Vec<&str> = wrapped.lines().collect();
+    let h_lines: Vec<&str> = healed.lines().collect();
+
+    if header_lines == 0 {
+        // Full `fn main` program: wrapper appends `#[allow(unused_imports)] use ...;` lines.
+        let mut trailer_len = 0usize;
+        for line in w_lines.iter().rev() {
+            if line.starts_with("#[allow(unused_imports)] use ") {
+                trailer_len += 1;
+            } else {
+                break;
+            }
+        }
+        let mut end = h_lines.len();
+        if trailer_len > 0 && h_lines.len() >= trailer_len {
+            let w_tail = &w_lines[w_lines.len() - trailer_len..];
+            let h_tail = &h_lines[h_lines.len() - trailer_len..];
+            if w_tail == h_tail {
+                end -= trailer_len;
+                if end > 0 && h_lines[end - 1].is_empty() {
+                    end -= 1;
+                }
+            }
+        }
+        let mut out = h_lines[..end].join("\n");
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        return out;
+    }
+
+    // Wrapped snippet (executable or cdylib): find exact wrapper footer lines.
+    let footer_len = if w_lines.last().is_some_and(|l| l.trim() == "}")
+        && w_lines
+            .iter()
+            .rev()
+            .nth(1)
+            .is_some_and(|l| l.trim().starts_with("match __boiler_main()"))
+    {
+        if w_lines.iter().rev().nth(2).is_some_and(|l| l.trim() == "}")
+            && w_lines
+                .iter()
+                .rev()
+                .nth(3)
+                .is_some_and(|l| l.trim() == "})")
+        {
+            5
+        } else {
+            4
+        }
+    } else if w_lines
+        .iter()
+        .rev()
+        .nth(1)
+        .is_some_and(|l| l.trim() == "})")
+    {
+        3
+    } else {
+        2
+    };
+
+    let mut end = h_lines.len();
+    if h_lines.len() >= footer_len
+        && w_lines.len() >= footer_len
+        && h_lines[end - footer_len..] == w_lines[w_lines.len() - footer_len..]
+    {
+        end -= footer_len;
+    }
+
+    // Skip matching wrapper header lines while keeping any extra `use` lines added by auto-heal.
+    let orig_hdr = &w_lines[..header_lines.min(w_lines.len())];
+    let mut extra_hdr: Vec<&str> = Vec::new();
+    let mut wi = 0usize;
+    let mut hi = 0usize;
+    while hi < end && wi < orig_hdr.len() {
+        if h_lines[hi] == orig_hdr[wi] {
+            wi += 1;
+            hi += 1;
+        } else if h_lines[hi].trim_start().starts_with("use ") {
+            extra_hdr.push(h_lines[hi]);
+            hi += 1;
+        } else {
+            break;
+        }
+    }
+    let mut body = Vec::with_capacity(extra_hdr.len() + end.saturating_sub(hi));
+    body.extend(extra_hdr);
+    if hi < end {
+        body.extend_from_slice(&h_lines[hi..end]);
+    }
+    let mut out = body.join("\n");
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    out
 }
 
 /// What the last auto-heal in this process changed, for the caller that reports `healed=true`.

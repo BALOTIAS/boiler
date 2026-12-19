@@ -10,7 +10,7 @@ fn esc(s: &str) -> String {
 /// Plain text for the page: code words in <code>, no dashes (a rule of `bundle-landing`).
 fn prose(s: &str) -> Result<String> {
     let code = regex_cached(
-        r"(^|[\s(])(--?[A-Za-z][\w-]*(?:=\w+)?|[A-Za-z_][\w.:]*\(\)|[\w.*]*\w(?:[@:_][\w.*]+)+(?:=\w+)?|(?:fs|text|lines|pdf|docx|pptx|logs|env|git):\w*)",
+        r"(^|[\s(])(--?[A-Za-z][\w-]*(?:=\w+)?|[A-Za-z_][\w.:]*\(\)|[\w.*]*\w(?:[@:_][\w.*]+)+(?:=\w+)?|(?:fs|text|lines|symbols|imports|deps|schema|pdf|docx|pptx|logs|env|git):\w*)",
     )?;
     let dash = regex_cached(r"\s+[-\x{2013}\x{2014}]+\s+")?;
     let mut out = String::new();
@@ -224,10 +224,12 @@ stage_hunks | Puts only the changes you choose into the next commit.
 stage_text | Puts a prepared version of a file into the next commit.
 new_findings | Shows linter messages that were not there in an earlier version.
 resolve_conflicts | Resolves all merge conflicts of a file by your rule.
-code_symbols | Lists the functions and types of source files.
-code_imports | Lists what source files import.
+code_symbols | Lists the functions and types of source files across common languages, with their enclosing type.
+code_imports | Lists what source files import, including imports that span several lines.
 code_outline | Gives a short overview of the source files in a folder.
 code_find_refs | Finds where a name is used, and ignores comments and texts.
+read_symbol | Reads only the lines of one function or type from a source file.
+repo_overview | Summarizes a project folder with its manifests, stack, scripts and git state.
 diff_text | Compares two texts line by line.
 diff | Short name for the same comparison.
 # Web and network | Fetch pages, call services, test servers
@@ -317,6 +319,7 @@ b64_decode | Turns Base64 text back into bytes.
 # AI models and other tools | Use a local model or another MCP server
 local_llm | Asks an AI model that runs on your machine.
 local_llm_with | Does the same with a model and instructions you name.
+local_llm_opts | Sends a prompt to a local AI model with custom settings such as temperature, timeout and no thinking mode.
 mcp_servers | Lists the other MCP servers you connected.
 mcp_tools | Lists the tools of those servers.
 mcp_call | Calls one of those tools and returns data.

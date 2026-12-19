@@ -110,6 +110,7 @@ fn cmd_run(args: &[String]) -> Result<()> {
     let mut no_cache = false;
     let mut auto_heal = true;
     let mut timing = false;
+    let mut emit_healed: Option<PathBuf> = None;
     let mut timeout_secs = DEFAULT_TIMEOUT_SECS;
     let mut timeout_given = false;
     let mut max_output: usize = 0;
@@ -143,6 +144,17 @@ fn cmd_run(args: &[String]) -> Result<()> {
             auto_heal = false;
         } else if a == "--timing" {
             timing = true;
+        } else if a == "--emit-healed" {
+            i += 1;
+            let raw = args
+                .get(i)
+                .ok_or_else(|| anyhow!("missing path after --emit-healed"))?;
+            emit_healed = Some(PathBuf::from(raw));
+        } else if let Some(val) = a.strip_prefix("--emit-healed=") {
+            if val.is_empty() {
+                bail!("missing path after --emit-healed=");
+            }
+            emit_healed = Some(PathBuf::from(val));
         } else if a == "--read-only" {
             read_only = true;
         } else if a == "--no-net" {
@@ -417,6 +429,16 @@ fn cmd_run(args: &[String]) -> Result<()> {
         eprintln!("{note}");
     }
 
+    if res.healed {
+        if let (Some(dest), Some(code)) = (emit_healed.as_ref(), runner::take_healed_code()) {
+            if let Some(parent) = dest.parent().filter(|p| !p.as_os_str().is_empty()) {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(dest, code)
+                .with_context(|| format!("failed to write healed snippet to {}", dest.display()))?;
+        }
+    }
+
     if timing {
         eprintln!(
             "{{\"cache_hit\":{},\"healed\":{},\"compile_ms\":{:.2},\"heal_ms\":{:.2},\"exec_ms\":{:.2},\"total_ms\":{:.2}}}",
@@ -436,6 +458,7 @@ fn cmd_check(args: &[String]) -> Result<()> {
     let mut release = false;
     let mut auto_heal = false;
     let mut timing = false;
+    let mut emit_healed: Option<PathBuf> = None;
     let mut packs: Vec<String> = Vec::new();
     let mut backend_arg: Option<String> = None;
 
@@ -450,6 +473,17 @@ fn cmd_check(args: &[String]) -> Result<()> {
             auto_heal = false;
         } else if a == "--timing" {
             timing = true;
+        } else if a == "--emit-healed" {
+            i += 1;
+            let raw = args
+                .get(i)
+                .ok_or_else(|| anyhow!("missing path after --emit-healed"))?;
+            emit_healed = Some(PathBuf::from(raw));
+        } else if let Some(val) = a.strip_prefix("--emit-healed=") {
+            if val.is_empty() {
+                bail!("missing path after --emit-healed=");
+            }
+            emit_healed = Some(PathBuf::from(val));
         } else if a == "-e" || a == "--eval" {
             i += 1;
             inline_code = Some(
@@ -502,6 +536,16 @@ fn cmd_check(args: &[String]) -> Result<()> {
             std::process::exit(1);
         }
     };
+
+    if res.healed {
+        if let (Some(dest), Some(code)) = (emit_healed.as_ref(), runner::take_healed_code()) {
+            if let Some(parent) = dest.parent().filter(|p| !p.as_os_str().is_empty()) {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(dest, code)
+                .with_context(|| format!("failed to write healed snippet to {}", dest.display()))?;
+        }
+    }
 
     if timing {
         eprintln!(
@@ -1207,7 +1251,10 @@ fn parse_mem_load_spec(raw: &str) -> Value {
         if (low.ends_with(".xlsx")
             || low.ends_with(".xls")
             || low.ends_with(".ods")
-            || low.ends_with(".json"))
+            || low.ends_with(".json")
+            || low.ends_with(".yaml")
+            || low.ends_with(".yml")
+            || low.ends_with(".toml"))
             && !right.trim().is_empty()
         {
             (left.to_string(), Some(right.trim().to_string()))

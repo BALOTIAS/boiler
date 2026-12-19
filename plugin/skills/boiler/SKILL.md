@@ -49,7 +49,7 @@ fetch_md("https://...")? -> String | html_to_md(&html) -> String | html_tables(&
 parse_log_line(&line) -> Value | scan_secrets(p)? | redact_secrets(&s) | redact_pii(&s)
 http_bench(url, reqs, conc)? -> Value | port_open(host, port, ms)? | dns_lookup(host)?
 // code structure & read-only git (comment/string-aware)
-code_symbols(p)? | code_imports(p)? | code_outline(dir, &[])? | code_find_refs(dir, sym, &[])?
+code_symbols(p)? | code_imports(p)? | read_symbol(p, name)? | code_outline(dir, &[])? | code_find_refs(dir, sym, &[])? | repo_overview(dir)?
 git_status()? | git_diff_files(None)? | git_log(10, None)? | git_blame_lines(p)? | git_hot_files(30, 10)?
 changed_lines(p, Some("main"))? -> Vec<(first, last)> | only_changed_lines(&lint_out, None)? -> Vec<String>   // `file:line` findings on changed lines
 new_findings(p, Some("main"), "npx eslint --stdin --stdin-filename {file}")? -> Vec<String>   // findings the git version did not have
@@ -126,13 +126,14 @@ If the text itself has a line of seven `=`, write all three markers of that bloc
 ## SQL with no compile (`boiler_mem` / `boiler mem sql`)
 
 - `boiler_mem(action="sql", path="logs/app.jsonl", sql="SELECT ...")`. A single `path` load names the table after the file stem (`app`); pass `table` to choose. Several files: `load=[{path, table}]`.
-- Loaders: `.jsonl`, `.csv`, `.tsv`, `.json`, `.xlsx@Sheet` or `@*` (all sheets plus `_sheet`), and
-  - `file.json@key.path` -> one row per item below the path; arrays on the way are flattened and a row inherits the scalar fields of its parents (`eslint.json@messages` gives `filePath, ruleId, line, ...`). A file with several JSON values back to back loads as one table, and JSON inside a JSON string (the raw output of some tools) is unwrapped.
-  - `git:log [git log args]` -> `(hash, date, author, email, subject, merge, files, insertions, deletions)`, table `git_log` | `git:files [args]` -> `(hash, date, author, path, insertions, deletions)`, table `git_files` | `git:blame [version] [-- paths]` -> `(path, line_no, hash, date, author, line)`, one row per line, table `git_blame`. Authors follow `.mailmap`. Example: `path="git:log --since=2026-01-01"`, `SELECT author, COUNT(*) FROM git_log GROUP BY 1`.
+- Loaders: `.jsonl`, `.csv`, `.tsv`, `.json`, `.yaml`/`.yml`, `.toml`, `.xlsx@Sheet` or `@*` (all sheets plus `_sheet`), and
+  - `file.json@key.path` (also `.yaml`/`.toml`) -> one row per item below the path; arrays on the way are flattened and a row inherits the scalar fields of its parents (`eslint.json@messages` gives `filePath, ruleId, line, ...`). A file with several JSON values back to back loads as one table, and JSON inside a JSON string (the raw output of some tools) is unwrapped.
+  - `git:log [git log args]` -> `(hash, date, author, email, subject, merge, files, insertions, deletions)`, table `git_log` | `git:files [args]` -> `(hash, date, author, path, insertions, deletions)`, table `git_files` | `git:blame [version] [-- paths]` -> `(path, line_no, hash, date, author, line)`, table `git_blame` | `git:diff [args]` -> `(path, status, old_line, new_line, kind, line)`, table `git_diff`.
   - `fs:<dir|glob>` -> `(path, name, ext, raw_bytes, gzip_bytes, sha256, img_width, img_height)`
   - `text:<dir|glob>` -> `(path, name, ext, bytes, lines, content)`, one row per file
   - `lines:<dir|glob>` -> `(path, line_no, line)`, one row per line, to search many files: `path="lines:src/**/*.ts", table="src"`, `SELECT path, line_no, line FROM src WHERE line REGEXP 'TODO'`
-  - `pdf:<file|glob>` -> `(path, name, pages, bytes, content)` | `pptx:` -> `(path, name, slides, bytes, content, notes)` | `docx:` -> `(path, name, bytes, content)` | `logs:` -> parsed Nginx/JSON/Syslog | `env:` -> `(path, name, key, value)`
+  - `symbols:<dir|glob>` -> `(path, kind, name, parent, line, end_line, lines, visibility, signature)` | `imports:<dir|glob>` -> `(path, target, raw)` | `deps:<dir|file>` -> `(manifest, ecosystem, name, version, section, dev)` | `schema:<dir|glob>` (SQL DDL, Prisma, Laravel) -> `(table_name, column_name, col_type, nullable, primary_key, indexed, fk_table, fk_col, source_file, line)`
+  - `pdf:<file|glob>` -> `(path, name, pages, bytes, content)` | `pptx:` -> `(path, name, slides, bytes, content, notes)` | `docx:` -> `(path, name, bytes, content)` | `logs:` -> parsed JSON/logfmt/Monolog/Nginx/Syslog with folded `stack` and `fingerprint` | `env:` -> `(path, name, key, value)`
   - `filter_regex` pre-filters lines in parallel; `index=["col"]` adds indexes.
 - Functions: `percentile(x, p)`, `percentile_nearest`, `median`, `stddev`, `stddev_pop`, `x REGEXP 'pat'`, `sha256(x)`, `html_select(html, css)`, `html_select_all`, `html_attr(html, css, attr)`, `html_attr_all` (JSON arrays: iterate with `json_each`), `html_count(html, css)`.
 - `sql` may hold several statements: they run in order and the call returns the rows of the last statement that returns rows, or `affected=<n>` when none does (`CREATE TEMP TABLE t AS ...; SELECT * FROM t` returns the SELECT).
@@ -160,4 +161,4 @@ boiler exec -- cargo test      # compact noisy CLI output when rtk is not instal
 - Named memory sessions: `boiler mem --session <name> ...` isolates SQLite/KV state across workflows (`boiler mem sessions` lists them).
 - Python only for PyPI/ML: `boiler_run(lang="python", py_packages=["numpy"])` or `boiler --py --with numpy`.
 - Shell script with quotes or `#`: `boiler_run(lang="sh", code=...)` takes the text as it is, with no Rust string around it. It runs in `bash` with `pipefail`; `args` are `$1`, `$2`. To leave a process running, redirect its output (`cmd >/dev/null 2>&1 &`), or the run waits for it until the time limit and stops it.
-- Full list (74 crates, 190 helpers), packs, and `mcp_call`: [references/helpers.md](references/helpers.md).
+- Full list (74 crates, 193 helpers), packs, and `mcp_call`: [references/helpers.md](references/helpers.md).

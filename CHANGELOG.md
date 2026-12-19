@@ -6,6 +6,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- **`read_symbol(path, name)` and `repo_overview(dir)`** bring Boiler to **192 helpers**. `read_symbol` returns only the lines of one function, class, method, or type (`name` or `Parent::name` / `Parent.name`), and `repo_overview` emits a compact summary of a repository's manifests, stack, scripts, and git branch/dirty file count.
+- **New `boiler mem` / `boiler_mem` loaders:**
+  - `symbols:<dir|glob>` (`path, kind, name, parent, line, end_line, lines, visibility, signature`) and `imports:<dir|glob>` (`path, target, raw`) for zero-compile codebase discovery.
+  - `deps:<dir|file>` normalizing `package.json`, `composer.json`, `Cargo.toml`, `pyproject.toml` (PEP 621 and Poetry), `requirements*.txt`, and `go.mod`.
+  - `schema:<dir|glob|file>` parsing SQL DDL (`CREATE`/`ALTER TABLE`, `CREATE INDEX`, FKs), Prisma (`schema.prisma`), and Laravel Blueprint migrations.
+  - `git:diff [args...]` (`path, status, old_line, new_line, kind, line`).
+  - `.yaml`/`.yml` (including multi-document YAML) and `.toml` loading with `@key.path` support on both CLI and MCP.
+- **Cross-stack audit starter plates:** `env-drift` (added to `repo` and `ops`), `route-audit` (`web`), and `i18n-audit` (`web`), bringing the catalog to 19 starter plates across 6 bundles.
+
+### Changed
+- **`code_symbols`, `code_imports`, `code_outline`, and `code_find_refs`** now cover PHP, Java, C#, Kotlin, Ruby, Swift, and Vue/Svelte SFC `<script>` blocks (preserving 1-based line numbers) in addition to Rust, TS/JS, Python, and Go, with `parent` nesting, class methods, and multi-line imports.
+- **`logs:` and `parse_log_line`** now parse Laravel/Monolog and `logfmt`, fold multi-line stack trace continuation lines onto their parent event, and append `stack` and normalized `fingerprint` columns after the existing 14 columns.
+- **`boiler mem inspect` / `mem_inspect_path`** now attaches a `"repo"` card (`repo_overview`) when inspecting a directory with `.git` or project manifests, and skips common vendor/build folders (`vendor`, `dist`, `build`, `.next`, `__pycache__`, `.venv`, `venv`).
+- **`boiler exec` / `cmd_compact`** adds diagnostic grouping (`tsc`, `eslint`, `biome`, `ruff`, `mypy`, `pyright`, `phpstan`, `psalm`, `larastan`, `golangci-lint`, `dotnet build`), expanded test-runner compaction with repeated-failure grouping (`go test`, `bun test`, `php artisan test`, `phpunit`, `pest`, `playwright`, `rspec`, `mvn`, `gradle`, dot-progress lines), build-noise stripping (`vite`, `next`, `docker`, `terraform`), and launcher unwrapping (`composer exec`, `bundle exec`, `npm run`, `pnpm run`, `bun run`).
+- **`boiler_run` and `boiler_mem` stay fully exposed** in MCP (`initialize` + `tools/list` remains `7419 B`, under the `7500 B` budget).
+
 ## [0.2.5] - 2026-12-17
 
 ### Added

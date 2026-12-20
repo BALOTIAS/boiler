@@ -2969,18 +2969,30 @@ pub fn rewrite_mem_sql_aliases(conn: &rusqlite::Connection, sql: &str) -> String
     out
 }
 
-fn sqlite_ro_uri(canon: &Path) -> String {
-    let p = canon.to_string_lossy().replace('\\', "/");
-    let p = if p.starts_with('/') {
-        p
+fn strip_windows_verbatim_path(raw: &str) -> String {
+    let p = raw.replace('\\', "/");
+    if let Some(rest) = p.strip_prefix("//?/UNC/") {
+        format!("//{rest}")
+    } else if let Some(rest) = p.strip_prefix("//?/") {
+        rest.to_string()
     } else {
-        format!("/{p}")
-    };
-    let p = p
+        p
+    }
+}
+
+fn sqlite_ro_uri(canon: &Path) -> String {
+    let p = strip_windows_verbatim_path(&canon.to_string_lossy());
+    let encoded = p
         .replace('%', "%25")
         .replace('?', "%3f")
         .replace('#', "%23");
-    format!("file:{p}?mode=ro")
+    if encoded.starts_with("//") {
+        format!("file://{encoded}?mode=ro")
+    } else if encoded.starts_with('/') {
+        format!("file:{encoded}?mode=ro")
+    } else {
+        format!("file:///{encoded}?mode=ro")
+    }
 }
 
 fn auto_sql_loader_kind(raw: &str) -> Option<&'static str> {
@@ -3022,8 +3034,9 @@ fn mem_sql_attach_readonly(table: &str, raw_path: &str) -> Result<(usize, Vec<St
                 Ok(None)
             })
             .unwrap_or(None);
+        let canon_norm = strip_windows_verbatim_path(&canon.to_string_lossy());
         let need_attach = match already {
-            Some(existing) if existing == canon.to_string_lossy() => false,
+            Some(existing) if strip_windows_verbatim_path(&existing) == canon_norm => false,
             Some(_) => {
                 let _ = conn.execute(&format!("DETACH DATABASE \"{escaped_alias}\""), []);
                 true
@@ -3217,17 +3230,7 @@ fn reattach_session_dbs(conn: &rusqlite::Connection, list: &Path) -> Vec<String>
             continue;
         }
         let target = if read_only {
-            let p = path.replace('\\', "/");
-            let p = if p.starts_with('/') {
-                p
-            } else {
-                format!("/{p}")
-            };
-            let p = p
-                .replace('%', "%25")
-                .replace('?', "%3f")
-                .replace('#', "%23");
-            format!("file:{p}?mode=ro")
+            sqlite_ro_uri(Path::new(&path))
         } else {
             path.clone()
         };
@@ -4879,8 +4882,10 @@ fn mem_sql_load_deps(table: &str, spec: &str) -> Result<usize> {
                             || joined_str.contains('?')
                             || joined_str.contains('[')
                         {
-                            let cargo_pat =
-                                format!("{}/Cargo.toml", joined_str.trim_end_matches(['/', '\\']));
+                            let cargo_pat = format!(
+                                "{}/Cargo.toml",
+                                joined_str.replace('\\', "/").trim_end_matches('/')
+                            );
                             if let Ok(matches) = glob_files(&cargo_pat) {
                                 for cand in matches {
                                     if cand.is_file() {
@@ -13434,6 +13439,19 @@ RX4MzusreyKRGdvr2IN2gYCDPOgOiqp3YKkOnXV8/pya1KSGrT51fEYTdUrjJ6dr\n\
         assert_eq!(mem_sql_load_file("ws_deps_v031", &deps_spec).unwrap(), 1);
         let dep_rows = mem_sql_query("SELECT name, version FROM ws_deps_v031").unwrap();
         assert_eq!(dep_rows[0]["name"], "serde");
+
+        assert_eq!(
+            sqlite_ro_uri(Path::new(r"\\?\C:\Users\me\a#b?c%.sqlite")),
+            "file:///C:/Users/me/a%23b%3fc%25.sqlite?mode=ro"
+        );
+        assert_eq!(
+            sqlite_ro_uri(Path::new(r"\\?\UNC\srv\share\data.db")),
+            "file:////srv/share/data.db?mode=ro"
+        );
+        assert_eq!(
+            sqlite_ro_uri(Path::new("/tmp/a?b.sqlite")),
+            "file:/tmp/a%3fb.sqlite?mode=ro"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -132,21 +132,15 @@ mod unix_worker {
     }
 
     fn load_mem_specs(specs: &[Value]) -> Result<Vec<Value>, String> {
+        let derived_tables = boiler_prelude::derive_sql_table_names(specs);
         let mut loaded = Vec::with_capacity(specs.len());
-        for spec in specs {
+        for (spec, table) in specs.iter().zip(derived_tables) {
             let path = spec
                 .get("path")
                 .and_then(|v| v.as_str())
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| "missing `path` in load spec".to_string())?;
-            let table = spec
-                .get("table")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .unwrap_or_else(|| boiler_prelude::derive_sql_table_name(Path::new(path)));
             let sheet = spec.get("sheet").and_then(|v| v.as_str());
             let filter_regex = spec.get("filter_regex").and_then(|v| v.as_str());
             let indexes: Vec<String> = match spec.get("index") {

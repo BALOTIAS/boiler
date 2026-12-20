@@ -1444,7 +1444,7 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
         category: "boiler_mem SQL",
         name: "xlsx@",
         signature: "path=\"book.xlsx@Sheet\" | \"book.xlsx@*\" (all sheets + _sheet column)",
-        summary: "Load one Excel sheet (first by default) or every sheet into one table.",
+        summary: "Load one Excel sheet (first by default) or every sheet into one table. Loading multiple concrete sheets from the same workbook without explicit table names derives distinct table names from each sheet, and both sheet names and loaded filenames resolve directly in FROM/JOIN.",
         example: r#"boiler_mem(action="sql", path="book.xlsx@*", sql="SELECT _sheet, COUNT(*) FROM book GROUP BY _sheet")"#,
     },
     DocEntry {

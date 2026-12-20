@@ -137,7 +137,7 @@ pub const COMMANDS: &[CommandDoc] = &[
             ("-l, --load [table=]path", "Load a file as a table first. Repeat it for more files."),
             ("-o, --out <file>", "Write the result as .json, .jsonl or .csv, or as an .svg chart."),
             ("--title <text>", "Title of the chart."),
-            ("path", "jsonl, csv, tsv, json/yaml/yml/toml (@key.path), xlsx (book.xlsx@Sheet, or @* for all sheets)."),
+            ("path", "jsonl, csv, tsv, json/yaml/yml/toml (@key.path), xlsx (book.xlsx@Sheet, or @* for all sheets; multi-sheet loads keep separate sheet tables), pdf, docx, pptx, html, md, sqlite/db (attached read-only). Loaded filenames and sheet names also work directly in FROM."),
             ("path with a prefix", "fs:dir, text:glob, lines:glob, symbols:dir, imports:dir, deps:dir, schema:dir, pdf:, docx:, pptx:, logs: (folds stacks, logfmt, fingerprint), env:, git:log|files|blame|diff."),
         ],
         example: "boiler mem sql --load sales.csv \"SELECT region, SUM(total) FROM sales GROUP BY region\"",

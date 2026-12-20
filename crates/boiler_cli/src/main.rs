@@ -1699,9 +1699,9 @@ if action == "inspect" {
 let specs: Value = serde_json::from_str(&env_var("BOILER_MEM_LOAD_JSON").unwrap_or_else(|| "[]".to_string()))?;
 let mut loaded = Vec::new();
 if let Some(arr) = specs.as_array() {
-    for spec in arr {
+    let derived = derive_sql_table_names(arr);
+    for (spec, tbl) in arr.iter().zip(derived.into_iter()) {
         let p = spec.str_at("path");
-        let tbl = if !spec.str_at("table").is_empty() { spec.str_at("table").to_string() } else { derive_sql_table_name(Path::new(&p)) };
         let sh_opt = spec.get("sheet").and_then(|v| v.as_str()).map(str::to_string);
         let (rows, cached, cols) = mem_sql_load_cached(&tbl, &p, sh_opt.as_deref())?;
         loaded.push(json!({"table": tbl, "rows": rows, "cached": cached, "columns": cols}));

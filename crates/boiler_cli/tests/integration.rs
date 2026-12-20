@@ -7309,3 +7309,130 @@ fn test_emit_healed_writes_clean_repaired_snippet() {
         "{chk_repaired}"
     );
 }
+
+#[test]
+fn test_mem_sql_natural_aliases_multisheet_and_zero_prefix() {
+    let dir = TempDir::new("mem_v031");
+    fs::write(
+        dir.path().join("ad-spend.csv"),
+        "campaign,cost\nx,10\ny,20\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("home.html"),
+        "<html><head><title>Boiler</title></head><body>ok</body></html>",
+    )
+    .unwrap();
+    fs::write(dir.path().join("notes.md"), "# Spec\nhello\n").unwrap();
+    fs::write(dir.path().join("ci.log"), "err: line1\nwarn: line2\n").unwrap();
+
+    // Create a multi-sheet workbook + SQLite DB using Boiler itself.
+    let setup = r#"
+let mut wb = rust_xlsxwriter::Workbook::new();
+let b = wb.add_worksheet();
+b.set_name("Budget")?;
+b.write_string(0, 0, "dept")?; b.write_string(0, 1, "usd")?;
+b.write_string(1, 0, "Eng")?; b.write_number(1, 1, 100.0)?;
+let a = wb.add_worksheet();
+a.set_name("Actuals")?;
+a.write_string(0, 0, "dept")?; a.write_string(0, 1, "usd")?;
+a.write_string(1, 0, "Eng")?; a.write_number(1, 1, 125.0)?;
+wb.save("budget_2026.xlsx")?;
+let conn = sqlite_open("catalog.sqlite")?;
+conn.execute_batch("CREATE TABLE prices (sku TEXT, usd REAL); INSERT INTO prices VALUES ('X1', 42.0);")?;
+"#;
+    let st = boiler_cmd(&dir)
+        .args(["run", "-e", setup])
+        .output()
+        .unwrap();
+    assert!(
+        st.status.success(),
+        "setup failed: {}",
+        String::from_utf8_lossy(&st.stderr)
+    );
+
+    // 1. Filename in FROM works directly.
+    let r1 = boiler_cmd(&dir)
+        .args([
+            "mem",
+            "--session",
+            "s1",
+            "sql",
+            "--load",
+            "ad-spend.csv",
+            "SELECT SUM(cost) AS tot FROM ad-spend.csv",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        r1.status.success(),
+        "{}",
+        String::from_utf8_lossy(&r1.stderr)
+    );
+    let out1 = String::from_utf8_lossy(&r1.stdout);
+    assert!(out1.contains("30"), "{out1}");
+
+    // 2. Multi-sheet Excel loads without aliases do not clobber each other, and sheet names resolve in FROM.
+    let r2 = boiler_cmd(&dir)
+        .args([
+            "mem",
+            "--session",
+            "s2",
+            "sql",
+            "--load",
+            "budget_2026.xlsx@Budget",
+            "--load",
+            "budget_2026.xlsx@Actuals",
+            "SELECT b.dept, a.usd - b.usd AS diff FROM Budget b JOIN Actuals a ON b.dept = a.dept",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        r2.status.success(),
+        "{}",
+        String::from_utf8_lossy(&r2.stderr)
+    );
+    let out2 = String::from_utf8_lossy(&r2.stdout);
+    assert!(out2.contains("25"), "{out2}");
+
+    // 3. Zero-prefix .html, .md, and .sqlite loads.
+    let r3 = boiler_cmd(&dir)
+        .args([
+            "mem",
+            "--session",
+            "s3",
+            "sql",
+            "--load",
+            "home.html",
+            "--load",
+            "notes.md",
+            "--load",
+            "catalog.sqlite",
+            "SELECT html_select(content, 'title') AS t, (SELECT usd FROM catalog.prices) AS p FROM home.html",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        r3.status.success(),
+        "{}",
+        String::from_utf8_lossy(&r3.stderr)
+    );
+    let out3 = String::from_utf8_lossy(&r3.stdout);
+    assert!(out3.contains("Boiler") && out3.contains("42"), "{out3}");
+
+    // 4. `mem inspect` includes .log sample_lines and .sqlite tables.
+    let r4 = boiler_cmd(&dir)
+        .args(["mem", "inspect", "."])
+        .output()
+        .unwrap();
+    assert!(
+        r4.status.success(),
+        "{}",
+        String::from_utf8_lossy(&r4.stderr)
+    );
+    let out4 = String::from_utf8_lossy(&r4.stdout);
+    assert!(
+        out4.contains("err: line1") && out4.contains("\"prices\""),
+        "{out4}"
+    );
+}

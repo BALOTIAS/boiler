@@ -126,7 +126,7 @@ If the text itself has a line of seven `=`, write all three markers of that bloc
 ## SQL with no compile (`boiler_mem` / `boiler mem sql`)
 
 - `boiler_mem(action="sql", path="logs/app.jsonl", sql="SELECT ...")`. A single `path` load names the table after the file stem (`app`); pass `table` to choose. Several files: `load=[{path, table}]`.
-- Loaders: `.jsonl`, `.csv`, `.tsv`, `.json`, `.yaml`/`.yml`, `.toml`, `.xlsx@Sheet` or `@*` (all sheets plus `_sheet`), and
+- Loaders: `.jsonl`, `.csv`, `.tsv`, `.json`, `.yaml`/`.yml`, `.toml`, `.xlsx@Sheet` or `@*` (all sheets plus `_sheet`; multiple concrete sheets from one workbook auto-derive separate table names), `.pdf`, `.docx`, `.pptx`, `.html`/`.htm`, `.md`, `.sqlite`/`.db` (read-only attach), and loaded filenames/sheet names work directly in `FROM`/`JOIN`, plus:
   - `file.json@key.path` (also `.yaml`/`.toml`) -> one row per item below the path; arrays on the way are flattened and a row inherits the scalar fields of its parents (`eslint.json@messages` gives `filePath, ruleId, line, ...`). A file with several JSON values back to back loads as one table, and JSON inside a JSON string (the raw output of some tools) is unwrapped.
   - `git:log [git log args]` -> `(hash, date, author, email, subject, merge, files, insertions, deletions)`, table `git_log` | `git:files [args]` -> `(hash, date, author, path, insertions, deletions)`, table `git_files` | `git:blame [version] [-- paths]` -> `(path, line_no, hash, date, author, line)`, table `git_blame` | `git:diff [args]` -> `(path, status, old_line, new_line, kind, line)`, table `git_diff`.
   - `fs:<dir|glob>` -> `(path, name, ext, raw_bytes, gzip_bytes, sha256, img_width, img_height)`

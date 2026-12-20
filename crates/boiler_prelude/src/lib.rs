@@ -2603,6 +2603,7 @@ type LoadedFileEntry = (PathBuf, Option<String>, u64, u128, usize);
 static WORKER_KV: OnceLock<Mutex<BTreeMap<String, Vec<u8>>>> = OnceLock::new();
 static WORKER_SQL: OnceLock<Mutex<rusqlite::Connection>> = OnceLock::new();
 static WORKER_LOADED_FILES: OnceLock<Mutex<HashMap<String, LoadedFileEntry>>> = OnceLock::new();
+static WORKER_SQL_ALIASES: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
 
 fn worker_kv() -> &'static Mutex<BTreeMap<String, Vec<u8>>> {
     WORKER_KV.get_or_init(|| Mutex::new(BTreeMap::new()))
@@ -2612,10 +2613,543 @@ fn worker_loaded_files() -> &'static Mutex<HashMap<String, LoadedFileEntry>> {
     WORKER_LOADED_FILES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+fn worker_sql_aliases() -> &'static Mutex<HashMap<String, String>> {
+    WORKER_SQL_ALIASES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 fn clear_loaded_file_cache() {
     if let Ok(mut guard) = worker_loaded_files().lock() {
         guard.clear();
     }
+}
+
+fn sql_aliases_path() -> PathBuf {
+    mem_session_dir().join("sql_aliases.json")
+}
+
+fn load_sql_aliases() -> HashMap<String, String> {
+    if mem_worker_mode() {
+        return worker_sql_aliases()
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+    }
+    let p = sql_aliases_path();
+    fs::read(&p)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<HashMap<String, String>>(&b).ok())
+        .unwrap_or_default()
+}
+
+fn save_sql_aliases(map: &HashMap<String, String>) {
+    if mem_worker_mode() {
+        if let Ok(mut g) = worker_sql_aliases().lock() {
+            *g = map.clone();
+        }
+        return;
+    }
+    let p = sql_aliases_path();
+    if let Some(parent) = p.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if map.is_empty() {
+        let _ = fs::remove_file(&p);
+    } else if let Ok(bytes) = serde_json::to_vec(map) {
+        let _ = fs::write(&p, bytes);
+    }
+}
+
+fn clear_sql_aliases() {
+    if mem_worker_mode() {
+        if let Ok(mut g) = worker_sql_aliases().lock() {
+            g.clear();
+        }
+    }
+    let _ = fs::remove_file(sql_aliases_path());
+}
+
+fn strip_known_loader_prefix(raw: &str) -> &str {
+    for prefix in [
+        "fs:", "text:", "lines:", "pdf:", "docx:", "pptx:", "logs:", "env:", "git:", "symbols:",
+        "imports:", "deps:", "schema:",
+    ] {
+        if let Some(rest) = raw.strip_prefix(prefix) {
+            return rest;
+        }
+    }
+    raw
+}
+
+fn register_sql_source_aliases(table: &str, raw_spec: &str, sheet: Option<&str>) {
+    let trimmed = raw_spec.trim();
+    if trimmed.is_empty() || table.is_empty() {
+        return;
+    }
+    let mut map = load_sql_aliases();
+    let mut insert = |alias: &str| {
+        let a = alias.trim();
+        if !a.is_empty() && a != table {
+            map.insert(a.to_string(), table.to_string());
+        }
+    };
+    insert(trimmed);
+    let normalized = trimmed.replace('\\', "/");
+    insert(&normalized);
+    let stripped = strip_known_loader_prefix(&normalized);
+    insert(stripped);
+
+    let (actual_path, spec_sheet) = split_sql_path_and_sheet(Path::new(stripped));
+    let actual_str = actual_path.to_string_lossy().replace('\\', "/");
+    insert(&actual_str);
+    let effective_sheet = sheet.map(str::trim).filter(|s| !s.is_empty()).or_else(|| {
+        spec_sheet
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    });
+
+    if let Some(fname) = actual_path.file_name().and_then(|s| s.to_str()) {
+        insert(fname);
+        if let Some(sh) = effective_sheet {
+            insert(&format!("{fname}@{sh}"));
+            insert(&format!("{actual_str}@{sh}"));
+        }
+    }
+    if let Some(stem) = actual_path.file_stem().and_then(|s| s.to_str()) {
+        if stem != table {
+            insert(stem);
+        }
+    }
+    if let Some(sh) = effective_sheet {
+        if sh != "*" {
+            insert(sh);
+            insert(&sh.to_ascii_lowercase());
+        }
+    }
+    save_sql_aliases(&map);
+}
+
+fn is_sql_ident_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn is_sql_source_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'/' | b'-' | b'@' | b'*')
+}
+
+/// Rewrite natural file/sheet references in SQL table position (`FROM`/`JOIN`/comma table list)
+/// to their loaded SQLite table name, leaving string literals, comments, and real tables intact.
+#[doc(hidden)]
+pub fn rewrite_mem_sql_aliases(conn: &rusqlite::Connection, sql: &str) -> String {
+    let aliases = load_sql_aliases();
+    if aliases.is_empty() {
+        return sql.to_string();
+    }
+    let existing_tables: HashSet<String> = conn
+        .prepare("SELECT name FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%'")
+        .and_then(|mut s| {
+            s.query_map([], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .unwrap_or_default()
+        .into_iter()
+        .map(|s| s.to_ascii_lowercase())
+        .collect();
+    let attached_dbs: HashSet<String> = conn
+        .prepare("PRAGMA database_list")
+        .and_then(|mut s| {
+            s.query_map([], |r| r.get::<_, String>(1))?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .unwrap_or_default()
+        .into_iter()
+        .map(|s| s.to_ascii_lowercase())
+        .collect();
+
+    let lookup = |raw_tok: &str| -> Option<String> {
+        let lower = raw_tok.to_ascii_lowercase();
+        if existing_tables.contains(&lower) {
+            return None;
+        }
+        if let Some((prefix, _)) = raw_tok.split_once('.') {
+            if attached_dbs.contains(&prefix.to_ascii_lowercase()) {
+                return None;
+            }
+        }
+        if let Some(target) = aliases.get(raw_tok) {
+            return Some(target.clone());
+        }
+        if let Some(target) = aliases.get(&lower) {
+            return Some(target.clone());
+        }
+        let norm = raw_tok.replace('\\', "/");
+        if let Some(target) = aliases.get(&norm) {
+            return Some(target.clone());
+        }
+        aliases.get(&norm.to_ascii_lowercase()).cloned()
+    };
+
+    let bytes = sql.as_bytes();
+    let mut out = String::with_capacity(sql.len());
+    let mut i = 0;
+    let mut expect_table = false;
+    let mut in_from_list = false;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        // Line comment `-- ... \n`
+        if b == b'-' && i + 1 < bytes.len() && bytes[i + 1] == b'-' {
+            let start = i;
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            out.push_str(&sql[start..i]);
+            continue;
+        }
+        // Block comment `/* ... */`
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            let start = i;
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            if i + 1 < bytes.len() {
+                i += 2;
+            } else {
+                i = bytes.len();
+            }
+            out.push_str(&sql[start..i]);
+            continue;
+        }
+        // Single-quoted string literal
+        if b == b'\'' {
+            let start = i;
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\'' {
+                    i += 1;
+                    if i < bytes.len() && bytes[i] == b'\'' {
+                        i += 1;
+                        continue;
+                    }
+                    break;
+                }
+                i += 1;
+            }
+            out.push_str(&sql[start..i]);
+            expect_table = false;
+            continue;
+        }
+        // Whitespace
+        if b.is_ascii_whitespace() {
+            out.push(b as char);
+            i += 1;
+            continue;
+        }
+        // Table-position quoted identifier (`"..."` or `` `...` ``)
+        if expect_table && (b == b'"' || b == b'`') {
+            let q = b;
+            let start = i;
+            i += 1;
+            let inner_start = i;
+            while i < bytes.len() && bytes[i] != q {
+                i += 1;
+            }
+            let inner_end = i;
+            if i < bytes.len() {
+                i += 1;
+            }
+            let inner = &sql[inner_start..inner_end];
+            if let Some(target) = lookup(inner) {
+                out.push_str(&target);
+            } else {
+                out.push_str(&sql[start..i]);
+            }
+            expect_table = false;
+            continue;
+        }
+        // Table-position unquoted token (may include `.`, `/`, `-`, `@`, `*`)
+        if expect_table && is_sql_source_char(b) {
+            let start = i;
+            while i < bytes.len() && is_sql_source_char(bytes[i]) {
+                // Stop before a `--` comment attached right after an identifier
+                if bytes[i] == b'-' && i + 1 < bytes.len() && bytes[i + 1] == b'-' {
+                    break;
+                }
+                i += 1;
+            }
+            let tok = &sql[start..i];
+            if let Some(target) = lookup(tok) {
+                out.push_str(&target);
+            } else {
+                out.push_str(tok);
+            }
+            expect_table = false;
+            continue;
+        }
+        // Comma inside FROM table list expects another table
+        if b == b',' {
+            out.push(',');
+            i += 1;
+            if in_from_list {
+                expect_table = true;
+            }
+            continue;
+        }
+        // Statement/subquery boundary resets FROM state
+        if b == b';' || b == b')' {
+            out.push(b as char);
+            i += 1;
+            expect_table = false;
+            in_from_list = false;
+            continue;
+        }
+        // Subquery `FROM (` resets expecting a bare table token
+        if b == b'(' {
+            out.push('(');
+            i += 1;
+            expect_table = false;
+            in_from_list = false;
+            continue;
+        }
+        // Double-quoted/backtick identifier outside table position
+        if b == b'"' || b == b'`' {
+            let q = b;
+            let start = i;
+            i += 1;
+            while i < bytes.len() && bytes[i] != q {
+                i += 1;
+            }
+            if i < bytes.len() {
+                i += 1;
+            }
+            out.push_str(&sql[start..i]);
+            continue;
+        }
+        // Word token — detect FROM / JOIN / clause-terminating keywords
+        if is_sql_ident_char(b) {
+            let start = i;
+            while i < bytes.len() && is_sql_ident_char(bytes[i]) {
+                i += 1;
+            }
+            let word = &sql[start..i];
+            let upper = word.to_ascii_uppercase();
+            if upper == "FROM" || upper == "JOIN" {
+                expect_table = true;
+                if upper == "FROM" {
+                    in_from_list = true;
+                }
+            } else if matches!(
+                upper.as_str(),
+                "WHERE"
+                    | "ON"
+                    | "USING"
+                    | "GROUP"
+                    | "ORDER"
+                    | "HAVING"
+                    | "LIMIT"
+                    | "UNION"
+                    | "INTERSECT"
+                    | "EXCEPT"
+                    | "SET"
+                    | "VALUES"
+                    | "OFFSET"
+                    | "WINDOW"
+            ) {
+                expect_table = false;
+                in_from_list = false;
+            }
+            out.push_str(word);
+            continue;
+        }
+        out.push(b as char);
+        i += 1;
+    }
+    out
+}
+
+fn sqlite_ro_uri(canon: &Path) -> String {
+    let p = canon.to_string_lossy().replace('\\', "/");
+    let p = if p.starts_with('/') {
+        p
+    } else {
+        format!("/{p}")
+    };
+    let p = p
+        .replace('%', "%25")
+        .replace('?', "%3f")
+        .replace('#', "%23");
+    format!("file:{p}?mode=ro")
+}
+
+fn auto_sql_loader_kind(raw: &str) -> Option<&'static str> {
+    let (actual_path, _) = split_sql_path_and_sheet(Path::new(raw.trim()));
+    let ext = actual_path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())?;
+    match ext.as_str() {
+        "pdf" => Some("pdf"),
+        "docx" => Some("docx"),
+        "pptx" => Some("pptx"),
+        "html" | "htm" | "md" => Some("text"),
+        "sqlite" | "db" => Some("sqlite"),
+        _ => None,
+    }
+}
+
+fn mem_sql_attach_readonly(table: &str, raw_path: &str) -> Result<(usize, Vec<String>)> {
+    validate_sql_ident(table)?;
+    let p = Path::new(raw_path.trim());
+    let canon = fs::canonicalize(p)
+        .with_context(|| format!("failed to stat `{}` for SQLite attach", p.display()))?;
+    let uri = sqlite_ro_uri(&canon);
+    let escaped_alias = table.replace('"', "\"\"");
+    with_mem_conn(|conn| {
+        // Skip re-attaching if already attached to the exact same canonical path.
+        let already: Option<String> = conn
+            .prepare("PRAGMA database_list")
+            .and_then(|mut s| {
+                let mut rows = s.query([])?;
+                while let Some(r) = rows.next()? {
+                    let name: String = r.get(1)?;
+                    let file: String = r.get(2)?;
+                    if name.eq_ignore_ascii_case(table) {
+                        return Ok(Some(file));
+                    }
+                }
+                Ok(None)
+            })
+            .unwrap_or(None);
+        let need_attach = match already {
+            Some(existing) if existing == canon.to_string_lossy() => false,
+            Some(_) => {
+                let _ = conn.execute(&format!("DETACH DATABASE \"{escaped_alias}\""), []);
+                true
+            }
+            None => true,
+        };
+        if need_attach {
+            conn.execute(
+                &format!("ATTACH DATABASE ?1 AS \"{escaped_alias}\""),
+                [&uri],
+            )
+            .with_context(|| {
+                format!("failed to attach SQLite DB `{}` as `{table}`", p.display())
+            })?;
+        }
+        let tbls: Vec<String> = conn
+            .prepare(&format!(
+                "SELECT name FROM \"{escaped_alias}\".sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+            ))
+            .and_then(|mut s| {
+                s.query_map([], |r| r.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .unwrap_or_default();
+        Ok((tbls.len(), tbls))
+    })
+}
+
+/// Derive SQLite table names for a batch of load specs, resolving collisions when multiple
+/// concrete sheets from the same workbook are loaded without explicit `table=` aliases.
+#[doc(hidden)]
+pub fn derive_sql_table_names(specs: &[Value]) -> Vec<String> {
+    let mut names: Vec<String> = specs
+        .iter()
+        .map(|spec| {
+            let explicit = spec
+                .get("table")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if let Some(t) = explicit {
+                t.to_string()
+            } else {
+                let path = spec
+                    .get("path")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .unwrap_or("data");
+                derive_sql_table_name(Path::new(path))
+            }
+        })
+        .collect();
+
+    let mut groups: HashMap<String, Vec<usize>> = HashMap::new();
+    for (idx, spec) in specs.iter().enumerate() {
+        let explicit = spec
+            .get("table")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if explicit.is_some() {
+            continue;
+        }
+        let path = spec
+            .get("path")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+        let (_, path_sheet) = split_sql_path_and_sheet(Path::new(path));
+        let sheet = spec
+            .get("sheet")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or(path_sheet);
+        if sheet.as_deref().is_some_and(|s| s != "*") {
+            groups.entry(names[idx].clone()).or_default().push(idx);
+        }
+    }
+
+    let mut used: HashSet<String> = names.iter().cloned().collect();
+    for (_base, idxs) in groups {
+        if idxs.len() < 2 {
+            continue;
+        }
+        for idx in idxs {
+            let spec = &specs[idx];
+            let path = spec
+                .get("path")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .unwrap_or("");
+            let (_, path_sheet) = split_sql_path_and_sheet(Path::new(path));
+            let sheet = spec
+                .get("sheet")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or(path_sheet)
+                .unwrap_or_default();
+            let mut clean: String = sheet
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '_' {
+                        c.to_ascii_lowercase()
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            if clean.is_empty() || clean.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+                clean.insert_str(0, "t_");
+            }
+            let mut candidate = clean.clone();
+            let mut n = 2usize;
+            while used.contains(&candidate) && candidate != names[idx] {
+                candidate = format!("{clean}_{n}");
+                n += 1;
+            }
+            used.insert(candidate.clone());
+            names[idx] = candidate;
+        }
+    }
+    names
 }
 
 fn with_mem_conn<F, R>(f: F) -> Result<R>
@@ -2836,6 +3370,7 @@ pub fn mem_rm(key: &str) -> Result<bool> {
 /// Clear all KV entries and user tables in the live session store.
 pub fn mem_clear() -> Result<()> {
     clear_loaded_file_cache();
+    clear_sql_aliases();
     if mem_worker_mode() {
         if let Ok(mut guard) = worker_kv().lock() {
             guard.clear();
@@ -2875,10 +3410,11 @@ pub fn mem_sql_run(sql: &str) -> Result<Value> {
     let mut wrote = false;
     let res = with_mem_conn(|conn| {
         let conn: &rusqlite::Connection = conn;
-        let err = |e| sql_error(conn, "mem sql", sql, e);
+        let rewritten = rewrite_mem_sql_aliases(conn, sql);
+        let err = |e| sql_error(conn, "mem sql", &rewritten, e);
         let before = conn.total_changes();
         let mut last_rows = None;
-        let mut batch = rusqlite::Batch::new(conn, sql);
+        let mut batch = rusqlite::Batch::new(conn, &rewritten);
         while let Some(mut stmt) = batch.next().map_err(err)? {
             wrote |= !stmt.readonly();
             if stmt.column_count() == 0 {
@@ -2971,8 +3507,9 @@ fn sql_error(
 /// Run a SQL query against the live session SQLite database and return rows as JSON objects.
 pub fn mem_sql_query(sql: &str) -> Result<Vec<Value>> {
     with_mem_conn(|conn| {
-        let err = |e| sql_error(conn, "mem_sql_query", sql, e);
-        let mut stmt = conn.prepare(sql).map_err(err)?;
+        let rewritten = rewrite_mem_sql_aliases(conn, sql);
+        let err = |e| sql_error(conn, "mem_sql_query", &rewritten, e);
+        let mut stmt = conn.prepare(&rewritten).map_err(err)?;
         let col_names: Vec<String> = stmt.column_names().map(str::to_string).collect();
         let mut rows_out = Vec::new();
         let mut rows = stmt.query([]).map_err(err)?;
@@ -4313,21 +4850,68 @@ fn mem_sql_load_deps(table: &str, spec: &str) -> Result<usize> {
     use rusqlite::types::Value as Sql;
     validate_sql_ident(table)?;
     let trimmed = spec.trim();
-    let files: Vec<PathBuf> = if Path::new(trimmed).is_file() {
-        vec![PathBuf::from(trimmed)]
+    let mut files: Vec<PathBuf> = if Path::new(trimmed).is_file() {
+        let root_file = PathBuf::from(trimmed);
+        let mut found = vec![root_file.clone()];
+        if root_file
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("Cargo.toml"))
+        {
+            if let Ok(tv) = toml_file(&root_file) {
+                let members = tv
+                    .get("workspace")
+                    .and_then(|w| w.get("members"))
+                    .and_then(|m| m.as_array());
+                if let Some(arr) = members {
+                    let base = root_file
+                        .parent()
+                        .filter(|p| !p.as_os_str().is_empty())
+                        .unwrap_or_else(|| Path::new("."));
+                    for item in arr {
+                        let Some(pat) = item.as_str().map(str::trim).filter(|s| !s.is_empty())
+                        else {
+                            continue;
+                        };
+                        let joined = base.join(pat);
+                        let joined_str = joined.to_string_lossy();
+                        if joined_str.contains('*')
+                            || joined_str.contains('?')
+                            || joined_str.contains('[')
+                        {
+                            let cargo_pat =
+                                format!("{}/Cargo.toml", joined_str.trim_end_matches(['/', '\\']));
+                            if let Ok(matches) = glob_files(&cargo_pat) {
+                                for cand in matches {
+                                    if cand.is_file() {
+                                        found.push(cand);
+                                    }
+                                }
+                            }
+                        } else {
+                            let cand = joined.join("Cargo.toml");
+                            if cand.is_file() {
+                                found.push(cand);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        found
     } else if Path::new(trimmed).is_dir() {
-        let mut v: Vec<PathBuf> = walk_repo(trimmed, &[])
+        walk_repo(trimmed, &[])
             .into_iter()
             .filter(|p| is_dep_manifest(p))
-            .collect();
-        v.sort();
-        v
+            .collect()
     } else {
         expand_sql_path_spec(trimmed)?
             .into_iter()
             .filter(|p| is_dep_manifest(p))
             .collect()
     };
+    files.sort();
+    files.dedup();
     let mut rows = Vec::new();
     for f in files {
         for (manifest, eco, name, ver, sec, dev) in parse_dep_manifest(&f) {
@@ -4882,10 +5466,26 @@ pub fn mem_sql_load_file(table: &str, path: impl AsRef<Path>) -> Result<usize> {
         return mem_sql_load_deps(table, spec);
     }
     if let Some(spec) = raw.strip_prefix("schema:") {
-        return mem_sql_load_schema(table, spec);
+        let n = mem_sql_load_schema(table, spec)?;
+        register_sql_source_aliases(table, &raw, None);
+        return Ok(n);
+    }
+    if let Some(kind) = auto_sql_loader_kind(&raw) {
+        let n = match kind {
+            "pdf" => mem_sql_load_pdf(table, &raw)?,
+            "docx" => mem_sql_load_docx(table, &raw)?,
+            "pptx" => mem_sql_load_pptx(table, &raw)?,
+            "text" => mem_sql_load_text(table, &raw)?,
+            "sqlite" => mem_sql_attach_readonly(table, &raw)?.0,
+            _ => unreachable!(),
+        };
+        register_sql_source_aliases(table, &raw, None);
+        return Ok(n);
     }
     let (actual_path, sheet) = split_sql_path_and_sheet(path.as_ref());
-    load_file_with_sheet(table, &actual_path, sheet.as_deref())
+    let n = load_file_with_sheet(table, &actual_path, sheet.as_deref())?;
+    register_sql_source_aliases(table, &raw, sheet.as_deref());
+    Ok(n)
 }
 
 fn load_structured_items(
@@ -4972,7 +5572,7 @@ fn load_file_with_opts(
 /// Every extension `load_file_with_opts` matches and every prefix `mem_sql_load_file` strips;
 /// `test_sql_load_sources_listed` fails when one is missing.
 const SQL_LOAD_SOURCES: &str =
-    "jsonl, ndjson, csv, tsv, xlsx, xls, ods, json, yaml, yml, toml, fs:, text:, lines:, pdf:, docx:, pptx:, logs:, env:, git:, symbols:, imports:, deps:, schema:";
+    "jsonl, ndjson, csv, tsv, xlsx, xls, ods, json, yaml, yml, toml, pdf, docx, pptx, html, htm, md, sqlite, db, fs:, text:, lines:, pdf:, docx:, pptx:, logs:, env:, git:, symbols:, imports:, deps:, schema:";
 
 fn load_file_with_sheet(table: &str, path: &Path, sheet: Option<&str>) -> Result<usize> {
     load_file_with_opts(table, path, sheet, None)
@@ -5119,80 +5719,128 @@ pub fn mem_sql_load_cached_opts(
     if let Some(spec) = raw_str.strip_prefix("fs:") {
         let count = mem_sql_load_fs(table, spec)?;
         create_table_indexes(table, indexes)?;
+        register_sql_source_aliases(table, &raw_str, None);
         let (_, cols) = with_mem_conn(|conn| sqlite_table_columns(conn, table))?;
         return Ok((count, false, cols));
     }
     if let Some(spec) = raw_str.strip_prefix("text:") {
         let count = mem_sql_load_text(table, spec)?;
         create_table_indexes(table, indexes)?;
+        register_sql_source_aliases(table, &raw_str, None);
         let (_, cols) = with_mem_conn(|conn| sqlite_table_columns(conn, table))?;
         return Ok((count, false, cols));
     }
     if let Some(spec) = raw_str.strip_prefix("lines:") {
         let count = mem_sql_load_lines(table, spec, filter_norm)?;
         create_table_indexes(table, indexes)?;
+        register_sql_source_aliases(table, &raw_str, None);
         let (_, cols) = with_mem_conn(|conn| sqlite_table_columns(conn, table))?;
         return Ok((count, false, cols));
     }
     if let Some(spec) = raw_str.strip_prefix("pdf:") {
         let count = mem_sql_load_pdf(table, spec)?;
         create_table_indexes(table, indexes)?;
+        register_sql_source_aliases(table, &raw_str, None);
         let (_, cols) = with_mem_conn(|conn| sqlite_table_columns(conn, table))?;
         return Ok((count, false, cols));
     }
     if let Some(spec) = raw_str.strip_prefix("docx:") {
         let count = mem_sql_load_docx(table, spec)?;
         create_table_indexes(table, indexes)?;
+        register_sql_source_aliases(table, &raw_str, None);
         let (_, cols) = with_mem_conn(|conn| sqlite_table_columns(conn, table))?;
         return Ok((count, false, cols));
     }
     if let Some(spec) = raw_str.strip_prefix("pptx:") {
         let count = mem_sql_load_pptx(table, spec)?;
         create_table_indexes(table, indexes)?;
+        register_sql_source_aliases(table, &raw_str, None);
         let (_, cols) = with_mem_conn(|conn| sqlite_table_columns(conn, table))?;
         return Ok((count, false, cols));
     }
     if let Some(spec) = raw_str.strip_prefix("logs:") {
         let count = mem_sql_load_logs(table, spec, filter_norm)?;
         create_table_indexes(table, indexes)?;
+        register_sql_source_aliases(table, &raw_str, None);
         let (_, cols) = with_mem_conn(|conn| sqlite_table_columns(conn, table))?;
         return Ok((count, false, cols));
     }
     if let Some(spec) = raw_str.strip_prefix("env:") {
         let count = mem_sql_load_env(table, spec)?;
         create_table_indexes(table, indexes)?;
+        register_sql_source_aliases(table, &raw_str, None);
         let (_, cols) = with_mem_conn(|conn| sqlite_table_columns(conn, table))?;
         return Ok((count, false, cols));
     }
     if let Some(spec) = raw_str.strip_prefix("git:") {
         let count = mem_sql_load_git(table, spec)?;
         create_table_indexes(table, indexes)?;
+        register_sql_source_aliases(table, &raw_str, None);
         let (_, cols) = with_mem_conn(|conn| sqlite_table_columns(conn, table))?;
         return Ok((count, false, cols));
     }
     if let Some(spec) = raw_str.strip_prefix("symbols:") {
         let count = mem_sql_load_symbols(table, spec)?;
         create_table_indexes(table, indexes)?;
+        register_sql_source_aliases(table, &raw_str, None);
         let (_, cols) = with_mem_conn(|conn| sqlite_table_columns(conn, table))?;
         return Ok((count, false, cols));
     }
     if let Some(spec) = raw_str.strip_prefix("imports:") {
         let count = mem_sql_load_imports(table, spec)?;
         create_table_indexes(table, indexes)?;
+        register_sql_source_aliases(table, &raw_str, None);
         let (_, cols) = with_mem_conn(|conn| sqlite_table_columns(conn, table))?;
         return Ok((count, false, cols));
     }
     if let Some(spec) = raw_str.strip_prefix("deps:") {
         let count = mem_sql_load_deps(table, spec)?;
         create_table_indexes(table, indexes)?;
+        register_sql_source_aliases(table, &raw_str, None);
         let (_, cols) = with_mem_conn(|conn| sqlite_table_columns(conn, table))?;
         return Ok((count, false, cols));
     }
     if let Some(spec) = raw_str.strip_prefix("schema:") {
         let count = mem_sql_load_schema(table, spec)?;
         create_table_indexes(table, indexes)?;
+        register_sql_source_aliases(table, &raw_str, None);
         let (_, cols) = with_mem_conn(|conn| sqlite_table_columns(conn, table))?;
         return Ok((count, false, cols));
+    }
+    if let Some(kind) = auto_sql_loader_kind(&raw_str) {
+        let has_glob = raw_str.contains('*') || raw_str.contains('?') || raw_str.contains('[');
+        if kind != "sqlite" || !has_glob {
+            let (count, cols) = match kind {
+                "pdf" => {
+                    let c = mem_sql_load_pdf(table, &raw_str)?;
+                    create_table_indexes(table, indexes)?;
+                    let (_, cols) = with_mem_conn(|conn| sqlite_table_columns(conn, table))?;
+                    (c, cols)
+                }
+                "docx" => {
+                    let c = mem_sql_load_docx(table, &raw_str)?;
+                    create_table_indexes(table, indexes)?;
+                    let (_, cols) = with_mem_conn(|conn| sqlite_table_columns(conn, table))?;
+                    (c, cols)
+                }
+                "pptx" => {
+                    let c = mem_sql_load_pptx(table, &raw_str)?;
+                    create_table_indexes(table, indexes)?;
+                    let (_, cols) = with_mem_conn(|conn| sqlite_table_columns(conn, table))?;
+                    (c, cols)
+                }
+                "text" => {
+                    let c = mem_sql_load_text(table, &raw_str)?;
+                    create_table_indexes(table, indexes)?;
+                    let (_, cols) = with_mem_conn(|conn| sqlite_table_columns(conn, table))?;
+                    (c, cols)
+                }
+                "sqlite" => mem_sql_attach_readonly(table, &raw_str)?,
+                _ => unreachable!(),
+            };
+            register_sql_source_aliases(table, &raw_str, None);
+            return Ok((count, false, cols));
+        }
     }
     let (actual_path, path_sheet) = split_sql_path_and_sheet(path.as_ref());
     let effective_sheet = sheet
@@ -5227,6 +5875,7 @@ pub fn mem_sql_load_cached_opts(
                 let (exists, cols) = with_mem_conn(|conn| sqlite_table_columns(conn, table))?;
                 if exists {
                     create_table_indexes(table, indexes)?;
+                    register_sql_source_aliases(table, &raw_str, effective_sheet.as_deref());
                     return Ok((c_rows, true, cols));
                 }
             }
@@ -5235,6 +5884,7 @@ pub fn mem_sql_load_cached_opts(
 
     let count = load_file_with_opts(table, &actual_path, effective_sheet.as_deref(), filter_norm)?;
     create_table_indexes(table, indexes)?;
+    register_sql_source_aliases(table, &raw_str, effective_sheet.as_deref());
     let (_, cols) = with_mem_conn(|conn| sqlite_table_columns(conn, table))?;
     if mem_worker_mode() && filter_norm.is_none() {
         if let Ok(mut guard) = worker_loaded_files().lock() {
@@ -5310,8 +5960,9 @@ pub fn mem_sql_write_query_opts(
         .unwrap_or_default();
 
     with_mem_conn(|conn| {
-        let err = |e| sql_error(conn, "mem_sql_write_query", sql, e);
-        let mut stmt = conn.prepare(sql).map_err(err)?;
+        let rewritten = rewrite_mem_sql_aliases(conn, sql);
+        let err = |e| sql_error(conn, "mem_sql_write_query", &rewritten, e);
+        let mut stmt = conn.prepare(&rewritten).map_err(err)?;
         let col_names: Vec<String> = stmt.column_names().map(str::to_string).collect();
         let mut rows = stmt.query([]).map_err(err)?;
 
@@ -5491,8 +6142,9 @@ pub fn mem_sql_run_queries(
         let (mut assembled, mut counts, mut errors, mut capped) = (vec![], vec![], vec![], vec![]);
         for (key, sql) in queries {
             let run = || -> Result<(OrderedJson, usize)> {
-                let err = |e| sql_error(conn, &format!("query `{key}`"), sql, e);
-                let mut stmt = conn.prepare(sql).map_err(err)?;
+                let rewritten = rewrite_mem_sql_aliases(conn, sql);
+                let err = |e| sql_error(conn, &format!("query `{key}`"), &rewritten, e);
+                let mut stmt = conn.prepare(&rewritten).map_err(err)?;
                 let col_names: Vec<String> = stmt.column_names().map(str::to_string).collect();
                 let one_col = flatten_single_col && col_names.len() == 1;
                 let mut rows = stmt.query([]).map_err(err)?;
@@ -5975,6 +6627,69 @@ fn inspect_single_file(p: &Path) -> Value {
                 info.insert("preview".to_string(), serde_json::json!(preview));
             }
         }
+        "docx" => {
+            if let Ok(txt) = docx_text(p) {
+                let preview: String = txt.chars().take(250).collect();
+                info.insert("preview".to_string(), serde_json::json!(preview));
+            }
+        }
+        "pptx" => {
+            if let Ok(slides) = pptx_slides(p) {
+                info.insert("slides".to_string(), serde_json::json!(slides.len()));
+            }
+            if let Ok(txt) = pptx_text(p) {
+                let preview: String = txt.chars().take(250).collect();
+                info.insert("preview".to_string(), serde_json::json!(preview));
+            }
+        }
+        "log" | "txt" => {
+            if let Ok(txt) = read_text_auto(p) {
+                let total_lines = txt.lines().count();
+                let sample_lines: Vec<String> = txt
+                    .lines()
+                    .filter(|l| !l.trim().is_empty())
+                    .take(3)
+                    .map(|l| cut_chars(l, 200))
+                    .collect();
+                info.insert("lines".to_string(), serde_json::json!(total_lines));
+                info.insert("sample_lines".to_string(), serde_json::json!(sample_lines));
+            }
+        }
+        "sqlite" | "db" => {
+            if let Ok(conn) = sqlite_open(p) {
+                let tbl_names: Vec<String> = conn
+                    .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+                    .and_then(|mut s| {
+                        s.query_map([], |r| r.get::<_, String>(0))?
+                            .collect::<rusqlite::Result<Vec<_>>>()
+                    })
+                    .unwrap_or_default();
+                let tables: Vec<Value> = tbl_names
+                    .into_iter()
+                    .take(12)
+                    .map(|t| {
+                        let (_, cols) = sqlite_table_columns(&conn, &t).unwrap_or((false, vec![]));
+                        serde_json::json!({ "table": t, "columns": cols })
+                    })
+                    .collect();
+                info.insert("tables".to_string(), Value::Array(tables));
+            }
+        }
+        "xml" => {
+            if let Ok(txt) = read_text_auto(p) {
+                if let Ok(doc) = roxmltree::Document::parse(&txt) {
+                    let root = doc.root_element().tag_name().name().to_string();
+                    info.insert("root_tag".to_string(), serde_json::json!(root));
+                }
+                let sample_lines: Vec<String> = txt
+                    .lines()
+                    .filter(|l| !l.trim().is_empty())
+                    .take(3)
+                    .map(|l| cut_chars(l, 200))
+                    .collect();
+                info.insert("sample_lines".to_string(), serde_json::json!(sample_lines));
+            }
+        }
         "html" | "htm" => {
             if let Ok(txt) = read_text_auto(p) {
                 if let Ok(titles) = html_select(&txt, "title") {
@@ -6288,6 +7003,13 @@ pub fn mem_inspect_path(path: impl AsRef<Path>) -> Result<Value> {
                 | "yml"
                 | "toml"
                 | "pdf"
+                | "docx"
+                | "pptx"
+                | "log"
+                | "txt"
+                | "sqlite"
+                | "db"
+                | "xml"
         ) {
             data_candidates.push(ep.to_path_buf());
         }
@@ -6295,7 +7017,7 @@ pub fn mem_inspect_path(path: impl AsRef<Path>) -> Result<Value> {
     data_candidates.sort();
     let data_files: Vec<Value> = data_candidates
         .into_iter()
-        .take(10)
+        .take(12)
         .map(|dp| inspect_single_file(&dp))
         .collect();
 
@@ -10457,7 +11179,7 @@ mod tests {
         }
         let err = format!(
             "{:#}",
-            mem_sql_load_file("t_unsupported", "notes.md").unwrap_err()
+            mem_sql_load_file("t_unsupported", "archive.bin").unwrap_err()
         );
         assert!(err.contains(SQL_LOAD_SOURCES), "{err}");
     }
@@ -12588,5 +13310,131 @@ RX4MzusreyKRGdvr2IN2gYCDPOgOiqp3YKkOnXV8/pya1KSGrT51fEYTdUrjJ6dr\n\
         assert_eq!(parsed["think"], false);
         assert_eq!(parsed["chat_template_kwargs"]["enable_thinking"], false);
         assert_eq!(parsed["messages"][0]["content"], "multi-turn");
+    }
+
+    #[test]
+    fn test_sql_alias_rewrite_and_multi_sheet_derivation() {
+        let dir = std::env::temp_dir().join(format!("boiler_sql_alias_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let csv_path = dir.join("ad-spend-v031.csv");
+        write(&csv_path, "campaign,usd\na,10\nb,25\n").unwrap();
+        let n = mem_sql_load_file("ad_spend_v031", &csv_path).unwrap();
+        assert_eq!(n, 2);
+
+        // Unquoted filename, quoted filename, and hyphenated stem all resolve; literals/comments untouched.
+        let rows = mem_sql_query(
+            "SELECT campaign, 'ad-spend-v031.csv' AS lit FROM ad-spend-v031.csv -- ad-spend-v031.csv\nORDER BY usd DESC",
+        )
+        .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["campaign"], "b");
+        assert_eq!(rows[0]["lit"], "ad-spend-v031.csv");
+
+        let rows2 = mem_sql_query("SELECT SUM(usd) AS tot FROM \"ad-spend-v031.csv\"").unwrap();
+        assert_eq!(rows2[0]["tot"], 35);
+
+        let rows3 = mem_sql_query("SELECT COUNT(*) AS n FROM ad-spend-v031").unwrap();
+        assert_eq!(rows3[0]["n"], 2);
+
+        // Multi-sheet collision derivation without explicit `table=` aliases.
+        let specs = vec![
+            json!({ "path": "budget_2026.xlsx", "sheet": "Budget" }),
+            json!({ "path": "budget_2026.xlsx", "sheet": "Actuals" }),
+            json!({ "path": "single_v031.xlsx", "sheet": "Disputes" }),
+        ];
+        assert_eq!(
+            derive_sql_table_names(&specs),
+            vec!["budget", "actuals", "single_v031"]
+        );
+        // Sheet alias resolves back to the loaded single-sheet table.
+        register_sql_source_aliases("single_v031", "single_v031.xlsx@Disputes", Some("Disputes"));
+        with_mem_conn(|conn| {
+            let rw = rewrite_mem_sql_aliases(
+                conn,
+                "SELECT * FROM Disputes d JOIN single_v031.xlsx@Disputes s ON d.id = s.id",
+            );
+            assert!(
+                rw.contains("FROM single_v031 d JOIN single_v031 s"),
+                "unexpected rewrite: {rw}"
+            );
+            Ok(())
+        })
+        .unwrap();
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_zero_prefix_loaders_inspect_and_cargo_workspace_deps() {
+        let dir = std::env::temp_dir().join(format!("boiler_v031_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("pages")).unwrap();
+        fs::create_dir_all(dir.join("crates/core")).unwrap();
+
+        // Zero-prefix .md and .html glob
+        write(
+            dir.join("pages/index.html"),
+            "<html><head><title>Home</title></head><body>Hi</body></html>",
+        )
+        .unwrap();
+        write(dir.join("pages/about.md"), "# About\nHello world\n").unwrap();
+        let html_glob = format!("{}/*.html", dir.join("pages").display());
+        assert_eq!(mem_sql_load_file("pages_html_v031", &html_glob).unwrap(), 1);
+        let md_path = dir.join("pages/about.md");
+        assert_eq!(mem_sql_load_file("pages_md_v031", &md_path).unwrap(), 1);
+        let html_rows =
+            mem_sql_query("SELECT html_select(content, 'title') AS t FROM pages_html_v031")
+                .unwrap();
+        assert_eq!(html_rows[0]["t"], "Home");
+
+        // Zero-prefix .sqlite read-only attach
+        let db_path = dir.join("catalog.sqlite");
+        {
+            let conn = sqlite_open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE items (sku TEXT, price REAL); INSERT INTO items VALUES ('A1', 9.5);",
+            )
+            .unwrap();
+        }
+        assert_eq!(mem_sql_load_file("cat_v031", &db_path).unwrap(), 1);
+        let cat_rows = mem_sql_query("SELECT sku, price FROM cat_v031.items").unwrap();
+        assert_eq!(cat_rows[0]["sku"], "A1");
+
+        // Enriched mem_inspect_path on .log, .txt, .sqlite, .xml
+        write(
+            dir.join("app.log"),
+            "\nfirst line\nsecond line\nthird line\nfourth line\n",
+        )
+        .unwrap();
+        write(dir.join("notes.txt"), "alpha\nbeta\n").unwrap();
+        write(dir.join("feed.xml"), "<catalog><item id=\"1\"/></catalog>").unwrap();
+        let ins = mem_inspect_path(&dir).unwrap();
+        let dfs = ins["data_files"].as_array().unwrap();
+        let find = |ext: &str| dfs.iter().find(|d| d["ext"] == ext).unwrap();
+        assert_eq!(find("log")["sample_lines"].as_array().unwrap().len(), 3);
+        assert_eq!(find("log")["sample_lines"][0], "first line");
+        assert_eq!(find("txt")["lines"], 2);
+        assert_eq!(find("sqlite")["tables"][0]["table"], "items");
+        assert_eq!(find("xml")["root_tag"], "catalog");
+
+        // deps:Cargo.toml workspace member expansion
+        write(
+            dir.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/*\"]\n",
+        )
+        .unwrap();
+        write(
+            dir.join("crates/core/Cargo.toml"),
+            "[package]\nname = \"core\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1.0\"\n",
+        )
+        .unwrap();
+        let deps_spec = format!("deps:{}", dir.join("Cargo.toml").display());
+        assert_eq!(mem_sql_load_file("ws_deps_v031", &deps_spec).unwrap(), 1);
+        let dep_rows = mem_sql_query("SELECT name, version FROM ws_deps_v031").unwrap();
+        assert_eq!(dep_rows[0]["name"], "serde");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

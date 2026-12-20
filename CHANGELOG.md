@@ -6,6 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- **Natural `FROM` table resolution in `boiler mem sql` / `boiler_mem`:** loaded filenames (including paths, quoted names, and hyphenated stems like `docker-compose.yml`), `file.xlsx@Sheet` references, and sheet names now resolve automatically in `FROM`/`JOIN` table positions without touching string literals, comments, or real SQLite tables.
+- **Zero-prefix SQL loaders:** `.pdf`, `.docx`, `.pptx`, `.html`/`.htm`, and `.md` files/globs load directly without requiring `pdf:`/`docx:`/`pptx:`/`text:`, and `.sqlite`/`.db` files attach read-only directly as the table/alias name.
+- **Richer `boiler mem inspect`:** now includes `lines` + first 3 non-empty `sample_lines` for `.log`/`.txt`, `tables` (with columns) for `.sqlite`/`.db`, `preview` for `.docx`, `slides` + `preview` for `.pptx`, and `root_tag` + `sample_lines` for `.xml`.
+
+### Changed
+- **Non-clobbering multi-sheet Excel loads:** passing multiple concrete sheets from the same workbook without explicit `table=` aliases (e.g. `budget.xlsx@Budget` and `budget.xlsx@Actuals`) now derives distinct table names per sheet instead of overwriting the workbook stem.
+- **`deps:Cargo.toml` workspace traversal:** pointing `deps:` at a root workspace `Cargo.toml` now resolves `[workspace].members` (including globs) and loads member crate manifests automatically.
+
 ## [0.3.0] - 2026-12-19
 
 ### Added

@@ -1332,7 +1332,7 @@ boiler mem &lt;get key | set key json | rm key&gt;</code></pre>
                   <div><dt><code>-l</code> <code>--load [table=]path</code></dt><dd>Load a file as a table first. Repeat it for more files.</dd></div>
                   <div><dt><code>-o</code> <code>--out &lt;file&gt;</code></dt><dd>Write the result as .json, .jsonl or .csv, or as an .svg chart.</dd></div>
                   <div><dt><code>--title &lt;text&gt;</code></dt><dd>Title of the chart.</dd></div>
-                  <div><dt><code>path</code></dt><dd>jsonl, csv, tsv, json/yaml/yml/toml (@key.path), xlsx (<code>book.xlsx@Sheet</code>, or @* for all sheets).</dd></div>
+                  <div><dt><code>path</code></dt><dd>jsonl, csv, tsv, json/yaml/yml/toml (@key.path), xlsx (<code>book.xlsx@Sheet</code>, or @* for all sheets; multi sheet loads keep separate sheet tables), pdf, docx, pptx, html, md, sqlite/db (attached read only). Loaded filenames and sheet names also work directly in FROM.</dd></div>
                   <div><dt><code>path with a prefix</code></dt><dd><code>fs:dir</code>, <code>text:glob</code>, <code>lines:glob</code>, <code>symbols:dir</code>, <code>imports:dir</code>, <code>deps:dir</code>, <code>schema:dir</code>, <code>pdf:</code>, <code>docx:</code>, <code>pptx:</code>, <code>logs:</code> (folds stacks, logfmt, fingerprint), <code>env:</code>, <code>git:log</code>|files|blame|diff.</dd></div>
                 </dl>
                 <p class="ref-label">Example</p>

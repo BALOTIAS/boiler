@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-20
+
 ### Added
 - **Natural `FROM` table resolution in `boiler mem sql` / `boiler_mem`:** loaded filenames (including paths, quoted names, and hyphenated stems like `docker-compose.yml`), `file.xlsx@Sheet` references, and sheet names now resolve automatically in `FROM`/`JOIN` table positions without touching string literals, comments, or real SQLite tables.
 - **Zero-prefix SQL loaders:** `.pdf`, `.docx`, `.pptx`, `.html`/`.htm`, and `.md` files/globs load directly without requiring `pdf:`/`docx:`/`pptx:`/`text:`, and `.sqlite`/`.db` files attach read-only directly as the table/alias name.

@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-21
+
 ### Added
 - **`boiler mem sql -` reads a pipe:** JSON (one value or several, also one per line), CSV or TSV from stdin loads as the table `stdin`, so `gh api ... | boiler mem sql - "SELECT ..."` needs no file and no `python3 -c`. `--load t=-` gives the table another name.
 - **Lock files in `deps:`:** a lock file named directly (or by a glob) gives the installed versions: `composer.lock`, `package-lock.json` (formats 1 to 3), `yarn.lock` (Yarn 1 and later), `pnpm-lock.yaml`, `Cargo.lock`, `poetry.lock` and `uv.lock`. Two lock files and one join on `name` show what an update changed. A folder still gives only the manifests.

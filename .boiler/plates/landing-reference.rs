@@ -231,6 +231,8 @@ code_find_refs | Finds where a name is used, and ignores comments and texts.
 read_symbol | Reads only the lines of one function or type from a source file.
 repo_overview | Summarizes a project folder with its manifests, stack, scripts and git state.
 diff_text | Compares two texts line by line.
+json_diff | Lists what differs between two JSON values, path by path.
+diff_dirs | Compares two folders and lists the added, removed and changed files.
 diff | Short name for the same comparison.
 # Web and network | Fetch pages, call services, test servers
 http_get | Fetches a web address as text.
@@ -296,6 +298,8 @@ qr_text | Shows a QR code in the terminal.
 img_info | Reads the size and format of an image.
 img_resize | Changes the size of an image.
 img_convert | Changes the format of an image.
+img_diff | Counts the pixels that differ between two images, such as two screenshots.
+img_tile | Joins images into one grid image, for a side by side view.
 # Archives and checksums | Pack, unpack and compare files
 zip_list | Lists the files in a ZIP archive.
 zip_read_entry | Reads one file from a ZIP archive.

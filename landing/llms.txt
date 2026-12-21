@@ -80,7 +80,7 @@ boiler exec -- cargo test
 
 ## Helpers
 
-Boiler brings 193 helpers. `boiler docs <words>` shows their signatures and examples.
+Boiler brings 197 helpers. `boiler docs <words>` shows their signatures and examples.
 
 <!-- helpers:start -->
 ### Files and folders
@@ -210,6 +210,8 @@ Boiler brings 193 helpers. `boiler docs <words>` shows their signatures and exam
 - `read_symbol`: Reads only the lines of one function or type from a source file.
 - `repo_overview`: Summarizes a project folder with its manifests, stack, scripts and git state.
 - `diff_text`: Compares two texts line by line.
+- `json_diff`: Lists what differs between two JSON values, path by path.
+- `diff_dirs`: Compares two folders and lists the added, removed and changed files.
 - `diff`: Short name for the same comparison.
 
 ### Web and network
@@ -285,6 +287,8 @@ Boiler brings 193 helpers. `boiler docs <words>` shows their signatures and exam
 - `img_info`: Reads the size and format of an image.
 - `img_resize`: Changes the size of an image.
 - `img_convert`: Changes the format of an image.
+- `img_diff`: Counts the pixels that differ between two images, such as two screenshots.
+- `img_tile`: Joins images into one grid image, for a side by side view.
 
 ### Archives and checksums
 

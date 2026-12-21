@@ -891,6 +891,12 @@ mod unix_worker {
         }
 
         if let Some(sock) = serve_sock {
+            // The daemon outlives the program that started it. A pipe of that program that it
+            // kept open would make the reader of the pipe wait until the daemon ends.
+            let open_max = unsafe { libc::sysconf(libc::_SC_OPEN_MAX) }.clamp(256, 65_536);
+            for fd in 3..open_max as libc::c_int {
+                unsafe { libc::close(fd) };
+            }
             run_socket_server(&sock, idle_secs)
         } else {
             run_stdio_loop()

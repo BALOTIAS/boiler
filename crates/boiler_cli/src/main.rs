@@ -92,8 +92,8 @@ fn read_piped_stdin(limit: Option<u64>) -> Result<(Vec<u8>, std::time::Duration)
     }
     if let (Err(Timeout), Some(limit)) = (&end, limit) {
         eprintln!(
-            "{}: the input is still open, so the script did not start",
-            runner::timeout_message(limit.as_secs())
+            "boiler: timed out after {}s: the input is still open, so the script did not start",
+            limit.as_secs()
         );
         std::process::exit(124);
     }
@@ -1309,6 +1309,8 @@ fn parse_mem_sql_args(args: &[String]) -> Result<ParsedMemSqlArgs> {
             title = Some(raw.clone());
         } else if let Some(val) = a.strip_prefix("--title=") {
             title = Some(val.to_string());
+        } else if a == "-" {
+            specs.push(json!({"path": "-"}));
         } else if a.starts_with('-') {
             bail!("Unknown flag for `boiler mem sql`: {a}");
         } else if sql.is_none() {
@@ -1321,7 +1323,60 @@ fn parse_mem_sql_args(args: &[String]) -> Result<ParsedMemSqlArgs> {
     if sql.is_none() && specs.is_empty() {
         bail!("Usage: boiler mem sql [--load [table=]path[@sheet]] [--out file] [--title text] \"<query>\"");
     }
+    load_piped_input(&mut specs)?;
     Ok((sql, specs, out, title))
+}
+
+/// The file with the piped input of `boiler mem sql -`, removed at the end of the command.
+static PIPED_INPUT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+fn remove_piped_input() {
+    if let Some(file) = PIPED_INPUT.get() {
+        let _ = fs::remove_file(file);
+    }
+}
+
+/// `-` as a path of `boiler mem sql` is the piped input: JSON (one value or several, also one per
+/// line), CSV or TSV. It goes to a file, because the loaders and the daemon read files. The table
+/// is `stdin` unless the spec names one.
+fn load_piped_input(specs: &mut [Value]) -> Result<()> {
+    use std::io::{IsTerminal, Read};
+    let mut piped = specs.iter_mut().filter(|s| s["path"] == "-");
+    let Some(spec) = piped.next() else {
+        return Ok(());
+    };
+    if piped.next().is_some() {
+        bail!("`-` (the piped input) can be loaded only once");
+    }
+    if std::io::stdin().is_terminal() {
+        bail!("`-` reads the piped input, but nothing is piped in");
+    }
+    let mut input = Vec::new();
+    std::io::stdin()
+        .read_to_end(&mut input)
+        .context("failed to read the piped input")?;
+    let text = String::from_utf8_lossy(&input);
+    let text = text.trim_start();
+    let first_line = text.lines().next().unwrap_or("");
+    let ext = if text.is_empty() {
+        bail!("no input on stdin for `-`");
+    } else if text.starts_with(['{', '[']) || text.starts_with("\"{") || text.starts_with("\"[") {
+        "json"
+    } else if first_line.contains('\t') && !first_line.contains(',') {
+        "tsv"
+    } else {
+        "csv"
+    };
+    let dir = env::current_dir()?.join(".boiler_cache/piped");
+    fs::create_dir_all(&dir)?;
+    let file = dir.join(format!("{}.{ext}", std::process::id()));
+    fs::write(&file, &input)?;
+    spec["path"] = json!(file);
+    if spec.get("table").is_none() {
+        spec["table"] = json!("stdin");
+    }
+    let _ = PIPED_INPUT.set(file);
+    Ok(())
 }
 
 fn print_mem_sql_response(res: &Value) -> Result<()> {
@@ -1348,6 +1403,12 @@ fn specs_total_bytes(specs: &[Value]) -> usize {
 }
 
 fn cmd_mem(args: &[String]) -> Result<()> {
+    let res = run_mem(args);
+    remove_piped_input();
+    res
+}
+
+fn run_mem(args: &[String]) -> Result<()> {
     let mut session_name: Option<String> = None;
     let mut rest_idx = 0usize;
     while rest_idx < args.len() {
@@ -1788,6 +1849,7 @@ match res.get("rows") {
                 );
             }
             if res.exit_code != 0 {
+                remove_piped_input();
                 std::process::exit(res.exit_code);
             }
             Ok(())

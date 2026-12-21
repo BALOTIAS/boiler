@@ -36,6 +36,7 @@ with_temp_file(".mjs", &script, |p| sh(&format!("node {}", p.display())))?   // 
 // structured data & web
 json_file(p)? / json_str(s)? / summarize_json(&v) -> Value | jsonl_file(p)? -> Vec<Value>
 json_stream_file(p)? -> Vec<Value>   // JSON values back to back (`glab api --paginate`), arrays flattened
+json_diff(&a, &b) -> Vec<String>   // one line per path: `~ db.host: "a" -> "b"`, `+ new: 1`, `- gone: 2`
 json_edit(p, |v| json_set(v, "hooks.Stop", json!([])))?   // in-place edit; keeps key order and indentation
 yaml_to_json(&read(p)?)? -> Value | toml_file(p)? -> toml::Value (as_integer / as_float)
 v.str_at("k") / i64_at / f64_at / bool_at / arr_at   (missing -> "" / 0 / false / [])
@@ -58,6 +59,8 @@ stage_hunks(p, "regex")? -> (staged, left) | stage_text(p, &text)?   // `git add
 resolve_conflicts(p, |ours, theirs| format!("{ours}{theirs}"))? -> usize   // rewrites every conflict block
 // text, stats, html, hashing
 regex_cached(r"(\w+)=(\d+)")? -> Regex | grep(r"pat", p)? -> Vec<(usize, String)> | diff(a, b)
+diff_dirs("dist-old", "dist")? -> (added, removed, changed)   // by file content, also files that git ignores
+img_diff("a.png", "b.png", 8)? -> u64 changed pixels | img_tile(&["a.png", "b.png"], 2, "side.png")?   // screenshots, no ImageMagick
 counter(iter) -> HashMap<T, usize> | top_n(map, 10) -> Vec<(K, usize)>
 mean_std(&xs, 1) -> (mean, std)   // ddof 1 = pandas, 0 = np.std
 percentile(&xs, 99.0) -> f64      // numpy linear; percentile_nearest for nearest rank
@@ -132,9 +135,10 @@ If the text itself has a line of seven `=`, write all three markers of that bloc
   - `fs:<dir|glob>` -> `(path, name, ext, raw_bytes, gzip_bytes, sha256, img_width, img_height)`
   - `text:<dir|glob>` -> `(path, name, ext, bytes, lines, content)`, one row per file
   - `lines:<dir|glob>` -> `(path, line_no, line)`, one row per line, to search many files: `path="lines:src/**/*.ts", table="src"`, `SELECT path, line_no, line FROM src WHERE line REGEXP 'TODO'`
-  - `symbols:<dir|glob>` -> `(path, kind, name, parent, line, end_line, lines, visibility, signature)` | `imports:<dir|glob>` -> `(path, target, raw)` | `deps:<dir|file>` -> `(manifest, ecosystem, name, version, section, dev)` | `schema:<dir|glob>` (SQL DDL, Prisma, Laravel) -> `(table_name, column_name, col_type, nullable, primary_key, indexed, fk_table, fk_col, source_file, line)`
-  - `pdf:<file|glob>` -> `(path, name, pages, bytes, content)` | `pptx:` -> `(path, name, slides, bytes, content, notes)` | `docx:` -> `(path, name, bytes, content)` | `logs:` -> parsed JSON/logfmt/Monolog/Nginx/Syslog with folded `stack` and `fingerprint` | `env:` -> `(path, name, key, value)`
+  - `symbols:<dir|glob>` -> `(path, kind, name, parent, line, end_line, lines, visibility, signature)` | `imports:<dir|glob>` -> `(path, target, raw)` | `deps:<dir|file>` -> `(manifest, ecosystem, name, version, section, dev)`: a folder gives the manifests, a lock file named directly gives the installed versions (`composer.lock`, `package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `Cargo.lock`, `poetry.lock`, `uv.lock`); load two lock files and join on `name` to see what an update changed | `schema:<dir|glob>` (SQL DDL, Prisma, Laravel) -> `(table_name, column_name, col_type, nullable, primary_key, indexed, fk_table, fk_col, source_file, line)`
+  - `pdf:<file|glob>` -> `(path, name, pages, bytes, content)` | `pptx:` -> `(path, name, slides, bytes, content, notes)` | `docx:` -> `(path, name, bytes, content)` | `logs:` -> parsed JSON/logfmt/Monolog/Nginx/Syslog with folded `stack` and `fingerprint` | `env:` -> `(path, name, key, value, masked)`: secret values are masked (length only; `env:raw:<file|glob>` loads the real values)
   - `filter_regex` pre-filters lines in parallel; `index=["col"]` adds indexes.
+  - In a shell (`lang="sh"`), `-` reads a pipe as the table `stdin`: `gh api repos/o/r/pulls | boiler mem sql - "SELECT title FROM stdin"` (JSON, JSONL, CSV or TSV; `--load t=-` for another name).
 - Functions: `percentile(x, p)`, `percentile_nearest`, `median`, `stddev`, `stddev_pop`, `x REGEXP 'pat'`, `sha256(x)`, `html_select(html, css)`, `html_select_all`, `html_attr(html, css, attr)`, `html_attr_all` (JSON arrays: iterate with `json_each`), `html_count(html, css)`.
 - `sql` may hold several statements: they run in order and the call returns the rows of the last statement that returns rows, or `affected=<n>` when none does (`CREATE TEMP TABLE t AS ...; SELECT * FROM t` returns the SELECT).
 - FTS5 and ATTACH work (bundled SQLite). FTS5: `CREATE VIRTUAL TABLE ft USING fts5(name, content); INSERT INTO ft SELECT name, content FROM docs; SELECT name, snippet(ft,1,'[',']','...',8) FROM ft WHERE ft MATCH 'term' ORDER BY rank`. ATTACH: `ATTACH DATABASE 'ext.db' AS ext` then `JOIN ext.price`; the attachment lasts for the session (MCP, and CLI `boiler mem [--session <name>] sql` calls, which store its absolute path and re-attach); a relative path resolves from the working dir of the ATTACH call; `DETACH ext` forgets it; `'file:ext.db?mode=ro'` attaches read-only.
@@ -161,4 +165,4 @@ boiler exec -- cargo test      # compact noisy CLI output when rtk is not instal
 - Named memory sessions: `boiler mem --session <name> ...` isolates SQLite/KV state across workflows (`boiler mem sessions` lists them).
 - Python only for PyPI/ML: `boiler_run(lang="python", py_packages=["numpy"])` or `boiler --py --with numpy`.
 - Shell script with quotes or `#`: `boiler_run(lang="sh", code=...)` takes the text as it is, with no Rust string around it. It runs in `bash` with `pipefail`; `args` are `$1`, `$2`. To leave a process running, redirect its output (`cmd >/dev/null 2>&1 &`), or the run waits for it until the time limit and stops it.
-- Full list (74 crates, 193 helpers), packs, and `mcp_call`: [references/helpers.md](references/helpers.md).
+- Full list (74 crates, 197 helpers), packs, and `mcp_call`: [references/helpers.md](references/helpers.md).

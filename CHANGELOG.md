@@ -6,6 +6,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- **`boiler mem sql -` reads a pipe:** JSON (one value or several, also one per line), CSV or TSV from stdin loads as the table `stdin`, so `gh api ... | boiler mem sql - "SELECT ..."` needs no file and no `python3 -c`. `--load t=-` gives the table another name.
+- **Lock files in `deps:`:** a lock file named directly (or by a glob) gives the installed versions: `composer.lock`, `package-lock.json` (formats 1 to 3), `yarn.lock` (Yarn 1 and later), `pnpm-lock.yaml`, `Cargo.lock`, `poetry.lock` and `uv.lock`. Two lock files and one join on `name` show what an update changed. A folder still gives only the manifests.
+- **`json_diff(&a, &b)`** lists what differs between two JSON values, one line per path (`~ db.host: "a" -> "b"`, `+ new: 1`, `- gone: 2`).
+- **`diff_dirs(a, b)`** compares two folders by file content and returns the added, removed and changed files, also for files that git ignores, such as build output.
+- **`img_diff(a, b, fuzz)` and `img_tile(&[paths], columns, dst)`** count the pixels that differ between two images and join images into one grid image, for screenshot checks without ImageMagick. Boiler now has **197 helpers**.
+- **A note names the helper for a common shell habit:** when a script of MCP `boiler_run` calls `git show <rev>:<path>`, pipes into `python3 -c`, edits files with `sed -i` or `perl -pi`, or joins images with ImageMagick, one line after the result names `git_show`, `boiler mem sql -`, `edits`, or `img_tile` and `img_diff`.
+- **`boiler docs` finds the newer loaders:** `git:diff`, `deps:`, `symbols:`, `imports:` and `schema:` have entries of their own with columns and an example. Until now a search for them gave only `mem_sql_load_file`.
+
+### Changed
+- **`env:` no longer shows secrets:** for a key such as `PASSWORD`, `SECRET`, `TOKEN` or `KEY` the value is only its length, with 4 characters in front when it is 20 or longer, and a password inside a URL is `***`. A new column `masked` is 1 for these rows. `env:raw:<file|glob>` loads the real values, and `dotenv_file(p)?` still returns them.
+- **A time limit says more:** when a `lang="sh"` or Python run of MCP `boiler_run` reaches its limit, the message names the commands that still ran (macOS, Linux), and every time limit message names `timeout_secs` and `--timeout`.
+- **Exit code 141 is explained:** a `lang="sh"` run that ends with 141 gets a note that a reader such as `head` closed the pipe early.
+- **`--read-only` refuses `img_tile`**, as it does for the other helpers that write files.
+
+### Fixed
+- **The background daemon no longer holds the pipes of the program that started it** (macOS, Linux). It kept every open file that it got at its start. A program that read such a pipe to its end, for example a test runner or a CI step, waited until the daemon stopped after its idle time of 300 s.
+
 ## [0.3.1] - 2026-12-20
 
 ### Added

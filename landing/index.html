@@ -7,7 +7,7 @@
   <title>Boiler, local speed for everyday AI work</title>
   <meta name="description" content="Boiler gives your AI assistant ready tools for spreadsheets, PDFs, logs, and code, and shortens noisy build output. Runs on your machine. MIT licensed.">
   <meta property="og:title" content="Boiler, local speed for everyday AI work">
-  <meta property="og:description" content="Ready tools for spreadsheets, PDFs, logs, and code, shorter build and test output, and an MCP server with 74 crates and 193 helpers. Runs on your machine.">
+  <meta property="og:description" content="Ready tools for spreadsheets, PDFs, logs, and code, shorter build and test output, and an MCP server with 74 crates and 197 helpers. Runs on your machine.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://boiler.sh/">
   <meta property="og:image" content="https://boiler.sh/assets/og-image.png">
@@ -17,7 +17,7 @@
   <meta property="og:image:alt" content="Boiler, local speed for everyday AI work.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Boiler, local speed for everyday AI work">
-  <meta name="twitter:description" content="Ready tools for spreadsheets, PDFs, logs, and code, shorter build and test output, and an MCP server with 74 crates and 193 helpers. Runs on your machine.">
+  <meta name="twitter:description" content="Ready tools for spreadsheets, PDFs, logs, and code, shorter build and test output, and an MCP server with 74 crates and 197 helpers. Runs on your machine.">
   <meta name="twitter:image" content="https://boiler.sh/assets/og-image.png">
   <meta name="twitter:image:alt" content="Boiler, local speed for everyday AI work.">
   <link rel="icon" type="image/svg+xml" href="assets/logo.svg">
@@ -1332,8 +1332,9 @@ boiler mem &lt;get key | set key json | rm key&gt;</code></pre>
                   <div><dt><code>-l</code> <code>--load [table=]path</code></dt><dd>Load a file as a table first. Repeat it for more files.</dd></div>
                   <div><dt><code>-o</code> <code>--out &lt;file&gt;</code></dt><dd>Write the result as .json, .jsonl or .csv, or as an .svg chart.</dd></div>
                   <div><dt><code>--title &lt;text&gt;</code></dt><dd>Title of the chart.</dd></div>
+                  <div><dt><code>-</code> <code>--load name=-</code></dt><dd>For sql: read JSON, JSONL, CSV or TSV from a pipe. The table is stdin, or the name that you give.</dd></div>
                   <div><dt><code>path</code></dt><dd>jsonl, csv, tsv, json/yaml/yml/toml (@key.path), xlsx (<code>book.xlsx@Sheet</code>, or @* for all sheets; multi sheet loads keep separate sheet tables), pdf, docx, pptx, html, md, sqlite/db (attached read only). Loaded filenames and sheet names also work directly in FROM.</dd></div>
-                  <div><dt><code>path with a prefix</code></dt><dd><code>fs:dir</code>, <code>text:glob</code>, <code>lines:glob</code>, <code>symbols:dir</code>, <code>imports:dir</code>, <code>deps:dir</code>, <code>schema:dir</code>, <code>pdf:</code>, <code>docx:</code>, <code>pptx:</code>, <code>logs:</code> (folds stacks, logfmt, fingerprint), <code>env:</code>, <code>git:log</code>|files|blame|diff.</dd></div>
+                  <div><dt><code>path with a prefix</code></dt><dd><code>fs:dir</code>, <code>text:glob</code>, <code>lines:glob</code>, <code>symbols:dir</code>, <code>imports:dir</code>, <code>deps:dir</code> (or a lock file such as <code>deps:yarn.lock</code>, for the installed versions), <code>schema:dir</code>, <code>pdf:</code>, <code>docx:</code>, <code>pptx:</code>, <code>logs:</code> (folds stacks, logfmt, fingerprint), <code>env:</code> (secret values are masked), <code>git:log</code>|files|blame|diff.</dd></div>
                 </dl>
                 <p class="ref-label">Example</p>
                 <pre class="code-block"><code data-lang="sh">boiler mem sql --load sales.csv "SELECT region, SUM(total) FROM sales GROUP BY region"</code></pre>
@@ -1641,7 +1642,7 @@ boiler docs --json</code></pre>
     <section id="helpers" class="band band-stone">
       <div class="container">
         <h2 class="band-title">Helpers that come with it.</h2>
-        <p class="band-lead">Boiler brings 193 helpers for everyday jobs, so your assistant calls one instead of writing it again. Open a topic to see what each one does. How to call them is in the <a class="prose-link" href="https://github.com/BALOTIAS/boiler/blob/main/plugin/skills/boiler/references/helpers.md" target="_blank" rel="noopener noreferrer">repository</a>.</p>
+        <p class="band-lead">Boiler brings 197 helpers for everyday jobs, so your assistant calls one instead of writing it again. Open a topic to see what each one does. How to call them is in the <a class="prose-link" href="https://github.com/BALOTIAS/boiler/blob/main/plugin/skills/boiler/references/helpers.md" target="_blank" rel="noopener noreferrer">repository</a>.</p>
         <!-- helpers:start -->
           <div class="ref-list">
             <details class="ref-item" id="helpers-1">
@@ -1797,6 +1798,8 @@ boiler docs --json</code></pre>
                   <div><dt><code>read_symbol</code></dt><dd>Reads only the lines of one function or type from a source file.</dd></div>
                   <div><dt><code>repo_overview</code></dt><dd>Summarizes a project folder with its manifests, stack, scripts and git state.</dd></div>
                   <div><dt><code>diff_text</code></dt><dd>Compares two texts line by line.</dd></div>
+                  <div><dt><code>json_diff</code></dt><dd>Lists what differs between two JSON values, path by path.</dd></div>
+                  <div><dt><code>diff_dirs</code></dt><dd>Compares two folders and lists the added, removed and changed files.</dd></div>
                   <div><dt><code>diff</code></dt><dd>Short name for the same comparison.</dd></div>
                 </dl>
               </div>
@@ -1892,6 +1895,8 @@ boiler docs --json</code></pre>
                   <div><dt><code>img_info</code></dt><dd>Reads the size and format of an image.</dd></div>
                   <div><dt><code>img_resize</code></dt><dd>Changes the size of an image.</dd></div>
                   <div><dt><code>img_convert</code></dt><dd>Changes the format of an image.</dd></div>
+                  <div><dt><code>img_diff</code></dt><dd>Counts the pixels that differ between two images, such as two screenshots.</dd></div>
+                  <div><dt><code>img_tile</code></dt><dd>Joins images into one grid image, for a side by side view.</dd></div>
                 </dl>
               </div>
             </details>

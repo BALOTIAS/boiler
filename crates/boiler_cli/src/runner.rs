@@ -506,6 +506,7 @@ pub fn check_safety_policy(code: &str, read_only: bool, no_net: bool, dry_run: b
                 || contains_call_ident(&code_only, "xlsx_write")
                 || contains_call_ident(&code_only, "img_resize")
                 || contains_call_ident(&code_only, "img_convert")
+                || contains_call_ident(&code_only, "img_tile")
                 || contains_call_ident(&code_only, "store"))
         {
             bail!("blocked by --read-only safety policy: mutating helper call is not permitted");
@@ -1420,7 +1421,19 @@ pub fn truncation_log_path(text: &str) -> Option<&str> {
 /// The message for a script that was killed after its timeout. It first restores the files that
 /// `mutate` had changed, because the killed script could not do that.
 pub fn timeout_message(timeout_secs: u64) -> String {
+    timeout_message_for(timeout_secs, &[])
+}
+
+/// `running` are the commands that the limit stopped (see `group_commands`).
+fn timeout_message_for(timeout_secs: u64, running: &[String]) -> String {
     let mut msg = format!("boiler: timed out after {timeout_secs}s");
+    if !running.is_empty() {
+        let names: Vec<String> = running.iter().map(|c| format!("`{c}`")).collect();
+        msg.push_str(&format!(" while this ran: {}", names.join(", ")));
+    }
+    msg.push_str(
+        "\nboiler: a longer limit is `timeout_secs` in boiler_run and `--timeout` on the command line",
+    );
     for entry in fs::read_dir(".boiler_cache/mutate")
         .into_iter()
         .flatten()
@@ -1514,7 +1527,54 @@ fn kill_group(pid: u32) {
     let _ = pid;
 }
 
-fn wait_with_timeout(mut child: Child, timeout_secs: u64) -> Result<(i32, bool)> {
+/// What still runs in the process group that `pid` leads, as command lines, for the message after
+/// a time limit. `own` is the command line of the leader: a subshell has the same one and is no
+/// answer to "what hung". Empty where `ps` does not give this.
+fn group_commands(pid: u32, own: &str) -> Vec<String> {
+    let ps = Command::new("ps")
+        .args(["-eo", "pgid=,pid=,args="])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    let Ok(ps) = ps else {
+        return Vec::new();
+    };
+    // `ps` prints a script of several lines as it is, or with `?` for each line end.
+    let own = own.lines().next().unwrap_or(own);
+    let text = String::from_utf8_lossy(&ps.stdout);
+    let mut found: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let mut parts = line.trim_start().splitn(2, char::is_whitespace);
+        let (Some(group), Some(rest)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        let args = rest.trim_start().split_once(char::is_whitespace);
+        let Some((_, args)) = args.filter(|_| group.parse() == Ok(pid)) else {
+            continue;
+        };
+        let args = args.trim();
+        if args.starts_with(own) || found.iter().any(|f| f == args) {
+            continue;
+        }
+        found.push(match args.char_indices().nth(80) {
+            Some((cut, _)) => format!("{}...", &args[..cut]),
+            None => args.to_string(),
+        });
+    }
+    found.truncate(3);
+    found
+}
+
+fn wait_with_timeout(child: Child, timeout_secs: u64) -> Result<(i32, bool)> {
+    wait_with_timeout_then(child, timeout_secs, || {})
+}
+
+/// `before_kill` runs at the limit, while the processes are still there.
+fn wait_with_timeout_then(
+    mut child: Child,
+    timeout_secs: u64,
+    before_kill: impl FnOnce(),
+) -> Result<(i32, bool)> {
     if timeout_secs == 0 {
         let status = child.wait()?;
         return Ok((status.code().unwrap_or(1), false));
@@ -1531,6 +1591,7 @@ fn wait_with_timeout(mut child: Child, timeout_secs: u64) -> Result<(i32, bool)>
             Ok((status.code().unwrap_or(1), false))
         }
         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            before_kill();
             kill_group(pid);
             #[cfg(unix)]
             unsafe {
@@ -2312,10 +2373,14 @@ fn run_foreign(
 
     let exec_start = Instant::now();
     let program = cmd.get_program().to_string_lossy().into_owned();
+    let own = cmd.get_args().fold(program.clone(), |line, arg| {
+        format!("{line} {}", arg.to_string_lossy())
+    });
     let mut child = cmd
         .spawn()
         .with_context(|| format!("failed to start `{program}`"))?;
     let pid = child.id();
+    let mut running = Vec::new();
 
     if let (Some(bytes), Some(mut pipe)) = (stdin_data, child.stdin.take()) {
         thread::spawn(move || {
@@ -2327,7 +2392,11 @@ fn run_foreign(
     let (err_buf, err_end) =
         read_in_background(child.stderr.take().context("missing stderr pipe")?);
 
-    let (mut code, mut timed_out) = wait_with_timeout(child, timeout_secs)?;
+    let (mut code, mut timed_out) = wait_with_timeout_then(child, timeout_secs, || {
+        if capture_output {
+            running = group_commands(pid, &own);
+        }
+    })?;
     for end in [&out_end, &err_end] {
         if timeout_secs == 0 {
             let _ = end.recv();
@@ -2340,6 +2409,10 @@ fn run_foreign(
             end.recv_timeout(left),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout)
         ) {
+            // The script is gone, and a process that it left behind holds its output.
+            if capture_output && running.is_empty() {
+                running = group_commands(pid, &own);
+            }
             kill_group(pid);
             let _ = end.recv_timeout(Duration::from_millis(500));
             (code, timed_out) = (124, true);
@@ -2356,7 +2429,7 @@ fn run_foreign(
             if !stderr_s.is_empty() && !stderr_s.ends_with('\n') {
                 stderr_s.push('\n');
             }
-            stderr_s.push_str(&timeout_message(timeout_secs));
+            stderr_s.push_str(&timeout_message_for(timeout_secs, &running));
         }
         return Ok(RunResult {
             exit_code: code,

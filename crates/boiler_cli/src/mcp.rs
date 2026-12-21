@@ -584,6 +584,33 @@ fn helper_signatures(src: &str) -> Vec<(String, String)> {
     out
 }
 
+/// A note for a script that does by hand what boiler has. Each entry was seen often in real
+/// sessions, where the helper was then asked for although it exists. Only the first match counts,
+/// so the note stays one line.
+fn habit_tip(code: &str) -> Option<String> {
+    const TIPS: &[(&str, &str)] = &[
+        (
+            r"\bgit show [^\s|;&]*:",
+            "`git_show(rev, path)?` reads a file at a git version, also with read_only",
+        ),
+        (
+            r"\|\s*python3? -c\b",
+            "`| boiler mem sql - \"SELECT ... FROM stdin\"` reads JSON or CSV from a pipe",
+        ),
+        (
+            r"\bsed -i\b|\bperl -0?pi\b",
+            "`edits` or `edit_blocks` of boiler_run change files in the same call, with no shell quoting",
+        ),
+        (
+            r"\b(montage|magick)\b|\bcompare -metric\b|\+append\b",
+            "`img_tile(&paths, columns, dst)?` joins images and `img_diff(a, b, fuzz)?` counts changed pixels",
+        ),
+    ];
+    let hit = |pattern: &str| regex::Regex::new(pattern).is_ok_and(|re| re.is_match(code));
+    let (_, tip) = TIPS.iter().find(|(pattern, _)| hit(pattern))?;
+    Some(format!("[boiler tip: {tip}]"))
+}
+
 /// A note for a script that writes a helper again which a pack or an earlier successful script of
 /// this workspace has, with the same name and signature.
 fn repeated_helper_note(code: &str, run_id: &str) -> Option<String> {
@@ -976,6 +1003,12 @@ fn run_script(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Value, boo
                     "[boiler lang={lang} exit={} exec_ms={:.1} total_ms={:.1}{rid_tag}]",
                     res.exit_code, res.exec_ms, res.total_ms
                 ));
+                if lang == "sh" && res.exit_code == 141 {
+                    text.push_str("\n[boiler note: exit 141 means that a reader such as `head` closed the pipe before the command in front of it was done. The output of that pipe is complete; with `set -e` the script stops there.]");
+                }
+                if let Some(tip) = habit_tip(&code) {
+                    text.push_str(&format!("\n{tip}"));
+                }
                 return (tool_text_result(text, res.exit_code != 0), false);
             }
             Err(e) => return err_result(format!("{e}")),
@@ -1106,6 +1139,9 @@ fn run_script(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Value, boo
                     }
                 }
                 run_store::mark_ok(id);
+            }
+            if let Some(tip) = habit_tip(&code) {
+                text.push_str(&format!("\n{tip}"));
             }
             if let Some(name) = &saved_name {
                 text.push_str(&format!("\n{}", crate::tools::rerun_hint(name)));
@@ -2000,8 +2036,8 @@ fn handle_dynamic_tool(
 /// Injected into the client's system prompt via the `initialize` result.
 const MCP_INSTRUCTIONS: &str = "Use boiler over python3/node/bash scripts for files, audits, edits, configs, logs, stats. Python (`lang=\"python\"`) only for PyPI/ML; shell: `lang=\"sh\"`.\n\
 Look first: `boiler_mem(action=\"inspect\", path=\"f\")` (files/repo), `action=\"load\"` (columns). Never guess columns; boiler output is authoritative.\n\
-`boiler_run`: Rust statements (`fn main` optional); json!, Value, Regex, Result, anyhow!, bail!, maps/sets, Serde, Itertools, rayon, bundled crates in scope. Helpers (&str|PathBuf): read(p)?, read_symbol(p,n)?, repo_overview(d)?, write(p,s)?, append(p,s)?, write_json(p,&v)?, glob_files(\"src/**/*.rs\")?, walk_repo(d,&[\".rs\"]), json_file(p)?, jsonl_file(p)?, yaml_to_json(&s)?, toml_file(p)?, toml_set(&mut doc,k,v,None)?, v.str_at/i64_at/f64_at/arr_at, regex_cached(p)?, counter(it), percentile(&xs,99.0), xlsx_rows(p,s)?, pdf_text(p)?, sh(c)?, checks(&[c])?. Edits: `edits`/`edit_blocks`. Patch via `run_id`; save via `save_as`. More: `boiler_info(query=...)`.\n\
-`boiler_mem(action=\"sql\")`: jsonl/csv/tsv/json/yaml/toml(@k.p)/xlsx(@S,@*), fs:|text:|lines:|symbols:|imports:|deps:|schema:|pdf:|docx:|logs:|env:|git:log|files|blame|diff (`load=[{path,table}]`). SQL: percentile, median, stddev, REGEXP, sha256, html_*, FTS5, ATTACH. `queries`+`out=\"r.json\"` writes reports.";
+`boiler_run`: Rust statements (`fn main` optional); json!, Value, Regex, Result, anyhow!, bail!, maps/sets, Serde, Itertools, rayon, bundled crates in scope. Helpers (&str|PathBuf): read(p)?, read_symbol(p,n)?, repo_overview(d)?, write(p,s)?, append(p,s)?, write_json(p,&v)?, glob_files(\"src/**/*.rs\")?, walk_repo(d,&[\".rs\"]), json_file(p)?, jsonl_file(p)?, yaml_to_json(&s)?, toml_file(p)?, toml_set(&mut doc,k,v,None)?, v.str_at/i64_at/f64_at/arr_at, regex_cached(p)?, counter(it), percentile(&xs,99.0), xlsx_rows(p,s)?, xlsx_write(p,s,&rows)?, pdf_text(p)?, git_show(rev,p)?, stage_hunks(p,re)?, json_diff(&a,&b), diff_dirs(a,b)?, img_diff(a,b,fuzz)?, render_template(t,&ctx)?, sh(c)?, checks(&[c])?. Edits: `edits`/`edit_blocks`. Patch via `run_id`; save via `save_as`. Search `boiler_info(query=...)` before you write a helper.\n\
+`boiler_mem(action=\"sql\")`: jsonl/csv/tsv/json/yaml/toml(@k.p)/xlsx(@S,@*), fs:|text:|lines:|symbols:|imports:|deps: (manifests, lock files)|schema:|pdf:|docx:|logs:|env: (secrets masked)|git:log|files|blame|diff (`load=[{path,table}]`). In sh: `cmd | boiler mem sql - \"SELECT .. FROM stdin\"`. SQL: percentile, median, stddev, REGEXP, sha256, html_*, FTS5, ATTACH. `queries`+`out=\"r.json\"` writes reports.";
 
 fn dispatch_with_context(
     req: &Value,

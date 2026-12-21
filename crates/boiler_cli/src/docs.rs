@@ -99,6 +99,8 @@ pub const BUNDLED_HELPERS: &[&str] = &[
     "sh_lines",
     "grep",
     "diff_text",
+    "json_diff",
+    "diff_dirs",
     "csv_rows",
     "csv_records",
     "http_get",
@@ -135,6 +137,8 @@ pub const BUNDLED_HELPERS: &[&str] = &[
     "img_info",
     "img_resize",
     "img_convert",
+    "img_diff",
+    "img_tile",
     "pdf_pages",
     "pdf_text",
     "md_to_html",
@@ -703,6 +707,20 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
     },
     DocEntry {
         category: "Crypto, Diff & Utilities",
+        name: "json_diff",
+        signature: "json_diff(&a, &b) -> Vec<String>",
+        summary: "List what differs between two JSON values, one line per path: `~ db.host: \"a\" -> \"b\"` (changed), `+ new: 1` (only in b), `- gone: 2` (only in a). Lists compare by position, and a long value is cut.",
+        example: r#"for line in json_diff(&json_file("old.json")?, &json_file("new.json")?) { println!("{line}"); }"#,
+    },
+    DocEntry {
+        category: "Crypto, Diff & Utilities",
+        name: "diff_dirs",
+        signature: "diff_dirs(a, b) -> Result<(Vec<String>, Vec<String>, Vec<String>)>",
+        summary: "Compare two folders by file content: (added, removed, changed) as sorted relative paths. Reads every file, also hidden ones and those that git ignores, such as build output.",
+        example: r#"let (added, removed, changed) = diff_dirs("dist-old", "dist")?;"#,
+    },
+    DocEntry {
+        category: "Crypto, Diff & Utilities",
         name: "semver",
         signature: "semver::{Version, VersionReq} (crate)",
         summary: "Parse and compare semantic versions and requirements.",
@@ -850,6 +868,20 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
         signature: "img_convert(src, dst) -> Result<()>",
         summary: "Convert images across png, jpeg, webp, gif, bmp, and ico.",
         example: r#"img_convert("logo.png", "logo.webp")?;"#,
+    },
+    DocEntry {
+        category: "Images, QR, Cron & Tables",
+        name: "img_diff",
+        signature: "img_diff(a, b, fuzz) -> Result<u64>",
+        summary: "Count the pixels that differ between two images, such as two screenshots. A pixel differs when a color or alpha value is more than fuzz (0-255) apart. With two sizes, the pixels that only one image has count too.",
+        example: r#"let changed = img_diff("before.png", "after.png", 8)?;"#,
+    },
+    DocEntry {
+        category: "Images, QR, Cron & Tables",
+        name: "img_tile",
+        signature: "img_tile(&[paths], columns, dst) -> Result<(u32, u32)>",
+        summary: "Join images into one grid image for a side by side view. Each cell has the size of the largest image, on white. Returns the size of the result.",
+        example: r#"img_tile(&["before.png", "after.png"], 2, "compare.png")?;"#,
     },
     DocEntry {
         category: "Images, QR, Cron & Tables",
@@ -1428,6 +1460,41 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
     },
     DocEntry {
         category: "boiler_mem SQL",
+        name: "git:diff",
+        signature: "path=\"git:diff [git diff args]\" -> (path, status, old_line, new_line, kind, line), table git_diff",
+        summary: "Load a diff as rows, one per changed line: review a branch in SQL in place of reading `git diff`. Extra words go to git diff (main...HEAD, --cached, -- src).",
+        example: r#"boiler_mem(action="sql", path="git:diff main...HEAD", sql="SELECT path, COUNT(*) n FROM git_diff WHERE kind = 'add' GROUP BY path ORDER BY n DESC")"#,
+    },
+    DocEntry {
+        category: "boiler_mem SQL",
+        name: "deps:",
+        signature: "path=\"deps:<dir|file|glob>\" -> (manifest, ecosystem, name, version, section, dev)",
+        summary: "Load dependencies. A folder gives the manifests (package.json, composer.json, Cargo.toml with workspace members, pyproject.toml, requirements*.txt, go.mod). A lock file named directly gives the installed versions: composer.lock, package-lock.json, yarn.lock, pnpm-lock.yaml, Cargo.lock, poetry.lock, uv.lock. Two lock files and one join show what an update changed.",
+        example: r#"boiler_mem(action="sql", load=[{"path": "deps:old/composer.lock", "table": "a"}, {"path": "deps:composer.lock", "table": "b"}], sql="SELECT b.name, a.version was, b.version now FROM b JOIN a USING (name) WHERE a.version <> b.version")"#,
+    },
+    DocEntry {
+        category: "boiler_mem SQL",
+        name: "symbols:",
+        signature: "path=\"symbols:<dir|glob>\" -> (path, kind, name, parent, line, end_line, lines, visibility, signature)",
+        summary: "Load the functions, classes, methods and types of a code base, one row each (Rust, TS/JS, Python, Go, PHP, Java, C#, Kotlin, Ruby, Swift, Vue/Svelte).",
+        example: r#"boiler_mem(action="sql", path="symbols:src", sql="SELECT path, name, lines FROM symbols ORDER BY lines DESC LIMIT 10")"#,
+    },
+    DocEntry {
+        category: "boiler_mem SQL",
+        name: "imports:",
+        signature: "path=\"imports:<dir|glob>\" -> (path, target, raw)",
+        summary: "Load the imports of a code base, one row per import: who uses a module, and which file nobody imports.",
+        example: r#"boiler_mem(action="sql", path="imports:src", sql="SELECT target, COUNT(*) n FROM imports GROUP BY target ORDER BY n DESC LIMIT 10")"#,
+    },
+    DocEntry {
+        category: "boiler_mem SQL",
+        name: "schema:",
+        signature: "path=\"schema:<dir|glob|file>\" -> (table_name, column_name, col_type, nullable, primary_key, indexed, fk_table, fk_col, source_file, line)",
+        summary: "Load a database schema from SQL DDL, Prisma or Laravel migrations, one row per column.",
+        example: r#"boiler_mem(action="sql", path="schema:database/migrations", sql="SELECT table_name, column_name FROM schema WHERE fk_table <> '' AND indexed = 0")"#,
+    },
+    DocEntry {
+        category: "boiler_mem SQL",
         name: "json@path",
         signature: "path=\"file.json@key.path\" (or sheet=\"key.path\") -> one row per item below the path",
         summary: "Load nested JSON rows. Arrays on the way are flattened and each row inherits the scalar fields of its parents (strings up to 512 bytes). A file with several JSON values back to back (glab api --paginate) loads as one table.",
@@ -1436,8 +1503,8 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
     DocEntry {
         category: "boiler_mem SQL",
         name: "env:",
-        signature: "path=\"env:<file|glob>\" -> (path, name, key, value)",
-        summary: "Load .env files, one row per key.",
+        signature: "path=\"env:<file|glob>\" -> (path, name, key, value, masked)",
+        summary: "Load .env files, one row per key. Secrets are masked (masked = 1): for a key such as PASSWORD, SECRET, TOKEN or KEY the value is only its length, with 4 characters when it is long, and a password in a URL is ***. For the real values load env:raw:<file|glob>, or use dotenv_file(p)? in boiler_run.",
         example: r#"boiler_mem(action="sql", path="env:.", table="envs", sql="SELECT key, COUNT(DISTINCT value) FROM envs GROUP BY key")"#,
     },
     DocEntry {
@@ -1820,32 +1887,52 @@ pub fn to_json() -> serde_json::Value {
         "helpers": BUNDLED_HELPERS, "crates": BUNDLED_CRATES})
 }
 
-/// Compact one-line-per-entry search for `boiler_info(query=...)`: best matches first (name, then signature, then text).
+/// The entries that answer `q` (lower case), best first: the query as the name, in the name, in
+/// the signature, then in the other text, and a whole word before a part of one ("lock" is also in
+/// "blocking"). When the query as a whole is nowhere, its words count, in any order: someone who
+/// does not know the name describes the need ("git file version" is `git_show`). Then the result
+/// is the entries with the most of these words.
+fn search_entries(q: &str) -> Vec<&'static DocEntry> {
+    fn whole(text: &str, q: &str) -> bool {
+        text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .any(|w| w == q)
+    }
+    // "a" and "of" are in every entry.
+    let words: Vec<&str> = q.split_whitespace().filter(|w| w.len() > 2).collect();
+    let mut hits: Vec<(usize, &DocEntry)> = Vec::new();
+    let mut by_words: Vec<(usize, &DocEntry)> = Vec::new();
+    for e in DOC_ENTRIES {
+        let name = e.name.to_ascii_lowercase();
+        let fields = [
+            name.clone(),
+            e.signature.to_ascii_lowercase(),
+            format!("{} {} {}", e.category, e.summary, e.example).to_ascii_lowercase(),
+        ];
+        if name == q || name.trim_end_matches(" (sql)") == q {
+            hits.push((0, e));
+        } else if let Some(at) = fields.iter().position(|f| f.contains(q)) {
+            hits.push((1 + 2 * at + usize::from(!whole(&fields[at], q)), e));
+        } else {
+            let found = words
+                .iter()
+                .filter(|w| fields.iter().any(|f| f.contains(**w)));
+            by_words.push((words.len() - found.count(), e));
+        }
+    }
+    if hits.is_empty() {
+        let best = by_words.iter().map(|(missing, _)| *missing).min();
+        hits = by_words;
+        hits.retain(|(missing, _)| Some(*missing) == best && *missing < words.len());
+    }
+    hits.sort_by_key(|(rank, _)| *rank);
+    hits.into_iter().map(|(_, e)| e).collect()
+}
+
+/// Compact one-line-per-entry search for `boiler_info(query=...)`, see `search_entries`.
 pub fn format_docs_brief(query: &str) -> String {
     const MAX: usize = 15;
     let q = query.trim().to_ascii_lowercase();
-    let mut hits: Vec<(u8, &DocEntry)> = DOC_ENTRIES
-        .iter()
-        .filter_map(|e| {
-            let name = e.name.to_ascii_lowercase();
-            let rank = if name == q || name.trim_end_matches(" (sql)") == q {
-                0
-            } else if name.contains(&q) {
-                1
-            } else if e.signature.to_ascii_lowercase().contains(&q) {
-                2
-            } else if e.category.to_ascii_lowercase().contains(&q)
-                || e.summary.to_ascii_lowercase().contains(&q)
-                || e.example.to_ascii_lowercase().contains(&q)
-            {
-                3
-            } else {
-                return None;
-            };
-            Some((rank, e))
-        })
-        .collect();
-    hits.sort_by_key(|(rank, _)| *rank);
+    let hits = search_entries(&q);
     let crates: Vec<&str> = BUNDLED_CRATES
         .iter()
         .copied()
@@ -1856,7 +1943,7 @@ pub fn format_docs_brief(query: &str) -> String {
         return format!("No helpers, SQL functions or crates match `{query}`.\n");
     }
     let mut out = command.map_or(String::new(), |help| format!("{help}\n"));
-    for (_, e) in hits.iter().take(MAX) {
+    for e in hits.iter().take(MAX) {
         let short = e
             .summary
             .split(". ")
@@ -1907,16 +1994,7 @@ pub fn format_docs(query: Option<&str>) -> String {
         }
         Some(raw_q) => {
             let q = raw_q.to_ascii_lowercase();
-            let matching_entries: Vec<&DocEntry> = DOC_ENTRIES
-                .iter()
-                .filter(|e| {
-                    e.category.to_ascii_lowercase().contains(&q)
-                        || e.name.to_ascii_lowercase().contains(&q)
-                        || e.signature.to_ascii_lowercase().contains(&q)
-                        || e.summary.to_ascii_lowercase().contains(&q)
-                        || e.example.to_ascii_lowercase().contains(&q)
-                })
-                .collect();
+            let matching_entries = search_entries(&q);
 
             let matching_crates: Vec<&&str> = BUNDLED_CRATES
                 .iter()
@@ -1962,7 +2040,7 @@ mod tests {
     #[test]
     fn test_bundled_crate_count() {
         assert_eq!(BUNDLED_CRATES.len(), 74);
-        assert_eq!(BUNDLED_HELPERS.len(), 193);
+        assert_eq!(BUNDLED_HELPERS.len(), 197);
     }
 
     #[test]
@@ -2015,5 +2093,56 @@ mod tests {
         assert_eq!(many.lines().filter(|l| l.contains("  // ")).count(), 15);
         assert!(many.contains("more; narrow the query"));
         assert!(format_docs_brief("zzz_nonexistent").starts_with("No "));
+    }
+
+    #[test]
+    fn test_docs_search_takes_words_and_prefers_whole_words() {
+        let at = |text: &str, part: &str| {
+            text.find(part)
+                .unwrap_or_else(|| panic!("`{part}` is not in:\n{text}"))
+        };
+        // A whole word before a part of a word: "lock" is also in "blocking".
+        let lock = format_docs_brief("lock");
+        assert!(
+            at(&lock, "path=\"deps:") < at(&lock, "http_get_sync("),
+            "{lock}"
+        );
+        let lock = format_docs(Some("lock"));
+        assert!(
+            at(&lock, "] deps:") < at(&lock, "] http_get_sync"),
+            "{lock}"
+        );
+        // An agent describes what it needs and does not know the name: every word counts, in
+        // any order and any place.
+        for (query, entry) in [
+            ("git file version", "git_show(rev, path)"),
+            ("version file git", "git_show(rev, path)"),
+            ("lock versions", "path=\"deps:"),
+            ("review branch diff", "path=\"git:diff"),
+            ("stage changes regex", "stage_hunks(path, pattern)"),
+            ("join images", "img_tile("),
+        ] {
+            let brief = format_docs_brief(query);
+            assert!(brief.contains(entry), "{query}:\n{brief}");
+            let full = format_docs(Some(query));
+            assert!(full.contains(entry), "{query}:\n{full}");
+        }
+        // The whole text of the query still wins over its words.
+        let phrase = format_docs_brief("side by side");
+        assert!(phrase.starts_with("img_tile("), "{phrase}");
+        // Words of 1 or 2 letters carry no meaning: "a" is in every entry.
+        let short = format_docs_brief("a file at a git version");
+        assert!(short.contains("git_show(rev, path)"), "{short}");
+        assert!(short.lines().count() < 6, "{short}");
+        // Also when only one word of the query is left.
+        let one = format_docs_brief("of screenshots");
+        assert!(one.contains("img_diff("), "{one}");
+        assert!(one.lines().count() < 6, "{one}");
+        // Not every word is known: the entries with the most of them, and no long list.
+        let part = format_docs_brief("compare screenshots pixelwise");
+        assert!(part.contains("img_diff("), "{part}");
+        assert!(part.lines().count() < 6, "{part}");
+        assert!(format_docs_brief("zzz_nonexistent qqq_nothing").starts_with("No "));
+        assert!(format_docs(Some("zzz_nonexistent qqq_nothing")).contains("No prelude docs"));
     }
 }

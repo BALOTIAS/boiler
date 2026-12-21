@@ -1218,6 +1218,87 @@ pub fn rand_range(low: i64, high: i64) -> i64 {
     rand::RngExt::random_range(&mut rand::rng(), low..high)
 }
 
+/// The differences of two JSON values, one line per path: `~ db.host: "a" -> "b"` (changed),
+/// `+ new: 1` (only in `b`), `- gone: 2` (only in `a`). Lists are compared item by item at the
+/// same position. The lines are sorted by path, and a long value is cut.
+pub fn json_diff(a: &Value, b: &Value) -> Vec<String> {
+    fn short(v: &Value) -> String {
+        let s = v.to_string();
+        match s.char_indices().nth(40) {
+            Some((cut, _)) => format!("{}...", &s[..cut]),
+            None => s,
+        }
+    }
+    fn walk(path: &str, a: Option<&Value>, b: Option<&Value>, out: &mut Vec<String>) {
+        let name = if path.is_empty() { "(root)" } else { path };
+        match (a, b) {
+            (Some(Value::Object(x)), Some(Value::Object(y))) => {
+                let keys: BTreeSet<&String> = x.keys().chain(y.keys()).collect();
+                for k in keys {
+                    let plain = !k.is_empty()
+                        && k.chars()
+                            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+                    let sub = match (plain, path.is_empty()) {
+                        (false, _) => format!("{path}[{}]", Value::from(k.as_str())),
+                        (true, true) => k.clone(),
+                        (true, false) => format!("{path}.{k}"),
+                    };
+                    walk(&sub, x.get(k), y.get(k), out);
+                }
+            }
+            (Some(Value::Array(x)), Some(Value::Array(y))) => {
+                for i in 0..x.len().max(y.len()) {
+                    walk(&format!("{path}[{i}]"), x.get(i), y.get(i), out);
+                }
+            }
+            (Some(x), Some(y)) if x == y => {}
+            (Some(x), Some(y)) => out.push(format!("~ {name}: {} -> {}", short(x), short(y))),
+            (Some(x), None) => out.push(format!("- {name}: {}", short(x))),
+            (None, Some(y)) => out.push(format!("+ {name}: {}", short(y))),
+            (None, None) => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk("", Some(a), Some(b), &mut out);
+    out
+}
+
+/// Compare two folders by file content. Returns `(added, removed, changed)` as sorted paths
+/// relative to the folders: only in `b`, only in `a`, and in both with other content. It reads
+/// every file, also hidden ones and those that git ignores, such as build output.
+pub fn diff_dirs(
+    a: impl AsRef<Path>,
+    b: impl AsRef<Path>,
+) -> Result<(Vec<String>, Vec<String>, Vec<String>)> {
+    let list = |root: &Path| -> Result<BTreeSet<String>> {
+        if !root.is_dir() {
+            bail!("{} is not a folder", root.display());
+        }
+        Ok(walk_files(root, &[])
+            .iter()
+            .filter_map(|p| p.strip_prefix(root).ok())
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .collect())
+    };
+    let (a, b) = (a.as_ref(), b.as_ref());
+    let (in_a, in_b) = (list(a)?, list(b)?);
+    let both: Vec<&String> = in_a.intersection(&in_b).collect();
+    let changed: Result<Vec<Option<String>>> = both
+        .par_iter()
+        .map(|rel| {
+            let (x, y) = (a.join(rel), b.join(rel));
+            let same = fs::metadata(&x)?.len() == fs::metadata(&y)?.len()
+                && fs::read(&x)? == fs::read(&y)?;
+            Ok((!same).then(|| rel.to_string()))
+        })
+        .collect();
+    Ok((
+        in_b.difference(&in_a).cloned().collect(),
+        in_a.difference(&in_b).cloned().collect(),
+        changed?.into_iter().flatten().collect(),
+    ))
+}
+
 /// Generate a uniform random `f64` in `[0.0, 1.0)`.
 pub fn rand_f64() -> f64 {
     rand::RngExt::random::<f64>(&mut rand::rng())
@@ -1366,6 +1447,81 @@ pub fn img_convert(src: impl AsRef<Path>, dst: impl AsRef<Path>) -> Result<()> {
     img.save(dst_p)
         .with_context(|| format!("failed to save image {}", dst_p.display()))?;
     Ok(())
+}
+
+fn img_open_rgba(path: &Path) -> Result<image::RgbaImage> {
+    let img =
+        image::open(path).with_context(|| format!("failed to open image {}", path.display()))?;
+    Ok(img.to_rgba8())
+}
+
+/// Count the pixels that differ between two images, for example two screenshots. A pixel differs
+/// when one of its color or alpha values is more than `fuzz` (0 to 255) apart. When the sizes
+/// differ, every pixel that only one image has counts too.
+pub fn img_diff(a: impl AsRef<Path>, b: impl AsRef<Path>, fuzz: u8) -> Result<u64> {
+    let (x, y) = (img_open_rgba(a.as_ref())?, img_open_rgba(b.as_ref())?);
+    let (w, h) = (x.width().min(y.width()), x.height().min(y.height()));
+    let all = u64::from(x.width().max(y.width())) * u64::from(x.height().max(y.height()));
+    let mut changed = all - u64::from(w) * u64::from(h);
+    for py in 0..h {
+        for px in 0..w {
+            let (p, q) = (x.get_pixel(px, py).0, y.get_pixel(px, py).0);
+            if p.iter().zip(q).any(|(c, d)| c.abs_diff(d) > fuzz) {
+                changed += 1;
+            }
+        }
+    }
+    Ok(changed)
+}
+
+/// Join images into one grid image with `columns` per row, for a side by side view. Each cell has
+/// the size of the largest image, on a white background. Returns the size of the result.
+pub fn img_tile<P: AsRef<Path>>(
+    srcs: &[P],
+    columns: u32,
+    dst: impl AsRef<Path>,
+) -> Result<(u32, u32)> {
+    let dst_p = dst.as_ref();
+    if srcs.is_empty() || columns == 0 {
+        bail!("img_tile needs at least one image and one column");
+    }
+    if check_write_allowed("img_tile", dst_p)? {
+        println!(
+            "[dry-run] would join {} images -> {}",
+            srcs.len(),
+            dst_p.display()
+        );
+        return Ok((0, 0));
+    }
+    let imgs = srcs
+        .iter()
+        .map(|p| img_open_rgba(p.as_ref()))
+        .collect::<Result<Vec<_>>>()?;
+    let cell_w = imgs.iter().map(|i| i.width()).max().unwrap_or(0);
+    let cell_h = imgs.iter().map(|i| i.height()).max().unwrap_or(0);
+    let cols = columns.min(imgs.len() as u32);
+    let rows = (imgs.len() as u32).div_ceil(cols);
+    let white = image::Rgba([255; 4]);
+    let mut sheet = image::RgbaImage::from_pixel(cell_w * cols, cell_h * rows, white);
+    for (i, img) in imgs.iter().enumerate() {
+        let (x, y) = (i as u32 % cols * cell_w, i as u32 / cols * cell_h);
+        image::imageops::overlay(&mut sheet, img, i64::from(x), i64::from(y));
+    }
+    ensure_parent(dst_p)?;
+    let size = sheet.dimensions();
+    let sheet = image::DynamicImage::ImageRgba8(sheet);
+    // JPEG has no alpha value.
+    let is_jpeg = matches!(
+        dst_p.extension().and_then(|e| e.to_str()),
+        Some(e) if e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg")
+    );
+    let saved = if is_jpeg {
+        sheet.to_rgb8().save(dst_p)
+    } else {
+        sheet.save(dst_p)
+    };
+    saved.with_context(|| format!("failed to save image {}", dst_p.display()))?;
+    Ok(size)
 }
 
 /// Count pages in a PDF file using pure-Rust `lopdf`.
@@ -4197,9 +4353,53 @@ fn mem_sql_load_docx(table: &str, spec: &str) -> Result<usize> {
     bulk_insert_sqlite_rows(table, &["path", "name", "bytes", "content"], &rows)
 }
 
+/// What `env:` shows in place of a secret. A password inside a URL becomes `***`. The value of a
+/// key that names a secret becomes its length, with its first 4 characters when it is long
+/// (they tell a test key from a live key). `None` when the value can be shown as it is.
+fn mask_env_value(key: &str, value: &str) -> Option<String> {
+    if value.is_empty() {
+        return None;
+    }
+    let upper = key.to_ascii_uppercase();
+    let part = [
+        "PASSWORD",
+        "PASSWD",
+        "PASSPHRASE",
+        "SECRET",
+        "TOKEN",
+        "CREDENTIAL",
+        "PRIVATE",
+        "APIKEY",
+        "ACCESSKEY",
+    ];
+    let word = ["KEY", "PASS", "PWD", "SALT", "SIGNATURE"];
+    let named = part.iter().any(|p| upper.contains(p))
+        || upper
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|w| word.contains(&w));
+    if named {
+        let chars = value.chars().count();
+        let head: String = value
+            .chars()
+            .take(if chars >= 20 { 4 } else { 0 })
+            .collect();
+        return Some(format!("{head}*** ({chars} chars)"));
+    }
+    let in_url = regex_cached(r"(://[^:/\s@]*):[^/\s]+@").ok()?;
+    match in_url.replace_all(value, "$1:***@") {
+        std::borrow::Cow::Borrowed(_) => None,
+        std::borrow::Cow::Owned(masked) => Some(masked),
+    }
+}
+
+/// `env:<file|glob>` masks secret values, `env:raw:<file|glob>` keeps them.
 fn mem_sql_load_env(table: &str, spec: &str) -> Result<usize> {
     type EnvRow = (String, String, String, String);
     validate_sql_ident(table)?;
+    let (spec, unmask) = match spec.strip_prefix("raw:") {
+        Some(rest) => (rest, true),
+        None => (spec, false),
+    };
     let files = expand_doc_paths(spec, None)?;
     let per_file: Result<Vec<Vec<EnvRow>>> = files
         .par_iter()
@@ -4223,15 +4423,18 @@ fn mem_sql_load_env(table: &str, spec: &str) -> Result<usize> {
     let rows: Vec<Vec<rusqlite::types::Value>> = flat
         .into_iter()
         .map(|(p_str, name, k, v)| {
+            let masked = (!unmask).then(|| mask_env_value(&k, &v)).flatten();
+            let is_masked = masked.is_some() as i64;
             vec![
                 rusqlite::types::Value::Text(p_str),
                 rusqlite::types::Value::Text(name),
                 rusqlite::types::Value::Text(k),
-                rusqlite::types::Value::Text(v),
+                rusqlite::types::Value::Text(masked.unwrap_or(v)),
+                rusqlite::types::Value::Integer(is_masked),
             ]
         })
         .collect();
-    bulk_insert_sqlite_rows(table, &["path", "name", "key", "value"], &rows)
+    bulk_insert_sqlite_rows(table, &["path", "name", "key", "value", "masked"], &rows)
 }
 
 fn mem_sql_load_pptx(table: &str, spec: &str) -> Result<usize> {
@@ -4844,7 +5047,164 @@ fn parse_dep_manifest(p: &Path) -> Vec<(String, String, String, String, String, 
                 }
             }
         }
+        lock if is_dep_lock(p) => {
+            for (eco, pkg, ver, sec, dev) in parse_dep_lock(lock, &text) {
+                out.push((
+                    manifest.clone(),
+                    eco.to_string(),
+                    pkg,
+                    ver,
+                    sec.to_string(),
+                    dev,
+                ));
+            }
+        }
         _ => {}
+    }
+    out
+}
+
+/// Lock files that `deps:` reads when the path or the glob names them. A folder gives only the
+/// manifests, because a lock file has thousands of rows.
+fn is_dep_lock(p: &Path) -> bool {
+    matches!(
+        p.file_name().and_then(|s| s.to_str()),
+        Some(
+            "composer.lock"
+                | "package-lock.json"
+                | "yarn.lock"
+                | "pnpm-lock.yaml"
+                | "Cargo.lock"
+                | "poetry.lock"
+                | "uv.lock"
+        )
+    )
+}
+
+/// Split `name@rest` at the first `@` that is not the start of a scope (`@vue/shared@3.5.1`).
+/// The rest can have more of them (`a@npm:b@1.0.0`, `a@git+ssh://git@host/a.git`).
+fn split_pkg_at(spec: &str) -> Option<(&str, &str)> {
+    let at = spec.get(1..)?.find('@')? + 1;
+    Some((&spec[..at], &spec[at + 1..]))
+}
+
+/// The resolved packages of a lock file as `(ecosystem, name, version, section, dev)`.
+fn parse_dep_lock(
+    file: &str,
+    text: &str,
+) -> Vec<(&'static str, String, String, &'static str, i64)> {
+    let mut out = Vec::new();
+    let version = |pkg: &Value| {
+        pkg.get("version")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    };
+    let is_dev = |pkg: &Value| (pkg.get("dev") == Some(&Value::Bool(true))) as i64;
+    match file {
+        "composer.lock" => {
+            let v: Value = serde_json::from_str(text).unwrap_or_default();
+            for (sec, dev) in [("packages", 0), ("packages-dev", 1)] {
+                for pkg in v.get(sec).and_then(Value::as_array).into_iter().flatten() {
+                    if let (Some(name), Some(ver)) =
+                        (pkg.get("name").and_then(Value::as_str), version(pkg))
+                    {
+                        out.push(("composer", name.to_string(), ver, sec, dev));
+                    }
+                }
+            }
+        }
+        "package-lock.json" => {
+            // Format 1 has packages inside of packages.
+            fn nested(
+                deps: Option<&Value>,
+                out: &mut Vec<(&'static str, String, String, &'static str, i64)>,
+            ) {
+                for (name, pkg) in deps.and_then(Value::as_object).into_iter().flatten() {
+                    if let Some(ver) = pkg.get("version").and_then(Value::as_str) {
+                        let dev = (pkg.get("dev") == Some(&Value::Bool(true))) as i64;
+                        out.push(("npm", name.clone(), ver.to_string(), "dependencies", dev));
+                    }
+                    nested(pkg.get("dependencies"), out);
+                }
+            }
+            let v: Value = serde_json::from_str(text).unwrap_or_default();
+            match v.get("packages").and_then(Value::as_object) {
+                Some(pkgs) => {
+                    for (path, pkg) in pkgs {
+                        // The key is the folder: the project itself is "" and has no name here.
+                        let name = path.rsplit_once("node_modules/").map(|(_, n)| n);
+                        if let (Some(name), Some(ver)) = (name, version(pkg)) {
+                            out.push(("npm", name.to_string(), ver, "packages", is_dev(pkg)));
+                        }
+                    }
+                }
+                None => nested(v.get("dependencies"), &mut out),
+            }
+        }
+        "yarn.lock" => {
+            // Yarn 1 (`version "1.2.3"`) and later (`version: 1.2.3`). A block starts at column 0
+            // with all ranges that gave this version.
+            let mut name: Option<String> = None;
+            for line in text.lines() {
+                if line.starts_with('#') || line.trim().is_empty() {
+                    continue;
+                }
+                if !line.starts_with(' ') {
+                    let first = line.trim_end().trim_end_matches(':');
+                    let first = first.trim_matches('"').split(',').next().unwrap_or("");
+                    name = split_pkg_at(first.trim_matches('"')).map(|(n, _)| n.to_string());
+                    continue;
+                }
+                let ver = line
+                    .strip_prefix("  version")
+                    .filter(|rest| rest.starts_with([' ', ':']));
+                if let (Some(n), Some(ver)) = (&name, ver) {
+                    let ver = ver.trim_start_matches(':').trim().trim_matches('"');
+                    out.push(("npm", n.clone(), ver.to_string(), "yarn.lock", 0));
+                    name = None;
+                }
+            }
+        }
+        "pnpm-lock.yaml" => {
+            let v = yaml_to_json(text).unwrap_or_default();
+            for (key, pkg) in v
+                .get("packages")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten()
+            {
+                // `/name@1.2.3`, `name@1.2.3(peer@2.0.0)`, and `/name/1.2.3` before pnpm 8.
+                let key = key.trim_start_matches('/');
+                let key = key.split('(').next().unwrap_or(key);
+                if let Some((name, ver)) = split_pkg_at(key).or_else(|| key.rsplit_once('/')) {
+                    out.push((
+                        "npm",
+                        name.to_string(),
+                        ver.to_string(),
+                        "packages",
+                        is_dev(pkg),
+                    ));
+                }
+            }
+        }
+        _ => {
+            let eco = if file == "Cargo.lock" {
+                "cargo"
+            } else {
+                "python"
+            };
+            let v = toml_str(text).ok();
+            let pkgs = v
+                .as_ref()
+                .and_then(|v| v.get("package"))
+                .and_then(|p| p.as_array());
+            for pkg in pkgs.into_iter().flatten() {
+                let field = |k: &str| pkg.get(k).and_then(|x| x.as_str()).map(str::to_string);
+                if let (Some(name), Some(ver)) = (field("name"), field("version")) {
+                    out.push((eco, name, ver, "package", 0));
+                }
+            }
+        }
     }
     out
 }
@@ -4912,7 +5272,7 @@ fn mem_sql_load_deps(table: &str, spec: &str) -> Result<usize> {
     } else {
         expand_sql_path_spec(trimmed)?
             .into_iter()
-            .filter(|p| is_dep_manifest(p))
+            .filter(|p| is_dep_manifest(p) || is_dep_lock(p))
             .collect()
     };
     files.sort();
@@ -5613,6 +5973,7 @@ pub fn derive_sql_table_name(path: &Path) -> String {
         .or_else(|| raw.strip_prefix("docx:"))
         .or_else(|| raw.strip_prefix("pptx:"))
         .or_else(|| raw.strip_prefix("logs:"))
+        .or_else(|| raw.strip_prefix("env:raw:"))
         .or_else(|| raw.strip_prefix("env:"))
         .unwrap_or(&raw)
         .trim_end_matches(['/', '\\']);
@@ -13453,6 +13814,414 @@ RX4MzusreyKRGdvr2IN2gYCDPOgOiqp3YKkOnXV8/pya1KSGrT51fEYTdUrjJ6dr\n\
             "file:/tmp/a%3fb.sqlite?mode=ro"
         );
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_deps_loader_reads_lock_files() {
+        let dir = std::env::temp_dir().join(format!("boiler_locks_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("old")).unwrap();
+        let rows = |table: &str, file: &str| -> Vec<(String, String, String, String, i64)> {
+            let spec = format!("deps:{}", dir.join(file).display());
+            mem_sql_load_file(table, spec).unwrap();
+            let sql = format!(
+                "SELECT ecosystem, name, version, section, dev FROM {table} ORDER BY name, version"
+            );
+            mem_sql_query(&sql)
+                .unwrap()
+                .iter()
+                .map(|r| {
+                    let s = |k: &str| r.str_at(k).to_string();
+                    (
+                        s("ecosystem"),
+                        s("name"),
+                        s("version"),
+                        s("section"),
+                        r.i64_at("dev"),
+                    )
+                })
+                .collect()
+        };
+        let row = |eco: &str, name: &str, ver: &str, sec: &str, dev: i64| {
+            (
+                eco.to_string(),
+                name.to_string(),
+                ver.to_string(),
+                sec.to_string(),
+                dev,
+            )
+        };
+
+        let composer = |monolog: &str| {
+            json!({
+                "packages": [{"name": "monolog/monolog", "version": monolog}],
+                "packages-dev": [{"name": "pestphp/pest", "version": "v3.0.1"}]
+            })
+            .to_string()
+        };
+        write(dir.join("composer.lock"), composer("3.9.0")).unwrap();
+        write(dir.join("old/composer.lock"), composer("3.8.1")).unwrap();
+        assert_eq!(
+            rows("lock_composer", "composer.lock"),
+            vec![
+                row("composer", "monolog/monolog", "3.9.0", "packages", 0),
+                row("composer", "pestphp/pest", "v3.0.1", "packages-dev", 1),
+            ]
+        );
+
+        // Lock format 2 and 3 (`packages`), with one package inside another.
+        write(
+            dir.join("package-lock.json"),
+            json!({"lockfileVersion": 3, "packages": {
+                "": {"name": "app", "version": "1.0.0"},
+                "node_modules/@vue/shared": {"version": "3.5.1"},
+                "node_modules/vite": {"version": "6.0.0", "dev": true},
+                "node_modules/vite/node_modules/esbuild": {"version": "0.24.0", "dev": true}
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            rows("lock_npm", "package-lock.json"),
+            vec![
+                row("npm", "@vue/shared", "3.5.1", "packages", 0),
+                row("npm", "esbuild", "0.24.0", "packages", 1),
+                row("npm", "vite", "6.0.0", "packages", 1),
+            ]
+        );
+        // Lock format 1 (`dependencies`, nested).
+        fs::create_dir_all(dir.join("v1")).unwrap();
+        write(
+            dir.join("v1/package-lock.json"),
+            json!({"lockfileVersion": 1, "dependencies": {
+                "lodash": {"version": "4.17.21"},
+                "jest": {"version": "29.0.0", "dev": true,
+                    "dependencies": {"chalk": {"version": "4.1.2", "dev": true}}}
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            rows("lock_npm1", "v1/package-lock.json"),
+            vec![
+                row("npm", "chalk", "4.1.2", "dependencies", 1),
+                row("npm", "jest", "29.0.0", "dependencies", 1),
+                row("npm", "lodash", "4.17.21", "dependencies", 0),
+            ]
+        );
+
+        // Yarn 1: one block for several ranges, a scoped name in quotes, two versions of one name.
+        write(
+            dir.join("yarn.lock"),
+            "# yarn lockfile v1\n\n\n\"@babel/core@^7.0.0\", \"@babel/core@^7.20.0\":\n  version \"7.26.0\"\n  resolved \"https://r/x.tgz#abc\"\n  dependencies:\n    semver \"^6.3.1\"\n\nsemver@^6.3.1:\n  version \"6.3.1\"\n\nsemver@^7.5.4:\n  version \"7.6.3\"\n\n\"string-width-cjs@npm:string-width@^4.2.0\":\n  version \"4.2.3\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            rows("lock_yarn", "yarn.lock"),
+            vec![
+                row("npm", "@babel/core", "7.26.0", "yarn.lock", 0),
+                row("npm", "semver", "6.3.1", "yarn.lock", 0),
+                row("npm", "semver", "7.6.3", "yarn.lock", 0),
+                // An alias: the name is the part in front of the first `@`.
+                row("npm", "string-width-cjs", "4.2.3", "yarn.lock", 0),
+            ]
+        );
+        // Yarn 2 and later: YAML, with a `__metadata` block that is not a package.
+        fs::create_dir_all(dir.join("berry")).unwrap();
+        write(
+            dir.join("berry/yarn.lock"),
+            "__metadata:\n  version: 8\n  cacheKey: 10\n\n\"@types/node@npm:^22.0.0\":\n  version: 22.9.0\n  resolution: \"@types/node@npm:22.9.0\"\n\n\"left-pad@npm:1.3.0, left-pad@npm:^1.3.0\":\n  version: 1.3.0\n",
+        )
+        .unwrap();
+        assert_eq!(
+            rows("lock_berry", "berry/yarn.lock"),
+            vec![
+                row("npm", "@types/node", "22.9.0", "yarn.lock", 0),
+                row("npm", "left-pad", "1.3.0", "yarn.lock", 0),
+            ]
+        );
+
+        write(
+            dir.join("pnpm-lock.yaml"),
+            "lockfileVersion: '9.0'\npackages:\n  '@vue/shared@3.5.1':\n    resolution: {integrity: sha512-x}\n  /lodash@4.17.21:\n    dev: true\n  react-dom@18.3.1(react@18.3.1):\n    resolution: {integrity: sha512-y}\n  /is-odd/3.0.1:\n    dev: false\n",
+        )
+        .unwrap();
+        assert_eq!(
+            rows("lock_pnpm", "pnpm-lock.yaml"),
+            vec![
+                row("npm", "@vue/shared", "3.5.1", "packages", 0),
+                row("npm", "is-odd", "3.0.1", "packages", 0),
+                row("npm", "lodash", "4.17.21", "packages", 1),
+                row("npm", "react-dom", "18.3.1", "packages", 0),
+            ]
+        );
+
+        let toml_lock = "version = 3\n\n[[package]]\nname = \"serde\"\nversion = \"1.0.215\"\n\n[[package]]\nname = \"anyhow\"\nversion = \"1.0.93\"\n";
+        for (file, eco) in [
+            ("Cargo.lock", "cargo"),
+            ("poetry.lock", "python"),
+            ("uv.lock", "python"),
+        ] {
+            write(dir.join(file), toml_lock).unwrap();
+            let table = format!("lock_{}", file.replace('.', "_").to_lowercase());
+            assert_eq!(
+                rows(&table, file),
+                vec![
+                    row(eco, "anyhow", "1.0.93", "package", 0),
+                    row(eco, "serde", "1.0.215", "package", 0),
+                ]
+            );
+        }
+
+        // The difference of two lock files is one join.
+        rows("lock_composer_old", "old/composer.lock");
+        let moved = mem_sql_query(
+            "SELECT b.name, a.version AS was, b.version AS now FROM lock_composer b \
+             JOIN lock_composer_old a USING (name) WHERE a.version <> b.version",
+        )
+        .unwrap();
+        assert_eq!(
+            moved,
+            vec![json!({"name": "monolog/monolog", "was": "3.8.1", "now": "3.9.0"})]
+        );
+
+        // A folder gives the manifests only, as before: lock files have thousands of rows.
+        write(
+            dir.join("package.json"),
+            r#"{"dependencies": {"vite": "^6.0.0"}}"#,
+        )
+        .unwrap();
+        mem_sql_load_file("lock_dir_scan", format!("deps:{}", dir.display())).unwrap();
+        let scanned = mem_sql_query("SELECT name, version, section FROM lock_dir_scan").unwrap();
+        assert_eq!(
+            scanned,
+            vec![json!({"name": "vite", "version": "^6.0.0", "section": "dependencies"})]
+        );
+        // A glob that names lock files reads them.
+        let glob = format!("deps:{}/**/composer.lock", dir.display());
+        assert_eq!(mem_sql_load_file("lock_glob", glob).unwrap(), 4);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_json_diff_lists_changed_paths() {
+        let a = json!({
+            "name": "app", "port": 80, "gone": [1, 2],
+            "db": {"host": "a", "pool": {"max": 5}},
+            "tags": ["x", "y", "z"], "same": {"deep": [1, {"k": null}]}
+        });
+        let b = json!({
+            "name": "app", "port": "80", "new": {"k": true},
+            "db": {"host": "b", "pool": {"max": 5}},
+            "tags": ["x", "Y"], "same": {"deep": [1, {"k": null}]}
+        });
+        assert_eq!(
+            json_diff(&a, &b),
+            vec![
+                "~ db.host: \"a\" -> \"b\"",
+                "- gone: [1,2]",
+                "+ new: {\"k\":true}",
+                "~ port: 80 -> \"80\"",
+                "~ tags[1]: \"y\" -> \"Y\"",
+                "- tags[2]: \"z\"",
+            ]
+        );
+        assert!(json_diff(&a, &a).is_empty());
+        // A missing key is not the same as a key with `null`.
+        assert_eq!(
+            json_diff(&json!({"k": null}), &json!({})),
+            vec!["- k: null"]
+        );
+        assert_eq!(
+            json_diff(&json!([1]), &json!({"a": 1})),
+            vec!["~ (root): [1] -> {\"a\":1}"]
+        );
+        // A key that is not a plain word is quoted, so the path stays readable.
+        assert_eq!(
+            json_diff(&json!({"a.b": {"c d": 1}}), &json!({"a.b": {"c d": 2}})),
+            vec!["~ [\"a.b\"][\"c d\"]: 1 -> 2"]
+        );
+        // A long value is cut, on a character boundary.
+        let long = json_diff(&json!({"t": "é".repeat(200)}), &json!({"t": 1}));
+        assert_eq!(long.len(), 1);
+        assert!(long[0].chars().count() < 120, "{}", long[0]);
+        assert!(long[0].ends_with("... -> 1"), "{}", long[0]);
+    }
+
+    #[test]
+    fn test_img_diff_and_img_tile() {
+        let dir = std::env::temp_dir().join(format!("boiler_imgdiff_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let save = |name: &str, w: u32, h: u32, paint: &dyn Fn(u32, u32) -> [u8; 4]| {
+            let img = image::RgbaImage::from_fn(w, h, |x, y| image::Rgba(paint(x, y)));
+            img.save(dir.join(name)).unwrap();
+            dir.join(name)
+        };
+        let red = [200, 0, 0, 255];
+        let base = save("a.png", 10, 8, &|_, _| red);
+        // 3 pixels far off, 2 pixels 5 steps off in one channel.
+        let other = save("b.png", 10, 8, &|x, y| match (x, y) {
+            (0..=2, 0) => [0, 0, 250, 255],
+            (0..=1, 1) => [205, 0, 0, 255],
+            _ => red,
+        });
+        assert_eq!(img_diff(&base, &base, 0).unwrap(), 0);
+        assert_eq!(img_diff(&base, &other, 0).unwrap(), 5);
+        assert_eq!(img_diff(&base, &other, 4).unwrap(), 5);
+        assert_eq!(img_diff(&base, &other, 5).unwrap(), 3);
+        // A change of the alpha value alone counts.
+        let clear = save("clear.png", 10, 8, &|x, _| {
+            [200, 0, 0, if x == 0 { 0 } else { 255 }]
+        });
+        assert_eq!(img_diff(&base, &clear, 0).unwrap(), 8);
+        // Another size: every pixel that only one image has counts as changed.
+        let wide = save("wide.png", 12, 9, &|_, _| red);
+        assert_eq!(img_diff(&base, &wide, 0).unwrap(), 12 * 9 - 10 * 8);
+        assert_eq!(img_diff(&wide, &base, 0).unwrap(), 12 * 9 - 10 * 8);
+        let err = img_diff(&base, dir.join("none.png"), 0).unwrap_err();
+        assert!(format!("{err:#}").contains("none.png"), "{err:#}");
+
+        // 3 images in 2 columns: cells of 12x9 (the largest), 2 rows.
+        let blue = save("c.png", 4, 4, &|_, _| [0, 0, 255, 255]);
+        let sheet = dir.join("out/sheet.png");
+        let size = img_tile(&[&base, &wide, &blue], 2, &sheet).unwrap();
+        assert_eq!(size, (24, 18));
+        let got = image::open(&sheet).unwrap().to_rgba8();
+        assert_eq!(got.dimensions(), (24, 18));
+        assert_eq!(got.get_pixel(0, 0).0, red);
+        assert_eq!(got.get_pixel(9, 7).0, red);
+        // Right of and under a smaller image the cell is white.
+        assert_eq!(got.get_pixel(10, 0).0, [255, 255, 255, 255]);
+        assert_eq!(got.get_pixel(0, 8).0, [255, 255, 255, 255]);
+        assert_eq!(got.get_pixel(12, 0).0, red);
+        assert_eq!(got.get_pixel(23, 8).0, red);
+        assert_eq!(got.get_pixel(0, 9).0, [0, 0, 255, 255]);
+        assert_eq!(got.get_pixel(3, 12).0, [0, 0, 255, 255]);
+        assert_eq!(got.get_pixel(4, 9).0, [255, 255, 255, 255]);
+        // The cell without an image is white.
+        assert_eq!(got.get_pixel(12, 9).0, [255, 255, 255, 255]);
+        // More columns than images: one row, no empty cells.
+        assert_eq!(img_tile(&[&base, &blue], 5, &sheet).unwrap(), (20, 8));
+        assert!(img_tile(&[&base], 0, &sheet).is_err());
+        assert!(img_tile(&[] as &[&Path], 2, &sheet).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_diff_dirs_lists_added_removed_changed() {
+        let dir = std::env::temp_dir().join(format!("boiler_diffdirs_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (a, b) = (dir.join("a"), dir.join("b"));
+        for (root, files) in [
+            (
+                &a,
+                vec![
+                    ("same.txt", "one"),
+                    ("sub/changed.js", "let a = 1;"),
+                    ("sub/same_size.js", "abc"),
+                    ("gone.css", "x"),
+                    // An ignored build folder and a hidden file are what this helper is for.
+                    (".ignore", "dist/\n"),
+                    ("dist/app.js", "old"),
+                    (".cfg/mode", "1"),
+                ],
+            ),
+            (
+                &b,
+                vec![
+                    ("same.txt", "one"),
+                    ("sub/changed.js", "let a = 22;"),
+                    ("sub/same_size.js", "abd"),
+                    ("new/deep/file.md", "y"),
+                    (".ignore", "dist/\n"),
+                    ("dist/app.js", "new"),
+                    (".cfg/mode", "2"),
+                ],
+            ),
+        ] {
+            for (rel, text) in files {
+                write(root.join(rel), text).unwrap();
+            }
+        }
+        let (added, removed, changed) = diff_dirs(&a, &b).unwrap();
+        assert_eq!(added, vec!["new/deep/file.md"]);
+        assert_eq!(removed, vec!["gone.css"]);
+        assert_eq!(
+            changed,
+            vec![
+                ".cfg/mode",
+                "dist/app.js",
+                "sub/changed.js",
+                "sub/same_size.js"
+            ]
+        );
+        let (added, removed, changed) = diff_dirs(&a, &a).unwrap();
+        assert!(added.is_empty() && removed.is_empty() && changed.is_empty());
+        let err = diff_dirs(&a, dir.join("none")).unwrap_err();
+        assert!(format!("{err:#}").contains("none"), "{err:#}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_env_loader_masks_secret_values() {
+        let dir = std::env::temp_dir().join(format!("boiler_envmask_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(".env");
+        write(
+            &file,
+            "DB_HOST=127.0.0.1\nDB_PASSWORD=s3cretvalue\nSTRIPE_SECRET=sk_test_0123456789abcdefghij\n\
+             APP_KEY=\nDATABASE_URL=postgres://app:hunter2pw@db.local:5432/shop\nCACHE_DRIVER=redis\n\
+             MONKEY_MODE=on\nSERVICE_KEY=k1\n",
+        )
+        .unwrap();
+        let rows_of = |table: &str| -> HashMap<String, (String, i64)> {
+            mem_sql_query(&format!("SELECT key, value, masked FROM {table}"))
+                .unwrap()
+                .iter()
+                .map(|r| {
+                    let value = r.str_at("value").to_string();
+                    (r.str_at("key").to_string(), (value, r.i64_at("masked")))
+                })
+                .collect()
+        };
+        let pair = |v: &str, m: i64| (v.to_string(), m);
+
+        mem_sql_load_file("envmask_t", format!("env:{}", file.display())).unwrap();
+        let got = rows_of("envmask_t");
+        assert_eq!(got["DB_HOST"], pair("127.0.0.1", 0));
+        assert_eq!(got["CACHE_DRIVER"], pair("redis", 0));
+        // `KEY` counts only as a whole word of the name.
+        assert_eq!(got["MONKEY_MODE"], pair("on", 0));
+        // An empty value stays empty: "not set" is the useful fact.
+        assert_eq!(got["APP_KEY"], pair("", 0));
+        assert_eq!(got["DB_PASSWORD"], pair("*** (11 chars)", 1));
+        assert_eq!(got["SERVICE_KEY"], pair("*** (2 chars)", 1));
+        // A long secret keeps 4 characters, enough to tell a test key from a live key.
+        assert_eq!(got["STRIPE_SECRET"], pair("sk_t*** (28 chars)", 1));
+        assert_eq!(
+            got["DATABASE_URL"],
+            pair("postgres://app:***@db.local:5432/shop", 1)
+        );
+        let all: String = got.values().map(|(v, _)| v.as_str()).collect();
+        for secret in ["s3cretvalue", "hunter2pw", "0123456789"] {
+            assert!(!all.contains(secret), "{secret} is in {all}");
+        }
+
+        mem_sql_load_file("envmask_raw", format!("env:raw:{}", file.display())).unwrap();
+        let raw = rows_of("envmask_raw");
+        // The table has the same name with and without `raw:`.
+        assert_eq!(
+            derive_sql_table_name(Path::new("env:raw:conf/app.env")),
+            derive_sql_table_name(Path::new("env:conf/app.env"))
+        );
+        assert_eq!(raw["DB_PASSWORD"], pair("s3cretvalue", 0));
+        assert_eq!(
+            raw["DATABASE_URL"],
+            pair("postgres://app:hunter2pw@db.local:5432/shop", 0)
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

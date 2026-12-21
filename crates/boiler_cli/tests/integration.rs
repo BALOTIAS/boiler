@@ -1210,7 +1210,7 @@ fn test_cli_version_info_json_and_docs() {
     let parsed: Value = serde_json::from_slice(&info_json.stdout).unwrap();
     assert_eq!(parsed["boiler_version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(parsed["crates"].as_array().unwrap().len(), 74);
-    assert_eq!(parsed["helpers"].as_array().unwrap().len(), 193);
+    assert_eq!(parsed["helpers"].as_array().unwrap().len(), 197);
 
     let docs_all = boiler_cmd(&dir).arg("docs").output().unwrap();
     assert!(docs_all.status.success());
@@ -3968,7 +3968,7 @@ fn test_mcp_token_cuts_row_cap_and_info_query() {
         "expected compact boiler_info JSON"
     );
     let full_info: Value = serde_json::from_str(full_info_txt).unwrap();
-    assert_eq!(full_info["helpers"].as_array().unwrap().len(), 193);
+    assert_eq!(full_info["helpers"].as_array().unwrap().len(), 197);
     let filt_info_txt = resps[3]["result"]["content"][0]["text"].as_str().unwrap();
     assert!(
         filt_info_txt.contains("sqlite_open(path) -> Result<rusqlite::Connection>  // ")
@@ -6767,9 +6767,19 @@ fn test_read_only_git_show_push_and_early_raw_string() {
                 "boiler_mem",
                 serde_json::json!({"action": "sql", "path": "git:blame HEAD", "sql": "SELECT path || ':' || line_no || ':' || author || ':' || line AS r FROM git_blame"}),
             ),
+            (
+                "boiler_run",
+                serde_json::json!({"read_only": true, "code": "img_tile(&[\"a.png\"], 1, \"sheet.png\")?;"}),
+            ),
         ],
     );
     let text = |i: usize| result_text(&got[i]);
+    // `img_tile` writes a file: refused before the script is compiled.
+    assert!(
+        got[3]["isError"] == true && text(3).contains("mutating helper call"),
+        "{}",
+        text(3)
+    );
     assert!(text(0).contains("[\"old\"] new"), "{}", text(0));
     assert!(
         text(1).contains("raw string") && text(1).contains("r##"),
@@ -7434,5 +7444,266 @@ conn.execute_batch("CREATE TABLE prices (sku TEXT, usd REAL); INSERT INTO prices
     assert!(
         out4.contains("err: line1") && out4.contains("\"prices\""),
         "{out4}"
+    );
+}
+
+#[test]
+fn test_mem_sql_reads_piped_input() {
+    let dir = TempDir::new("mem_stdin");
+    let run = |args: &[&str], input: &str| {
+        let mut child = boiler_cmd(&dir)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let rows = |args: &[&str], input: &str| -> Value {
+        let (ok, stdout, stderr) = run(args, input);
+        assert!(ok, "{args:?}: {stdout}{stderr}");
+        serde_json::from_str(&stdout).unwrap_or_else(|e| panic!("{e}: {stdout}"))
+    };
+    let sum = "SELECT sum(a) AS s, count(*) AS n FROM stdin";
+
+    // A JSON array, as `gh api` and `glab api` print it.
+    let got = rows(&["mem", "sql", "-", sum], r#"[{"a": 1}, {"a": 2}]"#);
+    assert_eq!(got, serde_json::json!([{"s": 3, "n": 2}]));
+    // One object per line, and two arrays back to back (`glab api --paginate`).
+    let got = rows(&["mem", "sql", "-", sum], "{\"a\": 4}\n{\"a\": 5}\n");
+    assert_eq!(got, serde_json::json!([{"s": 9, "n": 2}]));
+    let got = rows(
+        &["mem", "sql", "-", sum],
+        "[{\"a\": 1}]\n[{\"a\": 2}, {\"a\": 7}]",
+    );
+    assert_eq!(got, serde_json::json!([{"s": 10, "n": 3}]));
+    // CSV and TSV, with a table name and next to a file.
+    fs::write(dir.path().join("names.csv"), "id,name\n1,Ann\n2,Bo\n").unwrap();
+    let got = rows(
+        &[
+            "mem",
+            "sql",
+            "--load",
+            "t=-",
+            "--load",
+            "names.csv",
+            "SELECT name, qty FROM t JOIN names USING (id) ORDER BY name",
+        ],
+        "id,qty\n2,5\n1,3\n",
+    );
+    assert_eq!(
+        got,
+        serde_json::json!([{"name": "Ann", "qty": 3}, {"name": "Bo", "qty": 5}])
+    );
+    let got = rows(
+        &["mem", "sql", "-", "SELECT b FROM stdin WHERE a = 'x y'"],
+        "a\tb\nx y\t7\n",
+    );
+    assert_eq!(got, serde_json::json!([{"b": 7}]));
+    // The second run must not see the rows of the first one.
+    let got = rows(&["mem", "sql", "-", sum], r#"[{"a": 100}]"#);
+    assert_eq!(got, serde_json::json!([{"s": 100, "n": 1}]));
+
+    let (ok, stdout, stderr) = run(&["mem", "sql", "-", sum], "  \n");
+    assert!(!ok && stderr.contains("no input"), "{stdout}{stderr}");
+    let (ok, stdout, stderr) = run(&["mem", "sql", "-", "--load", "t=-", sum], "[]");
+    assert!(!ok && stderr.contains("only once"), "{stdout}{stderr}");
+    // The file with the input does not stay, also not after an error.
+    let piped = dir.path().join(".boiler_cache/piped");
+    let left: Vec<_> = fs::read_dir(&piped).unwrap().flatten().collect();
+    assert!(left.is_empty(), "{left:?}");
+    let (ok, _, stderr) = run(
+        &["mem", "sql", "-", "SELECT nope FROM stdin"],
+        "[{\"a\": 1}]",
+    );
+    assert!(!ok && stderr.contains("nope"), "{stderr}");
+    assert_eq!(fs::read_dir(&piped).unwrap().count(), 0);
+    // A named session runs without the daemon, in another code path.
+    let named = ["mem", "--session", "s1", "sql", "-"];
+    let got = rows(&[&named[..], &[sum]].concat(), r#"[{"a": 8}]"#);
+    assert_eq!(got, serde_json::json!([{"s": 8, "n": 1}]));
+    let (ok, _, stderr) = run(
+        &[&named[..], &["SELECT nope FROM stdin"]].concat(),
+        "[{\"a\": 1}]",
+    );
+    assert!(!ok && stderr.contains("nope"), "{stderr}");
+    assert_eq!(fs::read_dir(&piped).unwrap().count(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn test_mcp_shell_run_names_what_hung_and_explains_exit_141() {
+    let dir = TempDir::new("sh_hung");
+    let got = mcp_calls(
+        &dir,
+        &[
+            (
+                "boiler_run",
+                serde_json::json!({"lang": "sh", "timeout_secs": 1,
+                    "code": "echo first\n(sleep 31) &\nsleep 47\necho no"}),
+            ),
+            (
+                "boiler_run",
+                serde_json::json!({"lang": "sh", "code": "sleep 43 & echo up", "timeout_secs": 1}),
+            ),
+            (
+                "boiler_run",
+                serde_json::json!({"lang": "sh", "code": "yes | head -2"}),
+            ),
+            (
+                "boiler_run",
+                serde_json::json!({"lang": "sh", "code": "echo fine; exit 3"}),
+            ),
+            (
+                "boiler_run",
+                // No child process here: a stopped Rust script leaves one behind, with the output open.
+                serde_json::json!({"code": "std::thread::sleep(std::time::Duration::from_secs(41));", "timeout_secs": 2}),
+            ),
+        ],
+    );
+    let text = |i: usize| result_text(&got[i]);
+    let failed = |i: usize| got[i]["isError"] == true;
+    // What still ran, without the copies of the shell itself, and how to get more time.
+    assert!(failed(0) && text(0).contains("first"), "{}", text(0));
+    assert!(
+        text(0).contains("timed out after 1s while this ran: `sleep 47`, `sleep 31`")
+            || text(0).contains("timed out after 1s while this ran: `sleep 31`, `sleep 47`"),
+        "{}",
+        text(0)
+    );
+    assert!(text(0).contains("`timeout_secs`"), "{}", text(0));
+    assert!(!text(0).contains("echo no"), "{}", text(0));
+    // The shell is gone, a process in the background holds the output.
+    assert!(
+        failed(1) && text(1).contains("while this ran: `sleep 43`"),
+        "{}",
+        text(1)
+    );
+    assert!(failed(2) && text(2).starts_with("y\ny\n"), "{}", text(2));
+    assert!(text(2).contains("exit=141"), "{}", text(2));
+    assert!(
+        text(2).contains("141") && text(2).contains("closed the pipe"),
+        "{}",
+        text(2)
+    );
+    assert!(
+        failed(3) && !text(3).contains("closed the pipe") && !text(3).contains("while this ran"),
+        "{}",
+        text(3)
+    );
+    // A Rust script has the same text for the limit.
+    assert!(
+        failed(4) && text(4).contains("timed out after 2s") && text(4).contains("`timeout_secs`"),
+        "{}",
+        text(4)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn test_mcp_run_names_the_helper_for_a_shell_habit() {
+    let dir = TempDir::new("habit_tips");
+    fs::write(dir.path().join("a.json"), r#"{"k": 1}"#).unwrap();
+    let got = mcp_calls(
+        &dir,
+        &[
+            (
+                "boiler_run",
+                serde_json::json!({"code": "let rev = \"HEAD\";\nlet _ = sh(&format!(\"git show {rev}:a.json\"));\nprintln!(\"ran\");"}),
+            ),
+            (
+                "boiler_run",
+                serde_json::json!({"lang": "sh", "code": "cat a.json | python3 -c 'import sys; print(sys.stdin.read())' || true"}),
+            ),
+            (
+                "boiler_run",
+                serde_json::json!({"lang": "sh", "code": "sed -i.bak 's/1/2/' a.json; cat a.json"}),
+            ),
+            (
+                "boiler_run",
+                serde_json::json!({"lang": "sh", "code": "perl -0pi -e 's/2/3/' a.json || true; cat a.json"}),
+            ),
+            (
+                "boiler_run",
+                serde_json::json!({"lang": "sh", "code": "echo 'compare -metric AE a.png b.png' >/dev/null; echo plain"}),
+            ),
+            (
+                "boiler_run",
+                serde_json::json!({"lang": "sh", "code": "echo 'montage a.png b.png out.png' >/dev/null; echo plain"}),
+            ),
+            // Nothing to say: the text only looks similar.
+            (
+                "boiler_run",
+                serde_json::json!({"lang": "sh", "code": "git show --stat HEAD 2>/dev/null | head -1; echo used -i for sed; echo plain"}),
+            ),
+            (
+                "boiler_run",
+                serde_json::json!({"code": "println!(\"{}\", git_show(\"\", \"a.json\").is_err());"}),
+            ),
+        ],
+    );
+    let text = |i: usize| result_text(&got[i]);
+    let tips = |i: usize| text(i).matches("[boiler tip:").count();
+    assert!(text(0).contains("ran") && tips(0) == 1, "{}", text(0));
+    assert!(text(0).contains("git_show(rev, path)"), "{}", text(0));
+    assert!(
+        tips(1) == 1 && text(1).contains("boiler mem sql -"),
+        "{}",
+        text(1)
+    );
+    assert!(tips(2) == 1 && text(2).contains("`edits`"), "{}", text(2));
+    assert!(tips(3) == 1 && text(3).contains("`edits`"), "{}", text(3));
+    assert!(tips(4) == 1 && text(4).contains("img_diff"), "{}", text(4));
+    assert!(tips(5) == 1 && text(5).contains("img_tile"), "{}", text(5));
+    assert!(text(6).contains("plain") && tips(6) == 0, "{}", text(6));
+    assert!(tips(7) == 0, "{}", text(7));
+}
+
+#[cfg(unix)]
+#[test]
+fn test_daemon_closes_the_files_of_its_starter() {
+    use std::os::fd::FromRawFd;
+    let dir = TempDir::new("daemon_fds");
+    // A pipe that every child gets, as a tool gets the pipes of the program that started it.
+    let mut fds = [0; 2];
+    assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+    let out = boiler_cmd(&dir).args(["mem", "tables"]).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // The daemon that this call started is still there.
+    let sock = dir.sock();
+    assert!(
+        std::os::unix::net::UnixStream::connect(sock).is_ok(),
+        "no daemon at {}",
+        sock.display()
+    );
+    unsafe { libc::close(fds[1]) };
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut read_end = unsafe { fs::File::from_raw_fd(fds[0]) };
+        let _ = read_end.read_to_end(&mut Vec::new());
+        let _ = tx.send(());
+    });
+    // The end of the pipe comes when no process has it open. A daemon that kept it would hold
+    // the reader for its whole idle time of 300 s. Other tests start short programs at the same
+    // time, which also get the pipe, so the limit is generous.
+    assert!(
+        rx.recv_timeout(std::time::Duration::from_secs(40)).is_ok(),
+        "the daemon keeps a file of the program that started it"
     );
 }

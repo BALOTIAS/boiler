@@ -139,7 +139,7 @@ pub const COMMANDS: &[CommandDoc] = &[
             ("--title <text>", "Title of the chart."),
             ("-, --load name=-", "For sql: read JSON, JSONL, CSV or TSV from a pipe. The table is stdin, or the name that you give."),
             ("path", "jsonl, csv, tsv, json/yaml/yml/toml (@key.path), xlsx (book.xlsx@Sheet, or @* for all sheets; multi-sheet loads keep separate sheet tables), pdf, docx, pptx, html, md, sqlite/db (attached read-only). Loaded filenames and sheet names also work directly in FROM."),
-            ("path with a prefix", "fs:dir, text:glob, lines:glob, symbols:dir, imports:dir, deps:dir (or a lock file such as deps:yarn.lock, for the installed versions), schema:dir, pdf:, docx:, pptx:, logs: (folds stacks, logfmt, fingerprint), env: (secret values are masked), git:log|files|blame|diff."),
+            ("path with a prefix", "fs:dir, text:glob, lines:glob, symbols:dir, imports:dir, deps:dir (or a lock file such as deps:yarn.lock, for the installed versions), schema:dir, pdf:, docx:, pptx:, logs: (folds stacks, logfmt, fingerprint), env: (secret values are masked), git:log|files|blame|diff, git:show version:file."),
         ],
         example: "boiler mem sql --load sales.csv \"SELECT region, SUM(total) FROM sales GROUP BY region\"",
     },
@@ -158,7 +158,7 @@ pub const COMMANDS: &[CommandDoc] = &[
     CommandDoc {
         group: DATA,
         name: "gain",
-        summary: "Show how much output the compaction saved, and how many bytes scripts read and returned.",
+        summary: "Show how much output the compaction saved, and how many bytes scripts read and returned. In a git worktree, this includes the calls that an MCP server in another worktree made for it.",
         usage: &["gain [--since time] [--json | --reset]"],
         params: &[
             ("--since <time>", "Count only this period, for example 30m, 24h or 7d."),

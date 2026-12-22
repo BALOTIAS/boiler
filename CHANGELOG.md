@@ -6,6 +6,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- **A failed shell script names its command:** when a `lang="sh"` run of MCP `boiler_run` ends with an error, one line gives the last command that failed, its line and its exit code. With `set -e` it also says that the commands after it did not run.
+- **`around(path, pattern, before, after, max)`** returns the text next to each match of a regex, for minified files where one line is the whole file. Boiler now has **198 helpers**.
+- **`git:show <version>:<file>` in `boiler mem`** reads files of another branch or commit as rows with line numbers, without a checkout.
+- **A note for text replacements in Python:** a script that replaces text and writes the file back gets one line that names `edits` and `edit_blocks`.
+
+### Changed
+- **Long lines no longer hide the rest of an output:** when the output of a run is over its limit, the longest lines are shortened first (start and end stay), and only as far as needed. Before, one minified file could push out all other lines.
+- **`boiler gain` knows git worktrees:** in a worktree it includes the calls that an MCP server in another worktree of the repository made for it, and the folder of the server lists the calls for other folders. `--json` has `by_folder`.
+- **The instructions say that `code` runs after `edits` in the same call**, in Rust, shell or Python.
+
+### Fixed
+- **The time limit also stops what a Rust script started.** Before, a command from `sh(...)` went on after the limit and could hold the result back until it ended. The message now names that command, as it does for shell runs.
+- **Attached databases and file names of a `boiler mem` session no longer get lost** when two calls of the session run at the same time. Each call wrote the whole list back, and now it saves only its own change.
+- **The header of `SKILL.md` is valid YAML.** Strict parsers refused it because of an unquoted colon. `sync-audit` now parses the header of each shipped skill.
+
 ## [0.3.2] - 2026-12-21
 
 ### Added

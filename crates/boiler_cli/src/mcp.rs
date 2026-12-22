@@ -105,7 +105,7 @@ fn tools_schema_with_dynamic(dynamic: &[ToolMeta]) -> Value {
                             },
                             "required": ["path", "old", "new"]
                         },
-                        "description": "Atomic edits before `code` (`count`=1; `regex`: $1)."
+                        "description": "Atomic edits, then `code` runs, any lang (`count`=1; `regex`: $1)."
                     },
                     "edit_blocks": { "type": "string", "description": "path line + SEARCH/REPLACE blocks." },
                     "release": { "type": "boolean", "description": "-O3 (>50MB)." },
@@ -584,6 +584,36 @@ fn helper_signatures(src: &str) -> Vec<(String, String)> {
     out
 }
 
+/// The folder that a call works in, as far as the call shows it: where a script changes to, else
+/// the first absolute path in the arguments. A path in a shell variable is not seen.
+fn call_folder(code: &str, args: &Value) -> Option<PathBuf> {
+    let goes_to = r#"(?:\bcd|\bgit -C|\bchdir\(|\bset_current_dir\()\s*["']?([^\s"';&|)]+)"#;
+    let from_code = regex::Regex::new(goes_to).ok().and_then(|re| {
+        re.captures_iter(code)
+            .map(|c| PathBuf::from(&c[1]))
+            .find(|p| p.is_dir())
+    });
+    let first = |v: &Value| v["path"].as_str().map(str::to_string);
+    let listed = ["load", "edits"].iter().filter_map(|k| args[*k].as_array());
+    let blocks = args["edit_blocks"].as_str().and_then(|b| b.lines().next());
+    let paths = first(args)
+        .into_iter()
+        .chain(listed.flatten().filter_map(first))
+        .chain(blocks.map(str::to_string));
+    from_code.or_else(|| {
+        paths
+            .map(|p| {
+                // Without the source prefix of boiler_mem, such as `lines:`. Drive letters stay.
+                match p.split_once(':') {
+                    Some((prefix, rest)) if prefix.len() > 1 => PathBuf::from(rest),
+                    _ => PathBuf::from(p),
+                }
+            })
+            .filter(|p| p.is_absolute())
+            .find_map(|p| Some(p.ancestors().find(|a| a.is_dir())?.to_path_buf()))
+    })
+}
+
 /// A note for a script that does by hand what boiler has. Each entry was seen often in real
 /// sessions, where the helper was then asked for although it exists. Only the first match counts,
 /// so the note stays one line.
@@ -600,6 +630,10 @@ fn habit_tip(code: &str) -> Option<String> {
         (
             r"\bsed -i\b|\bperl -0?pi\b",
             "`edits` or `edit_blocks` of boiler_run change files in the same call, with no shell quoting",
+        ),
+        (
+            r#"(?s)\.replace\(.*(\.write(_text)?\(|open\([^)]*["']w)"#,
+            "`edits` or `edit_blocks` replace text that must occur exactly once, before `code` runs in the same call (also with lang=\"python\" or \"sh\")",
         ),
         (
             r"\b(montage|magick)\b|\bcompare -metric\b|\+append\b",
@@ -844,6 +878,9 @@ fn run_script(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Value, boo
             );
         }
     };
+    if let Some(folder) = call_folder(&code, &Value::Null) {
+        crate::compact::set_gain_folder(Some(&folder));
+    }
     let rid_tag = active_run_id
         .as_deref()
         .map(|id| format!(" run_id={id}"))
@@ -945,6 +982,7 @@ fn run_script(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Value, boo
         let res = if lang == "sh" {
             run_shell_snippet(&code, &pass_args, timeout_secs, capture_limit, stdin_data)
         } else {
+            let no_note = |res| (res, None);
             run_python_snippet(
                 &code,
                 true,
@@ -955,9 +993,10 @@ fn run_script(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Value, boo
                 stdin_data,
                 true,
             )
+            .map(no_note)
         };
         match res {
-            Ok(res) => {
+            Ok((res, failed_note)) => {
                 let raw_b = res.stdout.len() + res.stderr.len();
                 let (stdout, stderr) = if compact {
                     (
@@ -1003,6 +1042,9 @@ fn run_script(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Value, boo
                     "[boiler lang={lang} exit={} exec_ms={:.1} total_ms={:.1}{rid_tag}]",
                     res.exit_code, res.exec_ms, res.total_ms
                 ));
+                if let Some(note) = failed_note {
+                    text.push_str(&format!("\n{note}"));
+                }
                 if lang == "sh" && res.exit_code == 141 {
                     text.push_str("\n[boiler note: exit 141 means that a reader such as `head` closed the pipe before the command in front of it was done. The output of that pipe is complete; with `set -e` the script stops there.]");
                 }
@@ -2036,8 +2078,8 @@ fn handle_dynamic_tool(
 /// Injected into the client's system prompt via the `initialize` result.
 const MCP_INSTRUCTIONS: &str = "Use boiler over python3/node/bash scripts for files, audits, edits, configs, logs, stats. Python (`lang=\"python\"`) only for PyPI/ML; shell: `lang=\"sh\"`.\n\
 Look first: `boiler_mem(action=\"inspect\", path=\"f\")` (files/repo), `action=\"load\"` (columns). Never guess columns; boiler output is authoritative.\n\
-`boiler_run`: Rust statements (`fn main` optional); json!, Value, Regex, Result, anyhow!, bail!, maps/sets, Serde, Itertools, rayon, bundled crates in scope. Helpers (&str|PathBuf): read(p)?, read_symbol(p,n)?, repo_overview(d)?, write(p,s)?, append(p,s)?, write_json(p,&v)?, glob_files(\"src/**/*.rs\")?, walk_repo(d,&[\".rs\"]), json_file(p)?, jsonl_file(p)?, yaml_to_json(&s)?, toml_file(p)?, toml_set(&mut doc,k,v,None)?, v.str_at/i64_at/f64_at/arr_at, regex_cached(p)?, counter(it), percentile(&xs,99.0), xlsx_rows(p,s)?, xlsx_write(p,s,&rows)?, pdf_text(p)?, git_show(rev,p)?, stage_hunks(p,re)?, json_diff(&a,&b), diff_dirs(a,b)?, img_diff(a,b,fuzz)?, render_template(t,&ctx)?, sh(c)?, checks(&[c])?. Edits: `edits`/`edit_blocks`. Patch via `run_id`; save via `save_as`. Search `boiler_info(query=...)` before you write a helper.\n\
-`boiler_mem(action=\"sql\")`: jsonl/csv/tsv/json/yaml/toml(@k.p)/xlsx(@S,@*), fs:|text:|lines:|symbols:|imports:|deps: (manifests, lock files)|schema:|pdf:|docx:|logs:|env: (secrets masked)|git:log|files|blame|diff (`load=[{path,table}]`). In sh: `cmd | boiler mem sql - \"SELECT .. FROM stdin\"`. SQL: percentile, median, stddev, REGEXP, sha256, html_*, FTS5, ATTACH. `queries`+`out=\"r.json\"` writes reports.";
+`boiler_run`: Rust statements (`fn main` optional); json!, Value, Regex, Result, anyhow!, bail!, maps/sets, Serde, Itertools, rayon, bundled crates in scope. Helpers (&str|PathBuf): read(p)?, read_symbol(p,n)?, repo_overview(d)?, write(p,s)?, append(p,s)?, write_json(p,&v)?, glob_files(\"src/**/*.rs\")?, walk_repo(d,&[\".rs\"]), json_file(p)?, jsonl_file(p)?, yaml_to_json(&s)?, toml_file(p)?, toml_set(&mut doc,k,v,None)?, v.str_at/i64_at/f64_at/arr_at, regex_cached(p)?, counter(it), percentile(&xs,99.0), xlsx_rows(p,s)?, xlsx_write(p,s,&rows)?, pdf_text(p)?, git_show(rev,p)?, stage_hunks(p,re)?, json_diff(&a,&b), diff_dirs(a,b)?, img_diff(a,b,fuzz)?, around(p,re,80,200,5)? (minified files), render_template(t,&ctx)?, sh(c)?, checks(&[c])?. Edits: `edits`/`edit_blocks` change files first, then `code` runs in the same call, also in sh (test, commit). Patch via `run_id`; save via `save_as`. Search `boiler_info(query=...)` before you write a helper.\n\
+`boiler_mem(action=\"sql\")`: jsonl/csv/tsv/json/yaml/toml(@k.p)/xlsx(@S,@*), fs:|text:|lines:|symbols:|imports:|deps: (manifests, lock files)|schema:|pdf:|docx:|logs:|env: (secrets masked)|git:log|files|blame|diff|show rev:file (`load=[{path,table}]`). In sh: `cmd | boiler mem sql - \"SELECT .. FROM stdin\"`. SQL: percentile, median, stddev, REGEXP, sha256, html_*, FTS5, ATTACH. `queries`+`out=\"r.json\"` writes reports.";
 
 fn dispatch_with_context(
     req: &Value,
@@ -2079,6 +2121,8 @@ fn dispatch_with_context(
             let params = req.get("params").cloned().unwrap_or(json!({}));
             let tool_name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
+            let folder = call_folder("", &args);
+            crate::compact::set_gain_folder(folder.as_deref());
             let result = match tool_name {
                 "boiler_run" => {
                     let (r, changed) = handle_boiler_run(&args, ctx.as_deref_mut());

@@ -1210,7 +1210,7 @@ fn test_cli_version_info_json_and_docs() {
     let parsed: Value = serde_json::from_slice(&info_json.stdout).unwrap();
     assert_eq!(parsed["boiler_version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(parsed["crates"].as_array().unwrap().len(), 74);
-    assert_eq!(parsed["helpers"].as_array().unwrap().len(), 197);
+    assert_eq!(parsed["helpers"].as_array().unwrap().len(), 198);
 
     let docs_all = boiler_cmd(&dir).arg("docs").output().unwrap();
     assert!(docs_all.status.success());
@@ -3968,7 +3968,7 @@ fn test_mcp_token_cuts_row_cap_and_info_query() {
         "expected compact boiler_info JSON"
     );
     let full_info: Value = serde_json::from_str(full_info_txt).unwrap();
-    assert_eq!(full_info["helpers"].as_array().unwrap().len(), 197);
+    assert_eq!(full_info["helpers"].as_array().unwrap().len(), 198);
     let filt_info_txt = resps[3]["result"]["content"][0]["text"].as_str().unwrap();
     assert!(
         filt_info_txt.contains("sqlite_open(path) -> Result<rusqlite::Connection>  // ")
@@ -7568,8 +7568,7 @@ fn test_mcp_shell_run_names_what_hung_and_explains_exit_141() {
             ),
             (
                 "boiler_run",
-                // No child process here: a stopped Rust script leaves one behind, with the output open.
-                serde_json::json!({"code": "std::thread::sleep(std::time::Duration::from_secs(41));", "timeout_secs": 2}),
+                serde_json::json!({"code": "sh(\"sleep 41; true\")?;", "timeout_secs": 2}),
             ),
         ],
     );
@@ -7605,7 +7604,9 @@ fn test_mcp_shell_run_names_what_hung_and_explains_exit_141() {
     );
     // A Rust script has the same text for the limit.
     assert!(
-        failed(4) && text(4).contains("timed out after 2s") && text(4).contains("`timeout_secs`"),
+        failed(4)
+            && text(4).contains("timed out after 2s while this ran: `sleep 41`")
+            && text(4).contains("`timeout_secs`"),
         "{}",
         text(4)
     );
@@ -7643,6 +7644,14 @@ fn test_mcp_run_names_the_helper_for_a_shell_habit() {
                 "boiler_run",
                 serde_json::json!({"lang": "sh", "code": "echo 'montage a.png b.png out.png' >/dev/null; echo plain"}),
             ),
+            (
+                "boiler_run",
+                serde_json::json!({"code": "let t = fs::read_to_string(\"a.json\")?;\nlet _ = fs::OpenOptions::new();\nprintln!(\"{}\", t.replace(\"q\", \"r\").len());"}),
+            ),
+            (
+                "boiler_run",
+                serde_json::json!({"lang": "python", "code": "p = 'b.txt'\nt = 'one'\nt = t.replace('one', 'two')\nopen(p, 'w').write(t)\nprint('ran')"}),
+            ),
             // Nothing to say: the text only looks similar.
             (
                 "boiler_run",
@@ -7667,8 +7676,15 @@ fn test_mcp_run_names_the_helper_for_a_shell_habit() {
     assert!(tips(3) == 1 && text(3).contains("`edits`"), "{}", text(3));
     assert!(tips(4) == 1 && text(4).contains("img_diff"), "{}", text(4));
     assert!(tips(5) == 1 && text(5).contains("img_tile"), "{}", text(5));
-    assert!(text(6).contains("plain") && tips(6) == 0, "{}", text(6));
-    assert!(tips(7) == 0, "{}", text(7));
+    // A replacement that writes no file is no edit.
+    assert!(tips(6) == 0, "{}", text(6));
+    assert!(
+        text(7).contains("ran") && tips(7) == 1 && text(7).contains("`edit_blocks`"),
+        "{}",
+        text(7)
+    );
+    assert!(text(8).contains("plain") && tips(8) == 0, "{}", text(8));
+    assert!(tips(9) == 0, "{}", text(9));
 }
 
 #[cfg(unix)]
@@ -7706,4 +7722,185 @@ fn test_daemon_closes_the_files_of_its_starter() {
         rx.recv_timeout(std::time::Duration::from_secs(40)).is_ok(),
         "the daemon keeps a file of the program that started it"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn test_time_limit_stops_what_a_rust_script_started() {
+    let dir = TempDir::new("rust_limit");
+    // With the daemon and without it: two code paths. The seconds tell the processes apart.
+    for (no_daemon, secs) in [("0", "5311"), ("1", "5312")] {
+        let started = std::time::Instant::now();
+        let out = boiler_cmd(&dir)
+            .env("BOILER_NO_DAEMON", no_daemon)
+            .env("BOILER_NO_WORKER", no_daemon)
+            .args(["run", "--timeout", "2", "-e"])
+            .arg(format!("println!(\"up\"); sh(\"sleep {secs}; true\")?;"))
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(124), "{err}");
+        assert!(
+            err.contains(&format!("while this ran: `sleep {secs}`")),
+            "{err}"
+        );
+        assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
+        let ps = Command::new("ps").args(["-eo", "args="]).output().unwrap();
+        let ps = String::from_utf8_lossy(&ps.stdout).into_owned();
+        assert!(!ps.contains(&format!("sleep {secs}")), "still runs: {secs}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn test_mcp_shell_run_names_the_command_that_failed() {
+    let dir = TempDir::new("sh_failed");
+    let run = |code: &str| {
+        (
+            "boiler_run",
+            serde_json::json!({"lang": "sh", "code": code}),
+        )
+    };
+    let got = mcp_calls(
+        &dir,
+        &[
+            run("set -e\necho a\nls /nope-x 2>/dev/null | cat\necho no"),
+            run("set -e\nf() {\n  echo in\n  grep zz /dev/null\n}\nf\necho no"),
+            run("echo a\ngrep zz /dev/null"),
+            run("set -e\necho a\nfalse"),
+            run("false\necho a"),
+            run("false\nexit 7"),
+            run("if false; then :; fi; false || true; exit 1"),
+            run("trap 'echo mine' ERR\nfalse"),
+            run("set -e\nfalse \\\n  one \\\n  two\necho no"),
+            // The line that boiler adds at the end changes nothing for these.
+            run("cat <<'X'\nin $?\nX"),
+            run("echo ok # comment"),
+            run("(exit 9)"),
+            // Two equal lines: the right one, or none where bash 3 does not know it.
+            run("grep zz /dev/null || true\necho a\ngrep zz /dev/null"),
+            run("set -e\nf() { grep zz /dev/null || true\n  grep zz /dev/null\n}\nf"),
+            // The script did not stop at these commands.
+            run("grep zz /dev/null\nexit 1"),
+            run("echo $(set -e; grep zz /dev/null)\nexit 1"),
+        ],
+    );
+    let text = |i: usize| result_text(&got[i]);
+    let has = |i: usize, part: &str| assert!(text(i).contains(part), "{i} {part}: {}", text(i));
+    let not = |i: usize, part: &str| assert!(!text(i).contains(part), "{i} {part}: {}", text(i));
+    // The whole source line, also of a pipe, and that the script stopped.
+    has(0, "failed was line 3: `ls /nope-x 2>/dev/null | cat`");
+    has(0, "did not run");
+    has(1, "failed was line 4: `grep zz /dev/null` (exit 1)");
+    has(1, "did not run");
+    // Without `set -e`, or on the last line, nothing was left out.
+    has(2, "failed was line 2: `grep zz /dev/null` (exit 1)");
+    not(2, "did not run");
+    has(3, "failed was line 3: `false`");
+    not(3, "did not run");
+    // No note for a run that worked, for an own exit code, and for a tested command.
+    for i in [4, 5, 6, 7] {
+        not(i, "that failed");
+    }
+    has(5, "exit=7");
+    has(7, "mine");
+    has(8, "`false one two`");
+    has(8, "did not run");
+    assert!(text(9).starts_with("in $?\n[boiler"), "{}", text(9));
+    assert!(text(10).starts_with("ok\n[boiler"), "{}", text(10));
+    has(11, "exit=9");
+    has(12, "failed was line 3: `grep zz /dev/null` (exit 1)");
+    has(13, "that failed was ");
+    not(13, "line 2");
+    for i in [14, 15] {
+        has(i, "failed was line 1: ");
+        not(i, "did not run");
+    }
+}
+
+#[test]
+fn test_mcp_run_shortens_long_lines_before_it_cuts_the_output() {
+    let dir = TempDir::new("long_lines");
+    let code = r#"println!("first"); println!("A{}Z", "x".repeat(300_000)); for i in 0..200 { println!("row {i}"); }"#;
+    let one = r#"println!("{}", "y".repeat(30_000));"#;
+    let got = mcp_calls(
+        &dir,
+        &[
+            (
+                "boiler_run",
+                serde_json::json!({"code": code, "max_output": 20_000}),
+            ),
+            // Below the limit a long line stays as it is.
+            ("boiler_run", serde_json::json!({"code": one})),
+        ],
+    );
+    let text = result_text(&got[0]);
+    assert!(text.len() < 21_000, "{}", text.len());
+    for i in 0..200 {
+        assert!(text.contains(&format!("row {i}\n")), "row {i}");
+    }
+    assert!(text.starts_with("first\nAxxx"), "{}", &text[..40]);
+    assert!(text.contains("xxxZ\nrow 0\n"));
+    assert!(text.contains(" chars cut]..."));
+    assert!(text.contains("full log: "));
+    assert!(result_text(&got[1]).contains(&"y".repeat(30_000)));
+}
+
+#[test]
+fn test_gain_counts_calls_for_a_git_worktree() {
+    let dir = TempDir::new("gain_worktree");
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(dir.path())
+            .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-q"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "init"]);
+    git(&["worktree", "add", "-q", "wt"]);
+    let wt = dir.path().join("wt");
+    fs::write(wt.join("a.json"), "[{\"a\": 1}]").unwrap();
+    let wt_s = wt.to_string_lossy().replace('\\', "/");
+    mcp_calls(
+        &dir,
+        &[
+            (
+                "boiler_run",
+                serde_json::json!({"code": format!("std::env::set_current_dir(\"{wt_s}\")?; println!(\"x\");")}),
+            ),
+            (
+                "boiler_mem",
+                serde_json::json!({"action": "sql", "path": format!("{wt_s}/a.json"), "sql": "SELECT * FROM a"}),
+            ),
+            (
+                "boiler_run",
+                serde_json::json!({"code": "println!(\"here\");"}),
+            ),
+        ],
+    );
+    let gain = |at: &std::path::Path| -> Value {
+        let out = boiler_cmd(&dir)
+            .current_dir(at)
+            .args(["gain", "--json"])
+            .output()
+            .unwrap();
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    // The worktree sees its two calls, the main folder all three and where they went.
+    let there = gain(&wt);
+    assert_eq!(there["calls"], 2, "{there}");
+    let here = gain(dir.path());
+    assert_eq!(here["calls"], 3, "{here}");
+    assert_eq!(here["by_folder"].as_array().unwrap().len(), 1, "{here}");
+    assert_eq!(here["by_folder"][0]["calls"], 2, "{here}");
+    let out = boiler_cmd(&dir).args(["gain"]).output().unwrap();
+    let out = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(out.contains("Calls for other folders:"), "{out}");
 }

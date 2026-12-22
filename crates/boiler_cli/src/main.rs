@@ -3554,6 +3554,16 @@ fn cmd_gain(args: &[String]) -> Result<()> {
             );
         }
     }
+    if let Some(folders) = summary["by_folder"].as_array().filter(|a| !a.is_empty()) {
+        println!("Calls for other folders:");
+        for f in folders {
+            println!(
+                "  calls={:<4} {}",
+                f["calls"].as_u64().unwrap_or(0),
+                f["folder"].as_str().unwrap_or("?")
+            );
+        }
+    }
     let top: Vec<&Value> = summary["by_command"]
         .as_array()
         .into_iter()

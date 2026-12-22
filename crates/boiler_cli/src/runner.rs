@@ -1424,8 +1424,8 @@ pub fn timeout_message(timeout_secs: u64) -> String {
     timeout_message_for(timeout_secs, &[])
 }
 
-/// `running` are the commands that the limit stopped (see `group_commands`).
-fn timeout_message_for(timeout_secs: u64, running: &[String]) -> String {
+/// `running` are the commands that the limit stopped (see `group_commands` and `stop_tree`).
+pub fn timeout_message_for(timeout_secs: u64, running: &[String]) -> String {
     let mut msg = format!("boiler: timed out after {timeout_secs}s");
     if !running.is_empty() {
         let names: Vec<String> = running.iter().map(|c| format!("`{c}`")).collect();
@@ -1556,17 +1556,104 @@ fn group_commands(pid: u32, own: &str) -> Vec<String> {
         if args.starts_with(own) || found.iter().any(|f| f == args) {
             continue;
         }
-        found.push(match args.char_indices().nth(80) {
-            Some((cut, _)) => format!("{}...", &args[..cut]),
-            None => args.to_string(),
-        });
+        found.push(cut_command(args, 80));
     }
     found.truncate(3);
     found
 }
 
-fn wait_with_timeout(child: Child, timeout_secs: u64) -> Result<(i32, bool)> {
-    wait_with_timeout_then(child, timeout_secs, || {})
+fn cut_command(text: &str, max_chars: usize) -> String {
+    match text.char_indices().nth(max_chars) {
+        Some((cut, _)) => format!("{}...", &text[..cut]),
+        None => text.to_string(),
+    }
+}
+
+/// Stop `pid` and every process that it started, and return the command lines of those at the
+/// ends of the tree: what the script waited for. This needs no process group, so a script on the
+/// command line stays in the group of the terminal.
+pub fn stop_tree(pid: u32) -> Vec<String> {
+    #[cfg(not(unix))]
+    {
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        Vec::new()
+    }
+    #[cfg(unix)]
+    {
+        let ps = Command::new("ps")
+            .args(["-eo", "pid=,ppid=,args="])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output();
+        let text = ps.map(|p| String::from_utf8_lossy(&p.stdout).into_owned());
+        let text = text.unwrap_or_default();
+        // (pid, parent, command line)
+        let all: Vec<(u32, u32, &str)> = text
+            .lines()
+            .filter_map(|line| {
+                let (id, rest) = line.trim_start().split_once(char::is_whitespace)?;
+                let (parent, args) = rest.trim_start().split_once(char::is_whitespace)?;
+                Some((id.parse().ok()?, parent.parse().ok()?, args.trim()))
+            })
+            .collect();
+        let mut tree = vec![pid];
+        let mut running: Vec<String> = Vec::new();
+        let mut at = 0;
+        while at < tree.len() {
+            let id = tree[at];
+            let before = tree.len();
+            tree.extend(all.iter().filter(|p| p.1 == id && p.0 != id).map(|p| p.0));
+            if at > 0 && tree.len() == before {
+                let own = all.iter().find(|p| p.0 == id);
+                if let Some((_, _, args)) = own.filter(|p| !p.2.contains("<defunct>")) {
+                    running.push(cut_command(args, 80));
+                }
+            }
+            at += 1;
+        }
+        // The script first, so it does not go on when its command ends.
+        for id in tree {
+            unsafe {
+                libc::kill(id as libc::pid_t, libc::SIGKILL);
+            }
+        }
+        running.truncate(3);
+        running
+    }
+}
+
+/// Wait until both output pipes are at their end. A process that the script left behind can hold
+/// them: at the time limit `at_limit` runs, and the result is `true`.
+fn wait_for_output(
+    ends: [&std::sync::mpsc::Receiver<std::io::Result<()>>; 2],
+    timeout_secs: u64,
+    start: Instant,
+    mut at_limit: impl FnMut(),
+) -> bool {
+    let mut held = false;
+    for end in ends {
+        if timeout_secs == 0 {
+            let _ = end.recv();
+            continue;
+        }
+        let left = Duration::from_secs(timeout_secs).saturating_sub(start.elapsed());
+        // After a kill the pipes close at once, unless a process left the group.
+        let left = left.max(Duration::from_millis(500));
+        if matches!(
+            end.recv_timeout(left),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        ) {
+            at_limit();
+            let _ = end.recv_timeout(Duration::from_millis(500));
+            held = true;
+        }
+    }
+    held
 }
 
 /// `before_kill` runs at the limit, while the processes are still there.
@@ -1661,9 +1748,12 @@ pub fn execute_binary_with_env(
         cmd.stdout(Stdio::inherit()).stderr(Stdio::inherit());
     }
 
+    let exec_start = Instant::now();
     let mut child = cmd
         .spawn()
         .with_context(|| format!("failed to execute {}", bin_path.display()))?;
+    let pid = child.id();
+    let mut running = Vec::new();
 
     let t_in = if let Some(bytes) = stdin_data {
         let mut stdin_pipe = child.stdin.take().unwrap();
@@ -1675,36 +1765,27 @@ pub fn execute_binary_with_env(
     };
 
     if !need_pipe {
-        let (code, timed_out) = wait_with_timeout(child, timeout_secs)?;
+        let (code, timed_out) =
+            wait_with_timeout_then(child, timeout_secs, || running = stop_tree(pid))?;
         if let Some(h) = t_in {
             let _ = h.join();
         }
         if timed_out {
-            eprintln!("{}", timeout_message(timeout_secs));
+            eprintln!("{}", timeout_message_for(timeout_secs, &running));
         }
         return Ok((code, timed_out, String::new(), String::new()));
     }
 
-    let mut stdout_pipe = child.stdout.take().unwrap();
-    let mut stderr_pipe = child.stderr.take().unwrap();
+    let (out_buf, out_end) = read_in_background(child.stdout.take().unwrap());
+    let (err_buf, err_end) = read_in_background(child.stderr.take().unwrap());
 
-    let t_out = thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stdout_pipe.read_to_end(&mut buf);
-        buf
-    });
-    let t_err = thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stderr_pipe.read_to_end(&mut buf);
-        buf
-    });
-
-    let (code, timed_out) = wait_with_timeout(child, timeout_secs)?;
-    if let Some(h) = t_in {
-        let _ = h.join();
+    let (mut code, mut timed_out) =
+        wait_with_timeout_then(child, timeout_secs, || running = stop_tree(pid))?;
+    if wait_for_output([&out_end, &err_end], timeout_secs, exec_start, || {}) {
+        (code, timed_out) = (124, true);
     }
-    let out_bytes = truncate_and_save(&t_out.join().unwrap_or_default(), max_output);
-    let err_bytes = truncate_and_save(&t_err.join().unwrap_or_default(), max_output);
+    let out_bytes = truncate_and_save(&out_buf.lock().unwrap(), max_output);
+    let err_bytes = truncate_and_save(&err_buf.lock().unwrap(), max_output);
 
     if capture_output {
         let mut stderr_s = String::from_utf8_lossy(&err_bytes).into_owned();
@@ -1712,7 +1793,7 @@ pub fn execute_binary_with_env(
             if !stderr_s.is_empty() && !stderr_s.ends_with('\n') {
                 stderr_s.push('\n');
             }
-            stderr_s.push_str(&timeout_message(timeout_secs));
+            stderr_s.push_str(&timeout_message_for(timeout_secs, &running));
         }
         return Ok((
             code,
@@ -1725,7 +1806,7 @@ pub fn execute_binary_with_env(
     let _ = std::io::stdout().write_all(&out_bytes);
     let _ = std::io::stderr().write_all(&err_bytes);
     if timed_out {
-        eprintln!("{}", timeout_message(timeout_secs));
+        eprintln!("{}", timeout_message_for(timeout_secs, &running));
     }
     Ok((code, timed_out, String::new(), String::new()))
 }
@@ -2295,22 +2376,38 @@ pub fn run_python_snippet(
 }
 
 /// Run a shell script with `bash` (or `sh` where there is none) and `pipefail`, so a failing part
-/// of a pipeline is not hidden. `$1`... are `pass_args`.
+/// of a pipeline is not hidden. `$1`... are `pass_args`. The second value says which command
+/// failed (see `failed_command_note`).
 pub fn run_shell_snippet(
     code: &str,
     pass_args: &[String],
     timeout_secs: u64,
     max_output: usize,
     stdin_data: Option<Vec<u8>>,
-) -> Result<RunResult> {
+) -> Result<(RunResult, Option<String>)> {
+    let failed_file = env::temp_dir().join(format!(
+        "boiler_failed_{}_{}",
+        std::process::id(),
+        TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
     let has_bash = Command::new("bash")
         .args(["-c", "exit 0"])
         .stdin(Stdio::null())
         .output()
         .is_ok_and(|o| o.status.success());
     let mut cmd = if has_bash {
+        // The trap stands on the first line of the script, so it moves no line numbers. It
+        // writes the exit code, line, subshell level, options, bash version, function and command.
+        let quote = |s: &str| format!("'{}'", s.replace('\'', r"'\''"));
+        let file = failed_file.to_string_lossy().replace('\\', "/");
+        let trap = format!(
+            r#"{{ printf '%s\n' "$?" "$LINENO" "$BASH_SUBSHELL" "$-" "$BASH_VERSINFO" "${{FUNCNAME:-}}" "$BASH_COMMAND" >|{}; }} 2>/dev/null"#,
+            quote(&file)
+        );
+        // Without the last line, bash 3 replaces itself with the last command and runs no trap.
+        let code = format!("trap {} ERR; set -E; {code}\nexit $?", quote(&trap));
         let mut c = Command::new("bash");
-        c.args(["-o", "pipefail", "-c", code, "bash"]);
+        c.args(["-o", "pipefail", "-c", &code, "bash"]);
         c
     } else {
         let mut c = Command::new("sh");
@@ -2319,7 +2416,65 @@ pub fn run_shell_snippet(
         c
     };
     cmd.args(pass_args);
-    run_foreign(cmd, timeout_secs, max_output, stdin_data, true)
+    let res = run_foreign(cmd, timeout_secs, max_output, stdin_data, true);
+    let failed = fs::read_to_string(&failed_file).unwrap_or_default();
+    let _ = fs::remove_file(&failed_file);
+    let res = res?;
+    let note = (res.exit_code != 0 && !res.timed_out)
+        .then(|| failed_command_note(code, &failed, res.exit_code))
+        .flatten();
+    Ok((res, note))
+}
+
+/// Name the command that failed last in a shell script, from what its ERR trap wrote. `None` when
+/// the script ended with another exit code, because then the command was not the reason.
+fn failed_command_note(code: &str, failed: &str, exit_code: i32) -> Option<String> {
+    let mut parts = failed.splitn(7, '\n');
+    let mut next = || parts.next();
+    let status: i32 = next()?.parse().ok()?;
+    let line_no: usize = next()?.parse().ok()?;
+    let in_subshell = next()? != "0";
+    let stops = next()?.contains('e');
+    let version: u32 = next()?.parse().ok()?;
+    let in_function = !next()?.is_empty();
+    let command = next()?.trim();
+    if status != exit_code || command.is_empty() {
+        return None;
+    }
+    let lines: Vec<&str> = code.lines().collect();
+    let has = |at: usize| lines.get(at).is_some_and(|l| l.contains(command));
+    // Bash 3 counts the lines of `-c` from 0, and in a function it gives the line where the
+    // function starts. So the text decides, and the number only between equal lines.
+    let hint = match version {
+        0..=3 if in_function => None,
+        0..=3 => Some(line_no),
+        _ => line_no.checked_sub(1),
+    };
+    let at = if hint.is_some_and(has) {
+        hint
+    } else {
+        let mut same = (0..lines.len()).filter(|&at| has(at));
+        same.next().filter(|_| same.next().is_none())
+    };
+    // The source line shows a whole pipe, `BASH_COMMAND` only its last part.
+    let shown = cut_command(
+        at.map_or(command.lines().next().unwrap_or(command), |at| {
+            lines[at].trim()
+        }),
+        120,
+    );
+    let place = at.map_or(String::new(), |at| format!("line {}: ", at + 1));
+    let mut note =
+        format!("[boiler note: the last command that failed was {place}`{shown}` (exit {status})");
+    let is_last = at.is_some_and(|at| {
+        let mut rest = lines[at + 1..].iter().map(|l| l.trim());
+        rest.all(|l| l.is_empty() || l.starts_with('#'))
+    });
+    if stops && !in_subshell && !is_last {
+        note.push_str(". The script stopped there, so the commands after it did not run");
+    }
+    note.push(']');
+    Some(note)
 }
 
 /// Read `pipe` in a thread. The receiver gets a message at the end of the stream; the buffer
@@ -2397,26 +2552,14 @@ fn run_foreign(
             running = group_commands(pid, &own);
         }
     })?;
-    for end in [&out_end, &err_end] {
-        if timeout_secs == 0 {
-            let _ = end.recv();
-            continue;
+    // The script is gone, and a process that it left behind holds its output.
+    if wait_for_output([&out_end, &err_end], timeout_secs, exec_start, || {
+        if capture_output && running.is_empty() {
+            running = group_commands(pid, &own);
         }
-        let left = Duration::from_secs(timeout_secs).saturating_sub(exec_start.elapsed());
-        // After a kill the pipes close at once, unless a process left the group.
-        let left = left.max(Duration::from_millis(500));
-        if matches!(
-            end.recv_timeout(left),
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
-        ) {
-            // The script is gone, and a process that it left behind holds its output.
-            if capture_output && running.is_empty() {
-                running = group_commands(pid, &own);
-            }
-            kill_group(pid);
-            let _ = end.recv_timeout(Duration::from_millis(500));
-            (code, timed_out) = (124, true);
-        }
+        kill_group(pid);
+    }) {
+        (code, timed_out) = (124, true);
     }
     let out_bytes = truncate_and_save(&out_buf.lock().unwrap(), max_output);
     let err_bytes = truncate_and_save(&err_buf.lock().unwrap(), max_output);

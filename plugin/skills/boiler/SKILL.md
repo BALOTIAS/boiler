@@ -1,6 +1,6 @@
 ---
 name: boiler
-description: Use `boiler` (`boil` / `bl`) instead of writing python3/node/bash scripts for any scripting task, not just big data: file processing, repo audits, codemods and config migrations, HTML/JSON/CSV/TOML/YAML/XLSX/PDF handling, log analytics, stats and reports. `boiler_run` runs short Rust scripts with batteries-included helpers; `boiler_mem` answers data questions in SQL with no compile. Python (`boiler --py --with`) only for PyPI/ML packages.
+description: "Use `boiler` (`boil` / `bl`) instead of writing python3/node/bash scripts for any scripting task, not just big data: file processing, repo audits, codemods and config migrations, HTML/JSON/CSV/TOML/YAML/XLSX/PDF handling, log analytics, stats and reports. `boiler_run` runs short Rust scripts with batteries-included helpers; `boiler_mem` answers data questions in SQL with no compile. Python (`boiler --py --with`) only for PyPI/ML packages."
 ---
 
 # Boiler (`boiler` / `boil` / `bl`)
@@ -26,6 +26,7 @@ write(p, s)? / write_text(p, s)? | write_lines(p, &lines)? | write_json(p, &v)? 
 edit_file(p, &[(old, new), ..])?   // literal text, each must match exactly once, all or nothing
 replace_once(&mut s, old, new)?    // the same on a String; the error names the match count
 files("src/**/*.ts")? -> Vec<PathBuf> (gitignore-aware) | walk_repo(".", &[".rs"])
+around(p, r"pattern", 80, 200, 5)? -> Vec<(usize, String)>   // text next to a match, for minified files
 walk_files(dir, &[".log"]) | par_read_files(&paths) -> Vec<(PathBuf, String)>
 sh("...")? -> String | cmd("git", &["log", "-1"])? -> String | cmd_compact(...)? | args()
 cmd_status("sh", &["-c", "grep x f"])? -> (exit_code, stdout, stderr)   // a failure is no error
@@ -81,7 +82,7 @@ checks(&["vendor/bin/phpstan analyse --no-progress 2>&1", "vendor/bin/pest --com
 println!("{}", sh("git commit -qam 'Shape has a name' && git log --oneline -1")?);
 ```
 
-When the old or new text has quotes or backslashes, send it as `edits` next to `code`, so it needs no Rust escaping: `boiler_run(edits=[{path, old, new}], code="checks(&[...])?;")`. Each `old` must match once, or no file changes and `code` does not run. Two optional fields change that:
+When the old or new text has quotes or backslashes, send it as `edits` next to `code`, so it needs no Rust escaping: `boiler_run(edits=[{path, old, new}], code="checks(&[...])?;")`. Each `old` must match once, or no file changes and `code` does not run. The `code` after the edits can be Rust, `lang="sh"` or `lang="python"`, so one call can change files, test them and commit: `boiler_run(edits=[...], lang="sh", code="npm test && git commit -am 'fix dates'")`. Two optional fields change how `old` matches:
 
 - `count: 3`: `old` must match exactly 3 times, and all 3 are replaced.
 - `regex: true`: `old` is a Rust regex and `new` can use its groups. Write `${1}` before a letter or digit, and `$$` for a plain `$`; an unknown group such as `$this` is an error.
@@ -131,7 +132,7 @@ If the text itself has a line of seven `=`, write all three markers of that bloc
 - `boiler_mem(action="sql", path="logs/app.jsonl", sql="SELECT ...")`. A single `path` load names the table after the file stem (`app`); pass `table` to choose. Several files: `load=[{path, table}]`.
 - Loaders: `.jsonl`, `.csv`, `.tsv`, `.json`, `.yaml`/`.yml`, `.toml`, `.xlsx@Sheet` or `@*` (all sheets plus `_sheet`; multiple concrete sheets from one workbook auto-derive separate table names), `.pdf`, `.docx`, `.pptx`, `.html`/`.htm`, `.md`, `.sqlite`/`.db` (read-only attach), and loaded filenames/sheet names work directly in `FROM`/`JOIN`, plus:
   - `file.json@key.path` (also `.yaml`/`.toml`) -> one row per item below the path; arrays on the way are flattened and a row inherits the scalar fields of its parents (`eslint.json@messages` gives `filePath, ruleId, line, ...`). A file with several JSON values back to back loads as one table, and JSON inside a JSON string (the raw output of some tools) is unwrapped.
-  - `git:log [git log args]` -> `(hash, date, author, email, subject, merge, files, insertions, deletions)`, table `git_log` | `git:files [args]` -> `(hash, date, author, path, insertions, deletions)`, table `git_files` | `git:blame [version] [-- paths]` -> `(path, line_no, hash, date, author, line)`, table `git_blame` | `git:diff [args]` -> `(path, status, old_line, new_line, kind, line)`, table `git_diff`.
+  - `git:log [git log args]` -> `(hash, date, author, email, subject, merge, files, insertions, deletions)`, table `git_log` | `git:files [args]` -> `(hash, date, author, path, insertions, deletions)`, table `git_files` | `git:blame [version] [-- paths]` -> `(path, line_no, hash, date, author, line)`, table `git_blame` | `git:diff [args]` -> `(path, status, old_line, new_line, kind, line)`, table `git_diff` | `git:show <version>:<file> ...` -> `(rev, path, line_no, line)`, table `git_show`, to read a file of another branch with line numbers.
   - `fs:<dir|glob>` -> `(path, name, ext, raw_bytes, gzip_bytes, sha256, img_width, img_height)`
   - `text:<dir|glob>` -> `(path, name, ext, bytes, lines, content)`, one row per file
   - `lines:<dir|glob>` -> `(path, line_no, line)`, one row per line, to search many files: `path="lines:src/**/*.ts", table="src"`, `SELECT path, line_no, line FROM src WHERE line REGEXP 'TODO'`
@@ -165,4 +166,4 @@ boiler exec -- cargo test      # compact noisy CLI output when rtk is not instal
 - Named memory sessions: `boiler mem --session <name> ...` isolates SQLite/KV state across workflows (`boiler mem sessions` lists them).
 - Python only for PyPI/ML: `boiler_run(lang="python", py_packages=["numpy"])` or `boiler --py --with numpy`.
 - Shell script with quotes or `#`: `boiler_run(lang="sh", code=...)` takes the text as it is, with no Rust string around it. It runs in `bash` with `pipefail`; `args` are `$1`, `$2`. To leave a process running, redirect its output (`cmd >/dev/null 2>&1 &`), or the run waits for it until the time limit and stops it.
-- Full list (74 crates, 197 helpers), packs, and `mcp_call`: [references/helpers.md](references/helpers.md).
+- Full list (74 crates, 198 helpers), packs, and `mcp_call`: [references/helpers.md](references/helpers.md).

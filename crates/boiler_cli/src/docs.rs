@@ -98,6 +98,7 @@ pub const BUNDLED_HELPERS: &[&str] = &[
     "sh",
     "sh_lines",
     "grep",
+    "around",
     "diff_text",
     "json_diff",
     "diff_dirs",
@@ -349,6 +350,13 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
         signature: "grep(pattern, path) -> Result<Vec<(usize, String)>>",
         summary: "Search a file line-by-line by regex, returning (1-based line, text).",
         example: r#"let hits = grep(r"ERROR:", "app.log")?;"#,
+    },
+    DocEntry {
+        category: "File, Repo & Mmap",
+        name: "around",
+        signature: "around(path, pattern, before, after, max) -> Result<Vec<(usize, String)>>",
+        summary: "The text next to each match of a regex, for files with very long lines such as minified JS or JSON on one line, where grep returns the whole file. before and after count characters; max limits the entries (0 is all). Returns (byte offset, text).",
+        example: r#"for (at, text) in around("dist/app.min.js", r"showLoading", 80, 200, 5)? { println!("{at}: {text}"); }"#,
     },
     DocEntry {
         category: "File, Repo & Mmap",
@@ -1370,7 +1378,7 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
         category: "Live Session Memory & SQLite",
         name: "mem_sql_load_file",
         signature: "mem_sql_load_file(table, path) -> Result<usize>",
-        summary: "Auto-load JSONL, NDJSON, CSV, TSV, Excel (.xlsx[@Sheet]/.xls/.ods), JSON, YAML (.yaml/.yml), TOML (.toml), `git:log|files|blame|diff`, or scans (`fs:`, `text:`, `lines:`, `symbols:`, `imports:`, `deps:`, `schema:`, `pdf:`, `docx:`, `pptx:`, `logs:`, `env:`) into a session SQLite table.",
+        summary: "Auto-load JSONL, NDJSON, CSV, TSV, Excel (.xlsx[@Sheet]/.xls/.ods), JSON, YAML (.yaml/.yml), TOML (.toml), `git:log|files|blame|diff|show`, or scans (`fs:`, `text:`, `lines:`, `symbols:`, `imports:`, `deps:`, `schema:`, `pdf:`, `docx:`, `pptx:`, `logs:`, `env:`) into a session SQLite table.",
         example: r#"let n = mem_sql_load_file("assets", "fs:dist/assets")?;"#,
     },
     DocEntry {
@@ -1464,6 +1472,13 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
         signature: "path=\"git:diff [git diff args]\" -> (path, status, old_line, new_line, kind, line), table git_diff",
         summary: "Load a diff as rows, one per changed line: review a branch in SQL in place of reading `git diff`. Extra words go to git diff (main...HEAD, --cached, -- src).",
         example: r#"boiler_mem(action="sql", path="git:diff main...HEAD", sql="SELECT path, COUNT(*) n FROM git_diff WHERE kind = 'add' GROUP BY path ORDER BY n DESC")"#,
+    },
+    DocEntry {
+        category: "boiler_mem SQL",
+        name: "git:show",
+        signature: "path=\"git:show <version>:<file> [<version>:<file> ...]\" -> (rev, path, line_no, line), table git_show",
+        summary: "Read files of another branch or commit with line numbers, without a checkout or a copy: one row per line. git:show:<version>:<file> works too, and an empty version is the staged file. In a script, git_show(rev, path) gives the text.",
+        example: r#"boiler_mem(action="sql", path="git:show origin/main:src/app.js", sql="SELECT line_no, line FROM git_show WHERE line LIKE '%fetch%'")"#,
     },
     DocEntry {
         category: "boiler_mem SQL",
@@ -2040,7 +2055,7 @@ mod tests {
     #[test]
     fn test_bundled_crate_count() {
         assert_eq!(BUNDLED_CRATES.len(), 74);
-        assert_eq!(BUNDLED_HELPERS.len(), 197);
+        assert_eq!(BUNDLED_HELPERS.len(), 198);
     }
 
     #[test]

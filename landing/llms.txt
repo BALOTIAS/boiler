@@ -60,7 +60,7 @@ boiler exec -- cargo test
 - `boiler serve`: Show a folder of web files in your browser. Only this computer can open it, and the browser keeps no old copies.
 - `boiler mem`: Ask files questions in SQL, with no compile step. Tables stay loaded in a session.
 - `boiler exec`: Run a shell command and print a short version of its output. The full log stays on disk.
-- `boiler gain`: Show how much output the compaction saved, and how many bytes scripts read and returned.
+- `boiler gain`: Show how much output the compaction saved, and how many bytes scripts read and returned. In a git worktree, this includes the calls that an MCP server in another worktree made for it.
 - `boiler state`: Read and change small JSON values that stay between runs. Scripts use store() and load().
 - `boiler plate`: Save scripts as plates and run them by name. `tool` is an alias.
 - `boiler pack`: Share helper functions and extra crates between scripts. Helpers can use everything a script can.
@@ -80,7 +80,7 @@ boiler exec -- cargo test
 
 ## Helpers
 
-Boiler brings 197 helpers. `boiler docs <words>` shows their signatures and examples.
+Boiler brings 198 helpers. `boiler docs <words>` shows their signatures and examples.
 
 <!-- helpers:start -->
 ### Files and folders
@@ -104,6 +104,7 @@ Boiler brings 197 helpers. `boiler docs <words>` shows their signatures and exam
 - `walk_repo`: Lists the files of a repository and skips what git ignores.
 - `rel_path`: Gives the path from one folder to another.
 - `grep`: Finds the lines of a file that match a pattern.
+- `around`: Shows the text next to each match, for minified files with very long lines.
 - `par_read_files`: Reads many files at once, on all processor cores.
 
 ### JSON, YAML, TOML and CSV

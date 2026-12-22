@@ -1,6 +1,7 @@
 use crate::runner::{truncate_head_tail, truncation_log_path};
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -252,6 +253,7 @@ fn finalize_outcome(
                 .or_else(|| save_overflow_log(root, raw.as_bytes()))
         });
     if truncated {
+        compact = shorten_long_lines(compact, max_bytes);
         let trunc_bytes = truncate_head_tail(compact.as_bytes(), max_bytes, saved_log.as_deref());
         compact = String::from_utf8_lossy(&trunc_bytes).into_owned();
     }
@@ -289,6 +291,51 @@ fn finalize_outcome(
         saved_log,
         changed,
     }
+}
+
+/// Shorten the longest lines of a text that is over `max_bytes`, only as far as the limit needs,
+/// so one minified file does not push out the other lines. Keeps the start and the end of a line,
+/// and never makes a line shorter than `MIN_LINE`.
+fn shorten_long_lines(text: String, max_bytes: usize) -> String {
+    const MIN_LINE: usize = 1000;
+    let mut sizes: Vec<usize> = text.split_inclusive('\n').map(str::len).collect();
+    if sizes.len() < 2 {
+        return text;
+    }
+    sizes.sort_unstable();
+    // All shorter lines keep their size; the longer ones share what is left.
+    let mut left = max_bytes;
+    let mut cap = MIN_LINE;
+    for (at, size) in sizes.iter().enumerate() {
+        let share = left / (sizes.len() - at);
+        if *size > share {
+            cap = share.max(MIN_LINE);
+            break;
+        }
+        left -= size;
+    }
+    let mut out = String::with_capacity(max_bytes);
+    for line in text.split_inclusive('\n') {
+        if line.len() <= cap {
+            out.push_str(line);
+            continue;
+        }
+        // 40 bytes are for the notice.
+        let keep = cap - 40;
+        let mut head = keep * 7 / 10;
+        while !line.is_char_boundary(head) {
+            head -= 1;
+        }
+        let mut tail = line.len() - (keep - keep * 7 / 10);
+        while !line.is_char_boundary(tail) {
+            tail += 1;
+        }
+        let dropped = line[head..tail].chars().count();
+        out.push_str(&line[..head]);
+        out.push_str(&format!("...[{dropped} chars cut]..."));
+        out.push_str(&line[tail..]);
+    }
+    out
 }
 
 /// Compact generic command/script output while leaving clean short text byte-identical.
@@ -1025,6 +1072,53 @@ pub fn record_gain(cache_root: &Path, label: &str, raw_bytes: usize, compact_byt
     );
 }
 
+thread_local! {
+    /// See `set_gain_folder`.
+    static GAIN_FOLDER: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Say in which folder the next events of this thread did their work. An MCP server writes all
+/// events into the folder where it started, also for a script that works in a git worktree. Only
+/// the workspace root of `target` is kept, and only when it is another one.
+pub fn set_gain_folder(target: Option<&Path>) {
+    let root = target
+        .map(crate::worker::resolve_workspace_root)
+        .filter(|root| *root != crate::worker::resolve_workspace_root(Path::new(".")))
+        .map(|root| root.to_string_lossy().into_owned());
+    GAIN_FOLDER.with(|f| *f.borrow_mut() = root);
+}
+
+/// The events that the other worktrees of this git repository recorded for `cache_root`'s folder.
+fn gain_lines_from_worktrees(cache_root: &Path) -> Vec<String> {
+    let here = cache_root.parent().filter(|p| !p.as_os_str().is_empty());
+    let root = crate::worker::resolve_workspace_root(here.unwrap_or(Path::new(".")));
+    let list = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&root)
+        .args(["worktree", "list", "--porcelain"])
+        .stderr(std::process::Stdio::null())
+        .output();
+    let list = list.map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+    let own = root.to_string_lossy();
+    let mut found = Vec::new();
+    for dir in list
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.strip_prefix("worktree "))
+    {
+        if crate::worker::resolve_workspace_root(Path::new(dir)) == root {
+            continue;
+        }
+        let file = Path::new(dir).join(".boiler_cache/gain.jsonl");
+        let text = fs::read_to_string(file).unwrap_or_default();
+        found.extend(text.lines().filter_map(|line| {
+            let event: Value = serde_json::from_str(line).ok()?;
+            (event["folder"].as_str()? == own).then(|| line.to_string())
+        }));
+    }
+    found
+}
+
 /// Append a telemetry event (`kind`: `exec` | `run` | `mem` | `plate`) to `<cache_root>/gain.jsonl`.
 /// `output` is `(raw_bytes, compact_bytes)`: the output before compaction and the output returned,
 /// so their difference is a real saving. `None` means the output went straight to the terminal and
@@ -1049,7 +1143,7 @@ pub fn record_gain_event(
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
-    let rec = json!({
+    let mut rec = json!({
         "ts": ts,
         "kind": kind,
         "cmd": label,
@@ -1059,6 +1153,9 @@ pub fn record_gain_event(
         "duration_ms": (duration_ms * 100.0).round() / 100.0,
         "cache_hit": cache_hit,
     });
+    if let Some(folder) = GAIN_FOLDER.with(|f| f.borrow().clone()) {
+        rec["folder"] = json!(folder);
+    }
     if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(gain_path) {
         let _ = writeln!(f, "{}", rec);
     }
@@ -1102,7 +1199,8 @@ pub fn read_gain_summary(cache_root: &Path) -> Result<Value> {
 /// existed stored that disk input in `raw_bytes` for `run`/`mem`/`tool`: read it back as input.
 /// Kind `tool` and labels `tool:<name>` are reported as `plate`. Events whose output was not
 /// measured (`null` sizes) count as calls and input but are left out of the output totals and
-/// counted in `output_unmeasured_calls`.
+/// counted in `output_unmeasured_calls`. Calls that an MCP server in another worktree of the
+/// repository made for this folder count too; `by_folder` lists the calls made for other folders.
 pub fn read_gain_summary_since(cache_root: &Path, since_secs: Option<u64>) -> Result<Value> {
     let gain_path = cache_root.join("gain.jsonl");
     let now_secs = SystemTime::now()
@@ -1120,11 +1218,17 @@ pub fn read_gain_summary_since(cache_root: &Path, since_secs: Option<u64>) -> Re
     let mut total_duration_ms = 0.0f64;
     let mut by_cmd: BTreeMap<String, Acc> = BTreeMap::new();
     let mut by_kind: BTreeMap<String, Acc> = BTreeMap::new();
+    let mut by_folder: BTreeMap<String, u64> = BTreeMap::new();
 
+    let mut content = String::new();
     if gain_path.is_file() {
-        let content = fs::read_to_string(&gain_path)
+        content = fs::read_to_string(&gain_path)
             .with_context(|| format!("failed to read {}", gain_path.display()))?;
-        for line in content.lines() {
+    }
+    let elsewhere = gain_lines_from_worktrees(cache_root);
+    {
+        let own = content.lines().map(|l| (l, true));
+        for (line, is_own) in own.chain(elsewhere.iter().map(|l| (l.as_str(), false))) {
             let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
                 continue;
             };
@@ -1132,6 +1236,9 @@ pub fn read_gain_summary_since(cache_root: &Path, since_secs: Option<u64>) -> Re
                 if v.get("ts").and_then(|n| n.as_u64()).unwrap_or(0) < min_ts {
                     continue;
                 }
+            }
+            if let Some(folder) = v["folder"].as_str().filter(|_| is_own) {
+                *by_folder.entry(folder.to_string()).or_default() += 1;
             }
             let kind = match v.get("kind").and_then(|c| c.as_str()).unwrap_or("exec") {
                 "tool" => "plate",
@@ -1231,6 +1338,10 @@ pub fn read_gain_summary_since(cache_root: &Path, since_secs: Option<u64>) -> Re
         "cache_hits": cache_hits,
         "cache_hit_pct": pct(cache_hits, local_calls),
         "total_duration_ms": (total_duration_ms * 100.0).round() / 100.0,
+        "by_folder": by_folder
+            .into_iter()
+            .map(|(folder, calls)| json!({"folder": folder, "calls": calls}))
+            .collect::<Vec<_>>(),
         "by_kind": kinds,
         "by_command": top,
     }))

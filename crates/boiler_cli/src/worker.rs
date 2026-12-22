@@ -379,7 +379,8 @@ impl WarmWorker {
         format!("{status}{}", format_stderr_tail(&tail))
     }
 
-    pub fn reset(&mut self) {
+    /// Stop the worker with all that its script started. Returns the commands that still ran.
+    pub fn reset(&mut self) -> Vec<String> {
         match &mut self.transport {
             Transport::Stdio {
                 child,
@@ -392,15 +393,16 @@ impl WarmWorker {
                 stderr.take();
                 if let Some(mut c) = child.take() {
                     if matches!(c.try_wait(), Ok(None)) {
+                        let running = crate::runner::stop_tree(c.id());
                         let _ = c.kill();
                         let _ = c.wait();
+                        return running;
                     }
                 }
+                Vec::new()
             }
             #[cfg(unix)]
-            Transport::Daemon { sock_path } => {
-                kill_daemon_by_pidfile(sock_path);
-            }
+            Transport::Daemon { sock_path } => kill_daemon_by_pidfile(sock_path),
         }
     }
 
@@ -442,11 +444,11 @@ impl WarmWorker {
                         bail!("failed reading response from boiler_worker: {e}{why}");
                     }
                     Err(RecvTimeoutError::Timeout) => {
-                        self.reset();
+                        let running = self.reset();
                         return Ok(json!({
                             "exit_code": 124,
                             "stdout": "",
-                            "stderr": crate::runner::timeout_message(timeout_secs),
+                            "stderr": crate::runner::timeout_message_for(timeout_secs, &running),
                             "exec_ms": timeout_secs as f64 * 1000.0,
                         }));
                     }
@@ -484,11 +486,11 @@ impl WarmWorker {
                         format!("invalid JSON from boiler_worker daemon: {resp_line}")
                     }),
                     Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-                        kill_daemon_by_pidfile(sock_path);
+                        let running = kill_daemon_by_pidfile(sock_path);
                         Ok(json!({
                             "exit_code": 124,
                             "stdout": "",
-                            "stderr": crate::runner::timeout_message(timeout_secs),
+                            "stderr": crate::runner::timeout_message_for(timeout_secs, &running),
                             "exec_ms": timeout_secs as f64 * 1000.0,
                         }))
                     }
@@ -674,19 +676,16 @@ impl Drop for WarmWorker {
 }
 
 #[cfg(unix)]
-fn kill_daemon_by_pidfile(sock_path: &Path) {
+fn kill_daemon_by_pidfile(sock_path: &Path) -> Vec<String> {
     let pid_path = sock_path.with_extension("pid");
-    if let Ok(raw) = std::fs::read_to_string(&pid_path) {
-        if let Ok(pid) = raw.trim().parse::<i32>() {
-            if pid > 0 {
-                unsafe {
-                    libc::kill(pid as libc::pid_t, libc::SIGKILL);
-                }
-            }
-        }
-    }
+    let pid = std::fs::read_to_string(&pid_path)
+        .ok()
+        .and_then(|raw| raw.trim().parse::<i32>().ok())
+        .filter(|pid| *pid > 0);
+    let running = pid.map_or(Vec::new(), |pid| crate::runner::stop_tree(pid as u32));
     let _ = std::fs::remove_file(&pid_path);
     let _ = std::fs::remove_file(sock_path);
+    running
 }
 
 /// The daemon's stderr goes to `<sock>.log` (no reader could drain a pipe after we return).

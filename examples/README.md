@@ -1,6 +1,6 @@
 # Boiler (`boiler`) Examples
 
-Self-contained examples showcasing Boiler's **74 precompiled crates**, **197 helpers**, **Toolbelt v2**, and **Crate Packs (`boiler pack`)**. Run any `.rs` file directly via shebang (`#!/usr/bin/env boiler`) or `boiler <file>`:
+Self-contained examples showcasing Boiler's **74 precompiled crates**, **198 helpers**, **Toolbelt v2**, and **Crate Packs (`boiler pack`)**. Run any `.rs` file directly via shebang (`#!/usr/bin/env boiler`) or `boiler <file>`:
 
 | Example | What it demonstrates | Command |
 | :--- | :--- | :--- |

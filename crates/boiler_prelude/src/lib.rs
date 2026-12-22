@@ -466,6 +466,36 @@ pub fn grep(pattern: &str, path: impl AsRef<Path>) -> Result<Vec<(usize, String)
     Ok(hits)
 }
 
+/// The text around each match of a regex, for files with very long lines such as minified JS.
+/// Gives `before` and `after` characters next to the match, as `(byte offset of the match, text)`.
+/// A match that the text before it already shows gets no entry. `max` limits the entries, 0 is all.
+pub fn around(
+    path: impl AsRef<Path>,
+    pattern: &str,
+    before: usize,
+    after: usize,
+    max: usize,
+) -> Result<Vec<(usize, String)>> {
+    let re = regex_cached(pattern)?;
+    let text = read(path)?;
+    let mut found = Vec::new();
+    let mut shown_to = 0;
+    for m in re.find_iter(&text) {
+        if max > 0 && found.len() == max {
+            break;
+        }
+        if m.end() <= shown_to {
+            continue;
+        }
+        let from = text[..m.start()].char_indices().rev().take(before).last();
+        let from = from.map_or(m.start(), |(at, _)| at);
+        let to = text[m.end()..].char_indices().nth(after);
+        shown_to = to.map_or(text.len(), |(at, _)| m.end() + at);
+        found.push((m.start(), text[from..shown_to].to_string()));
+    }
+    Ok(found)
+}
+
 /// Parse RFC 4180 CSV text into rows of fields (supports quoted fields, `""` escapes, and embedded newlines).
 pub fn csv_rows(text: &str) -> Vec<Vec<String>> {
     let mut rows: Vec<Vec<String>> = Vec::new();
@@ -2783,6 +2813,16 @@ fn sql_aliases_path() -> PathBuf {
     mem_session_dir().join("sql_aliases.json")
 }
 
+/// Not needed in the worker, which keeps the names in memory.
+fn lock_sql_aliases() -> Option<fs::File> {
+    if mem_worker_mode() {
+        return None;
+    }
+    let list = sql_aliases_path();
+    fs::create_dir_all(list.parent()?).ok()?;
+    lock_beside(&list)
+}
+
 fn load_sql_aliases() -> HashMap<String, String> {
     if mem_worker_mode() {
         return worker_sql_aliases()
@@ -2841,6 +2881,7 @@ fn register_sql_source_aliases(table: &str, raw_spec: &str, sheet: Option<&str>)
     if trimmed.is_empty() || table.is_empty() {
         return;
     }
+    let _lock = lock_sql_aliases();
     let mut map = load_sql_aliases();
     let mut insert = |alias: &str| {
         let a = alias.trim();
@@ -2897,7 +2938,10 @@ fn is_sql_source_char(b: u8) -> bool {
 /// to their loaded SQLite table name, leaving string literals, comments, and real tables intact.
 #[doc(hidden)]
 pub fn rewrite_mem_sql_aliases(conn: &rusqlite::Connection, sql: &str) -> String {
-    let aliases = load_sql_aliases();
+    let aliases = {
+        let _lock = lock_sql_aliases();
+        load_sql_aliases()
+    };
     if aliases.is_empty() {
         return sql.to_string();
     }
@@ -3350,9 +3394,13 @@ where
         )?;
         // Each CLI call opens a new connection, so the session remembers its ATTACHed databases.
         let attached = dir.join("attached.json");
-        let notes = reattach_session_dbs(&conn, &attached);
+        let before = {
+            let _lock = lock_beside(&attached);
+            read_session_dbs(&attached)
+        };
+        let notes = reattach_session_dbs(&conn, &before);
         let res = f(&mut conn);
-        remember_session_dbs(&conn, &attached);
+        remember_session_dbs(&conn, &before, &attached);
         if notes.is_empty() {
             return res;
         }
@@ -3367,30 +3415,40 @@ where
     }
 }
 
-/// Re-attach the databases a disk-backed session remembered (`[alias, absolute path, read-only]`).
+/// A database that a session attached: alias, absolute path, read-only.
+type SessionDb = (String, String, bool);
+
+fn read_session_dbs(list: &Path) -> Vec<SessionDb> {
+    let bytes = fs::read(list).unwrap_or_default();
+    serde_json::from_slice(&bytes).unwrap_or_default()
+}
+
+/// Held while a small state file of a session is read or changed, because calls of one session can
+/// run at the same time. The lock is a file next to it.
+fn lock_beside(list: &Path) -> Option<fs::File> {
+    let file = fs::File::create(list.with_extension("lock")).ok()?;
+    file.lock().ok()?;
+    Some(file)
+}
+
+/// Re-attach the databases a disk-backed session remembered.
 /// A file that is gone is not attached (SQLite would create an empty one); the returned notes name
 /// it, and the session forgets it once this call ends.
-fn reattach_session_dbs(conn: &rusqlite::Connection, list: &Path) -> Vec<String> {
-    let Ok(entries) = fs::read(list)
-        .map_err(anyhow::Error::from)
-        .and_then(|b| Ok(serde_json::from_slice::<Vec<(String, String, bool)>>(&b)?))
-    else {
-        return Vec::new();
-    };
+fn reattach_session_dbs(conn: &rusqlite::Connection, entries: &[SessionDb]) -> Vec<String> {
     let mut notes = Vec::new();
     for (alias, path, read_only) in entries {
-        if !Path::new(&path).is_file() {
+        if !Path::new(path).is_file() {
             notes.push(format!(
                 "attached database `{alias}` ({path}) no longer exists: it is not attached and the session forgets it; ATTACH it again once the file is back"
             ));
             continue;
         }
-        let target = if read_only {
-            sqlite_ro_uri(Path::new(&path))
+        let target = if *read_only {
+            sqlite_ro_uri(Path::new(path))
         } else {
             path.clone()
         };
-        if let Err(e) = conn.execute("ATTACH DATABASE ?1 AS ?2", [&target, &alias]) {
+        if let Err(e) = conn.execute("ATTACH DATABASE ?1 AS ?2", [&target, alias]) {
             notes.push(format!(
                 "could not re-attach database `{alias}` ({path}): {e}; the session forgets it"
             ));
@@ -3400,9 +3458,11 @@ fn reattach_session_dbs(conn: &rusqlite::Connection, list: &Path) -> Vec<String>
 }
 
 /// Save the connection's attached databases (`PRAGMA database_list`, which gives absolute paths)
-/// so the next call re-attaches them. In-memory and temporary attachments are not kept.
-fn remember_session_dbs(conn: &rusqlite::Connection, list: &Path) {
-    let dbs: Vec<(String, String, bool)> = conn
+/// so the next call re-attaches them. In-memory and temporary attachments are not kept. `before`
+/// is the list at the start of the call: only what this call changed is saved, so another call
+/// of the session that ran meanwhile keeps its databases.
+fn remember_session_dbs(conn: &rusqlite::Connection, before: &[SessionDb], list: &Path) {
+    let now: Vec<SessionDb> = conn
         .prepare("PRAGMA database_list")
         .and_then(|mut s| {
             s.query_map([], |r| Ok((r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?
@@ -3416,6 +3476,15 @@ fn remember_session_dbs(conn: &rusqlite::Connection, list: &Path) {
             (name, file, ro)
         })
         .collect();
+    let added: Vec<&SessionDb> = now.iter().filter(|db| !before.contains(db)).collect();
+    let gone: Vec<&SessionDb> = before.iter().filter(|db| !now.contains(db)).collect();
+    if added.is_empty() && gone.is_empty() {
+        return;
+    }
+    let _lock = lock_beside(list);
+    let mut dbs = read_session_dbs(list);
+    dbs.retain(|db| !gone.contains(&db) && !added.iter().any(|new| new.0 == db.0));
+    dbs.extend(added.into_iter().cloned());
     if dbs.is_empty() {
         let _ = fs::remove_file(list);
     } else if let Ok(json) = serde_json::to_vec(&dbs) {
@@ -5947,7 +6016,8 @@ fn load_file_with_sheet(table: &str, path: &Path, sheet: Option<&str>) -> Result
 pub fn derive_sql_table_name(path: &Path) -> String {
     let raw = path.to_string_lossy();
     if let Some(spec) = raw.strip_prefix("git:") {
-        return match spec.split_whitespace().next() {
+        return match spec.trim_start().split([' ', ':']).next() {
+            Some("show") => "git_show",
             Some("files") => "git_files",
             Some("blame") => "git_blame",
             Some("diff") => "git_diff",
@@ -10892,12 +10962,47 @@ fn git_diff_rows(dir: &Path, extra: &[String]) -> Result<Vec<Vec<rusqlite::types
     Ok(rows)
 }
 
+/// Rows for `git:show <version>:<path> ...`: one per line of each file, as `lines:` gives them
+/// for the files on disk.
+fn git_show_rows(dir: &Path, files: &[String]) -> Result<Vec<Vec<rusqlite::types::Value>>> {
+    use rusqlite::types::Value as Sql;
+    if files.is_empty() {
+        bail!("git:show needs `<version>:<path>`, for example git:show main:src/app.js");
+    }
+    let mut rows = Vec::new();
+    for spec in files {
+        let (rev, path) = spec
+            .split_once(':')
+            .ok_or_else(|| anyhow!("git:show: `{spec}` is not `<version>:<path>`"))?;
+        let text = git_show(rev, dir.join(path))?;
+        rows.extend(text.lines().enumerate().map(|(i, line)| {
+            vec![
+                Sql::Text(rev.to_string()),
+                Sql::Text(path.to_string()),
+                Sql::Integer(i as i64 + 1),
+                Sql::Text(line.to_string()),
+            ]
+        }));
+    }
+    Ok(rows)
+}
+
 fn git_source_rows(
     dir: &Path,
     spec: &str,
 ) -> Result<(Vec<&'static str>, Vec<Vec<rusqlite::types::Value>>)> {
     use rusqlite::types::Value as Sql;
-    let words = shell_words::split(spec.trim()).context("git: cannot split the arguments")?;
+    let spec = spec.trim();
+    // `git:show:main:a.js` is the same as `git:show main:a.js`.
+    let spec = match spec.strip_prefix("show:") {
+        Some(files) => format!("show {files}"),
+        None => spec.to_string(),
+    };
+    let words = shell_words::split(&spec).context("git: cannot split the arguments")?;
+    if words.first().is_some_and(|w| w == "show") {
+        let cols = vec!["rev", "path", "line_no", "line"];
+        return Ok((cols, git_show_rows(dir, &words[1..])?));
+    }
     if words.first().is_some_and(|w| w == "blame") {
         let cols = vec!["path", "line_no", "hash", "date", "author", "line"];
         return Ok((cols, git_blame_rows(dir, &words[1..])?));
@@ -11520,7 +11625,8 @@ mod tests {
     fn test_sql_load_sources_listed() {
         // Every prefix `mem_sql_load_file` strips and every extension `load_file_with_opts`
         // matches must be named by the unsupported-source error.
-        let src = include_str!("lib.rs");
+        // A Windows checkout has `\r\n`, and the function ends are found by `\n}\n`.
+        let src = include_str!("lib.rs").replace("\r\n", "\n");
         let listed: Vec<&str> = SQL_LOAD_SOURCES.split(", ").collect();
         let load_file = src.split("pub fn mem_sql_load_file(").nth(1).unwrap();
         let load_file = load_file.split("\n}\n").next().unwrap();
@@ -13582,6 +13688,84 @@ RX4MzusreyKRGdvr2IN2gYCDPOgOiqp3YKkOnXV8/pya1KSGrT51fEYTdUrjJ6dr\n\
         );
         assert_eq!(rows.len(), 1, "{rows:?}");
 
+        // git:show, the committed text and not the one on disk
+        fs::write(dir.join("b b.txt"), "one\n\nthree\n").unwrap();
+        let _ = git_in(&dir, &["add", "b b.txt"]);
+        for spec in ["show HEAD:a.txt", "show:HEAD:a.txt"] {
+            let (cols, rows) = git_source_rows(&dir, spec).unwrap();
+            assert_eq!(cols, vec!["rev", "path", "line_no", "line"]);
+            assert_eq!(rows.len(), 1, "{spec}: {rows:?}");
+            assert_eq!(rows[0][3], rusqlite::types::Value::Text("hello".into()));
+        }
+        // Several files, blank lines count, and an empty version is the staged one.
+        let (_, rows) = git_source_rows(&dir, "show HEAD:a.txt ':b b.txt'").unwrap();
+        assert_eq!(rows.len(), 4, "{rows:?}");
+        assert_eq!(rows[3][1], rusqlite::types::Value::Text("b b.txt".into()));
+        assert_eq!(rows[3][2], rusqlite::types::Value::Integer(3));
+        for bad in ["show", "show HEAD", "show HEAD:none.txt", "show nope:a.txt"] {
+            assert!(git_source_rows(&dir, bad).is_err(), "{bad}");
+        }
+        assert_eq!(
+            derive_sql_table_name(Path::new("git:show:main:src/a.rs")),
+            "git_show"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_session_databases_survive_a_call_at_the_same_time() {
+        let dir = test_dir("attach_race");
+        let list = dir.join("attached.json");
+        let db = |name: &str| {
+            let path = dir.join(name);
+            rusqlite::Connection::open(&path)
+                .and_then(|c| c.execute_batch("CREATE TABLE t(a)"))
+                .unwrap();
+            fs::canonicalize(path)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        };
+        let (one, two) = (db("one.db"), db("two.db"));
+        let open = || rusqlite::Connection::open_in_memory().unwrap();
+        // Two calls start with an empty list, and each attaches a database.
+        let (a, b) = (open(), open());
+        a.execute("ATTACH ?1 AS one", [&one]).unwrap();
+        b.execute("ATTACH ?1 AS two", [&two]).unwrap();
+        remember_session_dbs(&a, &[], &list);
+        remember_session_dbs(&b, &[], &list);
+        let both = read_session_dbs(&list);
+        assert_eq!(both.len(), 2, "{both:?}");
+        // A call that began before that and changed nothing leaves the list alone.
+        remember_session_dbs(&open(), &[], &list);
+        assert_eq!(read_session_dbs(&list), both);
+        // A detach takes away only its own entry.
+        let c = open();
+        assert!(reattach_session_dbs(&c, &both).is_empty());
+        c.execute("DETACH one", []).unwrap();
+        remember_session_dbs(&c, &both, &list);
+        assert_eq!(read_session_dbs(&list), both[1..]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_around_shows_text_next_to_a_match() {
+        let dir = test_dir("around");
+        let f = dir.join("app.min.js");
+        fs::write(&f, "ééaaKEY1bbKEY2ccccccccccKEY3z").unwrap();
+        let got = around(&f, r"KEY\d", 3, 2, 0).unwrap();
+        // Characters, not bytes; the offset is in bytes.
+        let want = [(6, "éaaKEY1bb"), (12, "1bbKEY2cc"), (26, "cccKEY3z")];
+        let want: Vec<_> = want.iter().map(|(at, s)| (*at, s.to_string())).collect();
+        assert_eq!(got, want);
+        assert_eq!(around(&f, r"KEY\d", 3, 2, 2).unwrap(), want[..2]);
+        // KEY2 is in the text that KEY1 shows.
+        let got = around(&f, r"KEY\d", 0, 8, 0).unwrap();
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert_eq!(got[1], (26, "KEY3z".to_string()));
+        assert!(around(&f, "none", 3, 3, 0).unwrap().is_empty());
+        assert!(around(&f, "(", 3, 3, 0).is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 

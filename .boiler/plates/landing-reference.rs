@@ -137,6 +137,7 @@ walk_files | Lists all files under a folder, filtered by ending.
 walk_repo | Lists the files of a repository and skips what git ignores.
 rel_path | Gives the path from one folder to another.
 grep | Finds the lines of a file that match a pattern.
+around | Shows the text next to each match, for minified files with very long lines.
 par_read_files | Reads many files at once, on all processor cores.
 # JSON, YAML, TOML and CSV | Read, change and check data files
 json_file | Reads a JSON file.

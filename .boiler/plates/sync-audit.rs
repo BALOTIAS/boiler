@@ -148,6 +148,19 @@ if unique_versions.len() != 1 {
     errors.push(format!("version mismatch across manifests: {versions:?}"));
 }
 
+// 6. The header of each shipped skill must be strict YAML with the two fields that tools read.
+for p in glob_files("plugin/skills/*/SKILL.md")? {
+    let text = read(&p)?;
+    let header = text.strip_prefix("---\n").and_then(|t| t.split_once("\n---\n"));
+    let header = header.map(|(h, _)| serde_yaml::from_str::<Value>(h));
+    match header {
+        Some(Ok(h)) if h["name"].is_string() && h["description"].is_string() => {}
+        Some(Ok(_)) => errors.push(format!("{}: the header needs name and description", p.display())),
+        Some(Err(e)) => errors.push(format!("{}: the header is not valid YAML: {e}", p.display())),
+        None => errors.push(format!("{}: no header between two --- lines", p.display())),
+    }
+}
+
 if !errors.is_empty() {
     for e in &errors {
         eprintln!("sync-audit error: {e}");

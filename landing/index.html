@@ -7,7 +7,7 @@
   <title>Boiler, local speed for everyday AI work</title>
   <meta name="description" content="Boiler gives your AI assistant ready tools for spreadsheets, PDFs, logs, and code, and shortens noisy build output. Runs on your machine. MIT licensed.">
   <meta property="og:title" content="Boiler, local speed for everyday AI work">
-  <meta property="og:description" content="Ready tools for spreadsheets, PDFs, logs, and code, shorter build and test output, and an MCP server with 74 crates and 197 helpers. Runs on your machine.">
+  <meta property="og:description" content="Ready tools for spreadsheets, PDFs, logs, and code, shorter build and test output, and an MCP server with 74 crates and 198 helpers. Runs on your machine.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://boiler.sh/">
   <meta property="og:image" content="https://boiler.sh/assets/og-image.png">
@@ -17,7 +17,7 @@
   <meta property="og:image:alt" content="Boiler, local speed for everyday AI work.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Boiler, local speed for everyday AI work">
-  <meta name="twitter:description" content="Ready tools for spreadsheets, PDFs, logs, and code, shorter build and test output, and an MCP server with 74 crates and 197 helpers. Runs on your machine.">
+  <meta name="twitter:description" content="Ready tools for spreadsheets, PDFs, logs, and code, shorter build and test output, and an MCP server with 74 crates and 198 helpers. Runs on your machine.">
   <meta name="twitter:image" content="https://boiler.sh/assets/og-image.png">
   <meta name="twitter:image:alt" content="Boiler, local speed for everyday AI work.">
   <link rel="icon" type="image/svg+xml" href="assets/logo.svg">
@@ -1334,7 +1334,7 @@ boiler mem &lt;get key | set key json | rm key&gt;</code></pre>
                   <div><dt><code>--title &lt;text&gt;</code></dt><dd>Title of the chart.</dd></div>
                   <div><dt><code>-</code> <code>--load name=-</code></dt><dd>For sql: read JSON, JSONL, CSV or TSV from a pipe. The table is stdin, or the name that you give.</dd></div>
                   <div><dt><code>path</code></dt><dd>jsonl, csv, tsv, json/yaml/yml/toml (@key.path), xlsx (<code>book.xlsx@Sheet</code>, or @* for all sheets; multi sheet loads keep separate sheet tables), pdf, docx, pptx, html, md, sqlite/db (attached read only). Loaded filenames and sheet names also work directly in FROM.</dd></div>
-                  <div><dt><code>path with a prefix</code></dt><dd><code>fs:dir</code>, <code>text:glob</code>, <code>lines:glob</code>, <code>symbols:dir</code>, <code>imports:dir</code>, <code>deps:dir</code> (or a lock file such as <code>deps:yarn.lock</code>, for the installed versions), <code>schema:dir</code>, <code>pdf:</code>, <code>docx:</code>, <code>pptx:</code>, <code>logs:</code> (folds stacks, logfmt, fingerprint), <code>env:</code> (secret values are masked), <code>git:log</code>|files|blame|diff.</dd></div>
+                  <div><dt><code>path with a prefix</code></dt><dd><code>fs:dir</code>, <code>text:glob</code>, <code>lines:glob</code>, <code>symbols:dir</code>, <code>imports:dir</code>, <code>deps:dir</code> (or a lock file such as <code>deps:yarn.lock</code>, for the installed versions), <code>schema:dir</code>, <code>pdf:</code>, <code>docx:</code>, <code>pptx:</code>, <code>logs:</code> (folds stacks, logfmt, fingerprint), <code>env:</code> (secret values are masked), <code>git:log</code>|files|blame|diff, <code>git:show</code> <code>version:file</code>.</dd></div>
                 </dl>
                 <p class="ref-label">Example</p>
                 <pre class="code-block"><code data-lang="sh">boiler mem sql --load sales.csv "SELECT region, SUM(total) FROM sales GROUP BY region"</code></pre>
@@ -1357,6 +1357,7 @@ boiler mem &lt;get key | set key json | rm key&gt;</code></pre>
             <details class="ref-item" id="cmd-gain">
               <summary><code>gain</code><span class="ref-sum">Show how much output the compaction saved, and how many bytes scripts read and returned</span><span class="drawer-plus" aria-hidden="true">+</span></summary>
               <div class="ref-body">
+                <p>In a git worktree, this includes the calls that an MCP server in another worktree made for it.</p>
                 <pre class="code-block"><code data-lang="sh">boiler gain [--since time] [--json | --reset]</code></pre>
                 <dl class="param-list">
                   <div><dt><code>--since &lt;time&gt;</code></dt><dd>Count only this period, for example 30m, 24h or 7d.</dd></div>
@@ -1642,7 +1643,7 @@ boiler docs --json</code></pre>
     <section id="helpers" class="band band-stone">
       <div class="container">
         <h2 class="band-title">Helpers that come with it.</h2>
-        <p class="band-lead">Boiler brings 197 helpers for everyday jobs, so your assistant calls one instead of writing it again. Open a topic to see what each one does. How to call them is in the <a class="prose-link" href="https://github.com/BALOTIAS/boiler/blob/main/plugin/skills/boiler/references/helpers.md" target="_blank" rel="noopener noreferrer">repository</a>.</p>
+        <p class="band-lead">Boiler brings 198 helpers for everyday jobs, so your assistant calls one instead of writing it again. Open a topic to see what each one does. How to call them is in the <a class="prose-link" href="https://github.com/BALOTIAS/boiler/blob/main/plugin/skills/boiler/references/helpers.md" target="_blank" rel="noopener noreferrer">repository</a>.</p>
         <!-- helpers:start -->
           <div class="ref-list">
             <details class="ref-item" id="helpers-1">
@@ -1668,6 +1669,7 @@ boiler docs --json</code></pre>
                   <div><dt><code>walk_repo</code></dt><dd>Lists the files of a repository and skips what git ignores.</dd></div>
                   <div><dt><code>rel_path</code></dt><dd>Gives the path from one folder to another.</dd></div>
                   <div><dt><code>grep</code></dt><dd>Finds the lines of a file that match a pattern.</dd></div>
+                  <div><dt><code>around</code></dt><dd>Shows the text next to each match, for minified files with very long lines.</dd></div>
                   <div><dt><code>par_read_files</code></dt><dd>Reads many files at once, on all processor cores.</dd></div>
                 </dl>
               </div>

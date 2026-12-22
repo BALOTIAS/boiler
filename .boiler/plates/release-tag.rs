@@ -14,13 +14,46 @@ semver::Version::parse(&version).with_context(|| format!("invalid version `{vers
 let tag = format!("v{version}");
 println!("This can wait for an hour or more: run it with --timeout 7500. If it stops early, run it again, it continues.");
 
+/// The jobs of a run that did not pass. A job without steps never got a machine from GitHub, so it
+/// says nothing about the code.
+fn failed_jobs(run: &str) -> String {
+    let Ok((0, out, _)) = cmd_status("gh", &["run", "view", run, "--json", "jobs"]) else {
+        return String::new();
+    };
+    let v: Value = serde_json::from_str(&out).unwrap_or_default();
+    let mut text = String::new();
+    let (mut failed, mut no_machine) = (0, 0);
+    for job in v["jobs"].as_array().into_iter().flatten() {
+        let end = job["conclusion"].as_str().unwrap_or("");
+        if matches!(end, "success" | "skipped" | "neutral") {
+            continue;
+        }
+        failed += 1;
+        let steps = job["steps"].as_array().cloned().unwrap_or_default();
+        let bad = steps.iter().find(|s| s["conclusion"] == "failure");
+        let why = match bad {
+            Some(step) => format!("failed in step {}", step["name"]),
+            None if steps.is_empty() => {
+                no_machine += 1;
+                "never started: GitHub had no free machine".to_string()
+            }
+            None => format!("ended with {end}"),
+        };
+        text.push_str(&format!("\n  {}: {why}", job["name"].as_str().unwrap_or("?")));
+    }
+    if failed > 0 && failed == no_machine {
+        text.push_str(&format!("\nThis is no fault in the code. Run `gh run rerun {run} --failed`, then this plate again."));
+    }
+    text
+}
+
 /// Waits up to an hour until the newest run of the workflow `name` with `filter` (gh arguments)
 /// is complete. An error when it did not pass.
 fn finished_run(name: &str, filter: &[&str]) -> Result<()> {
     let start = Instant::now();
     let mut seen = String::new();
     loop {
-        let mut argv = vec!["run", "list", "--workflow", name, "--limit", "1", "--json", "status,conclusion,url"];
+        let mut argv = vec!["run", "list", "--workflow", name, "--limit", "1", "--json", "databaseId,status,conclusion,url"];
         argv.extend(filter);
         // A network error is no result: try again until the time is over.
         let (code, out, err) = cmd_status("gh", &argv)?;
@@ -32,7 +65,8 @@ fn finished_run(name: &str, filter: &[&str]) -> Result<()> {
                     println!("{name}: success {url}");
                     return Ok(());
                 }
-                bail!("{name} ended with {}: {url}", r["conclusion"]);
+                let id = r["databaseId"].to_string();
+                bail!("{name} ended with {}: {url}{}", r["conclusion"], failed_jobs(&id));
             }
             Some(r) => r["status"].as_str().unwrap_or("").to_string(),
             None if code != 0 => format!("gh failed: {}", clip(err.trim(), 200)),

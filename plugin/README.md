@@ -11,7 +11,7 @@ Packages the **Boiler (`boiler` / `boil` / `bl`)** MCP server (`boiler_mcp`) alo
 
 ## Supported AI Agents & Install
 
-Release installs use `boiler init --agents`, which configures the Claude Code, Cursor, Codex, Antigravity, and Gemini CLI setups it finds (for Claude Code it also installs the `boiler hook` Bash hook unless `rtk` is present). From a source checkout, `scripts/install-plugin.sh` (needs `python3`) installs the universal skill (`~/.agents/skills/boiler/SKILL.md`) plus MCP & skill integrations for the detected agents listed below (it does not cover Gemini CLI):
+Release installs use `boiler init --agents`, which configures the Claude Code, Cursor, Codex, Antigravity, and Gemini CLI setups it finds (for Claude Code it also installs the `boiler hook` Bash hook, unless another tool already has a hook for shell commands; `boiler hook install --tips` adds a hook that names the boiler call to use for an inline script, next to every other hook). From a source checkout, `scripts/install-plugin.sh` (needs `python3`) installs the universal skill (`~/.agents/skills/boiler/SKILL.md`) plus MCP & skill integrations for the detected agents listed below (it does not cover Gemini CLI):
 
 ```bash
 # Quickest: install prebuilt release + configure agents

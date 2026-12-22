@@ -96,9 +96,13 @@ fi
 
 [ -z "$LINKER_HINT" ] || echo "$LINKER_HINT" >&2
 
+# After an update, bring the skill text of the connected agents to this version. Adds nothing new.
+REFRESHED="$("${INSTALL_DIR}/boiler" init --refresh 2>/dev/null || true)"
+[ -z "$REFRESHED" ] || echo "$REFRESHED"
+
 case ":${PATH}:" in
   *":${INSTALL_DIR}:"*)
-    echo "Next: run 'boiler init --agents' to connect your AI coding agents."
+    [ -n "$REFRESHED" ] || echo "Next: run 'boiler init --agents' to connect your AI coding agents."
     ;;
   *)
     echo "Add ${INSTALL_DIR} to your PATH, then run: boiler init --agents"

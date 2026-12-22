@@ -25,7 +25,7 @@ read(p)? -> String | read_lines(p)? -> Vec<String> | read_bytes(p)? -> Vec<u8>
 write(p, s)? / write_text(p, s)? | write_lines(p, &lines)? | write_json(p, &v)? (pretty) | append(p, s)?
 edit_file(p, &[(old, new), ..])?   // literal text, each must match exactly once, all or nothing
 replace_once(&mut s, old, new)?    // the same on a String; the error names the match count
-files("src/**/*.ts")? -> Vec<PathBuf> (gitignore-aware) | walk_repo(".", &[".rs"])
+files("src/**/*.ts")? -> Vec<PathBuf> (gitignore-aware) | walk_repo(".", &[".rs"]) -> Vec<PathBuf> (p.display() prints one)
 around(p, r"pattern", 80, 200, 5)? -> Vec<(usize, String)>   // text next to a match, for minified files
 walk_files(dir, &[".log"]) | par_read_files(&paths) -> Vec<(PathBuf, String)>
 sh("...")? -> String | cmd("git", &["log", "-1"])? -> String | cmd_compact(...)? | args()
@@ -46,7 +46,7 @@ toml_set(&mut doc, "server.port", 8081, None)?;   // keeps comments; new key aft
 write(p, doc.to_string())?;
 csv_records(&text) -> Vec<HashMap<String, String>> | csv_rows(&text) -> Vec<Vec<String>>
 #[derive(Deserialize)] struct Row { .. }   csv::Reader::from_path(p)?.deserialize()
-xlsx_rows(p, "")? -> Vec<Vec<String>> | xlsx_write(p, "Sheet", &rows)? | pdf_text(p)? | docx_text(p)? | pptx_text(p)? (slides + speaker notes) / pptx_slides(p)? / pptx_notes(p)?
+xlsx_rows(p, "")? -> Vec<Vec<String>> | xlsx_write(p, "Sheet", &rows)? | xlsx_write_values(p, "Sheet", &[json!(["a", 1.5])])? | pdf_text(p)? | docx_text(p)? | pptx_text(p)? (slides + speaker notes) / pptx_slides(p)? / pptx_notes(p)?
 fetch_md("https://...")? -> String | html_to_md(&html) -> String | html_tables(&html) -> Vec<Vec<Vec<String>>>
 parse_log_line(&line) -> Value | scan_secrets(p)? | redact_secrets(&s) | redact_pii(&s)
 http_bench(url, reqs, conc)? -> Value | port_open(host, port, ms)? | dns_lookup(host)?
@@ -166,4 +166,4 @@ boiler exec -- cargo test      # compact noisy CLI output when rtk is not instal
 - Named memory sessions: `boiler mem --session <name> ...` isolates SQLite/KV state across workflows (`boiler mem sessions` lists them).
 - Python only for PyPI/ML: `boiler_run(lang="python", py_packages=["numpy"])` or `boiler --py --with numpy`.
 - Shell script with quotes or `#`: `boiler_run(lang="sh", code=...)` takes the text as it is, with no Rust string around it. It runs in `bash` with `pipefail`; `args` are `$1`, `$2`. To leave a process running, redirect its output (`cmd >/dev/null 2>&1 &`), or the run waits for it until the time limit and stops it.
-- Full list (74 crates, 198 helpers), packs, and `mcp_call`: [references/helpers.md](references/helpers.md).
+- Full list (74 crates, 199 helpers), packs, and `mcp_call`: [references/helpers.md](references/helpers.md).

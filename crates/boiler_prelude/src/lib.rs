@@ -422,7 +422,8 @@ pub fn toml_str(s: &str) -> Result<toml::Value> {
 
 /// Run a shell command via `sh -c` and return trimmed stdout, or bail with the last 20 output lines
 /// (stdout and stderr) on non-zero exit. For stdout and the exit code: `cmd_status("sh", &["-c", cmd])`.
-pub fn sh(cmd: &str) -> Result<String> {
+pub fn sh(cmd: impl AsRef<str>) -> Result<String> {
+    let cmd = cmd.as_ref();
     if is_read_only() || is_dry_run() {
         bail!("blocked by safety mode: sh({cmd})");
     }
@@ -442,7 +443,7 @@ pub fn sh(cmd: &str) -> Result<String> {
 }
 
 /// Run a shell command via `sh -c` and return stdout lines.
-pub fn sh_lines(cmd: &str) -> Result<Vec<String>> {
+pub fn sh_lines(cmd: impl AsRef<str>) -> Result<Vec<String>> {
     let out = sh(cmd)?;
     if out.is_empty() {
         return Ok(Vec::new());
@@ -1379,9 +1380,51 @@ pub fn xlsx_rows(path: impl AsRef<Path>, sheet: &str) -> Result<Vec<Vec<String>>
         .collect())
 }
 
-/// Write rows of strings to a `.xlsx` workbook with autofit columns.
+/// A row for `xlsx_write_values`: a `Vec` or an array of text, numbers, `bool`, `Option` or `Value`, or a
+/// JSON array.
+pub trait XlsxRow {
+    fn cells(&self) -> Result<Vec<Value>>;
+}
+
+impl<T: Clone + Into<Value>> XlsxRow for Vec<T> {
+    fn cells(&self) -> Result<Vec<Value>> {
+        Ok(self.iter().cloned().map(Into::into).collect())
+    }
+}
+
+impl<T: Clone + Into<Value>, const N: usize> XlsxRow for [T; N] {
+    fn cells(&self) -> Result<Vec<Value>> {
+        Ok(self.iter().cloned().map(Into::into).collect())
+    }
+}
+
+impl XlsxRow for Value {
+    fn cells(&self) -> Result<Vec<Value>> {
+        let cells = self.as_array().cloned();
+        cells.ok_or_else(|| {
+            anyhow!("xlsx_write_values: a row must be a JSON array, for example json!([\"a\", 1])")
+        })
+    }
+}
+
+/// Write rows of strings to a `.xlsx` workbook with autofit columns. For numbers and JSON values:
+/// `xlsx_write_values`.
 pub fn xlsx_write(path: impl AsRef<Path>, sheet: &str, rows: &[Vec<String>]) -> Result<()> {
-    let p = path.as_ref();
+    xlsx_write_values(path, sheet, rows)
+}
+
+/// Write rows of text, numbers, `bool`, `Option` or JSON values to a `.xlsx` workbook with autofit
+/// columns. A cell keeps its type. `null` is an empty cell, and an array or object is JSON text.
+pub fn xlsx_write_values<R: XlsxRow>(
+    path: impl AsRef<Path>,
+    sheet: &str,
+    rows: &[R],
+) -> Result<()> {
+    let rows: Vec<Vec<Value>> = rows.iter().map(XlsxRow::cells).collect::<Result<_>>()?;
+    xlsx_write_cells(path.as_ref(), sheet, &rows)
+}
+
+fn xlsx_write_cells(p: &Path, sheet: &str, rows: &[Vec<Value>]) -> Result<()> {
     if check_write_allowed("xlsx_write", p)? {
         println!(
             "[dry-run] would write {} rows to xlsx {} (sheet={})",
@@ -1399,7 +1442,20 @@ pub fn xlsx_write(path: impl AsRef<Path>, sheet: &str, rows: &[Vec<String>]) -> 
     }
     for (r, row) in rows.iter().enumerate() {
         for (c, val) in row.iter().enumerate() {
-            ws.write_string(r as u32, c as u16, val)?;
+            let (r, c) = (r as u32, c as u16);
+            // Excel stores numbers as f64: a longer integer, such as an id, stays exact as text.
+            let exact = |n: &serde_json::Number| {
+                n.is_f64() || n.as_i64().is_some_and(|i| i.unsigned_abs() <= 1 << 53)
+            };
+            match val {
+                Value::Null => continue,
+                Value::Bool(b) => ws.write_boolean(r, c, *b)?,
+                Value::String(s) => ws.write_string(r, c, s)?,
+                Value::Number(n) if exact(n) => {
+                    ws.write_number(r, c, n.as_f64().unwrap_or_default())?
+                }
+                other => ws.write_string(r, c, other.to_string())?,
+            };
         }
     }
     ws.autofit();
@@ -10110,8 +10166,43 @@ impl Drop for Mutation {
     }
 }
 
+/// The only place in `text` that is `from` with other white space, such as a line that a formatter
+/// split. `None` when `from` itself occurs, or when there is no such place or more than one.
+fn loose_match(text: &str, from: &str) -> Option<std::ops::Range<usize>> {
+    if text.contains(from) || from.trim().is_empty() {
+        return None;
+    }
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut pattern = String::new();
+    let mut last: Option<char> = None;
+    let mut space = false;
+    for c in from.trim().chars() {
+        if c.is_whitespace() {
+            space = true;
+            continue;
+        }
+        if let Some(l) = last {
+            pattern.push_str(match (is_word(l) && is_word(c), space) {
+                (true, true) => r"\s+",
+                (true, false) => "",
+                // A formatter adds a comma after the last argument.
+                (false, _) if matches!(c, ')' | ']' | '}') && l != ',' => r"\s*(?:,\s*)?",
+                (false, _) => r"\s*",
+            });
+        }
+        pattern.push_str(&regex::escape(c.encode_utf8(&mut [0; 4])));
+        last = Some(c);
+        space = false;
+    }
+    let re = Regex::new(&pattern).ok()?;
+    let mut found = re.find_iter(text);
+    let one = found.next()?.range();
+    found.next().is_none().then_some(one)
+}
+
 /// Show that a test command notices a change. For each `(path, from, to)` edit: apply it alone
-/// (`from` must match exactly once), run `cmd` with `pipefail`, and restore the file. Prints
+/// (`from` must match exactly once; when it does not occur, differences in white space and the
+/// trailing comma of a formatter are ignored), run `cmd` with `pipefail`, and restore the file. Prints
 /// `caught` when the command fails and `MISSED` when it still passes, and errors when an edit was
 /// missed. The command must pass before any edit. The file is also restored after a panic or a
 /// timeout of the run.
@@ -10123,8 +10214,19 @@ pub fn mutate(cmd: &str, edits: &[(&str, &str, &str)]) -> Result<()> {
     for (i, (path, from, to)) in edits.iter().enumerate() {
         let original = read(path)?;
         let mut mutant = original.clone();
-        replace_once(&mut mutant, from, to)
-            .with_context(|| format!("mutate: edit {} of {} in {path}", i + 1, edits.len()))?;
+        let found = match loose_match(&original, from) {
+            Some(range) => {
+                println!(
+                    "note: edit {} matches with other white space: {:?}",
+                    i + 1,
+                    clip(&original[range.clone()], 80)
+                );
+                mutant.replace_range(range, to.trim());
+                Ok(())
+            }
+            None => replace_once(&mut mutant, from, to),
+        };
+        found.with_context(|| format!("mutate: edit {} of {} in {path}", i + 1, edits.len()))?;
         planned.push((path, from, to, original, mutant));
     }
     let out = pipefail_output(cmd)?;
@@ -11164,6 +11266,82 @@ mod tests {
             cmd("sh", &["-c", "printf 'found-%s' c; exit 4"]).unwrap_err()
         );
         assert!(err.contains("found-c"), "{err}");
+    }
+
+    #[test]
+    fn test_loose_match_ignores_white_space_only() {
+        let text = "fn a() {\n    call(\n        one,\n        two,\n    );\n    let x = 1;\n}\n";
+        let at = |from: &str| loose_match(text, from).map(|r| &text[r]);
+        assert_eq!(
+            at("call(one, two)"),
+            Some("call(\n        one,\n        two,\n    )")
+        );
+        assert_eq!(at("  let  x=1;\n"), Some("let x = 1;"));
+        // The exact text has its own way, and other text is no match.
+        assert_eq!(at("let x = 1;"), None);
+        assert_eq!(at("letx = 1;"), None);
+        assert_eq!(at("call(one two)"), None);
+        assert_eq!(at("call(on, two)"), None);
+        assert_eq!(at(" \n"), None);
+        // Two places are not clear.
+        assert_eq!(loose_match("f( a );\nf(  a );", "f(a);"), None);
+    }
+
+    #[test]
+    fn test_mutate_finds_a_line_that_a_formatter_split() {
+        let dir = test_dir("mutate_loose");
+        let f = dir.join("a.txt");
+        let text = "sum(\n    one,\n    two,\n)\n";
+        fs::write(&f, text).unwrap();
+        let p = f.to_str().unwrap().to_string();
+        let has_one = format!("grep -q one {}", shell_quote(&p));
+        mutate(&has_one, &[(&p, "sum(one, two)", "sum(two)")]).unwrap();
+        assert!(mutate(&has_one, &[(&p, "sum(one, two)", "sum(one)")]).is_err());
+        assert_eq!(fs::read_to_string(&f).unwrap(), text);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_xlsx_write_values_keeps_cell_types() {
+        let dir = test_dir("xlsx_cells");
+        let f = dir.join("a.xlsx");
+        let rows = [
+            json!(["name", 1, 2.5, true, null, "007"]),
+            json!([9007199254740993i64, [1], {"a": 1}, -3]),
+        ];
+        xlsx_write_values(&f, "S", &rows).unwrap();
+        use calamine::{Data, Reader};
+        let mut wb = calamine::open_workbook_auto(&f).unwrap();
+        let range = wb.worksheet_range("S").unwrap();
+        let cell = |r, c| range.get_value((r, c)).cloned().unwrap_or(Data::Empty);
+        assert_eq!(cell(0, 0), Data::String("name".into()));
+        assert_eq!(cell(0, 1), Data::Float(1.0));
+        assert_eq!(cell(0, 2), Data::Float(2.5));
+        assert_eq!(cell(0, 3), Data::Bool(true));
+        assert_eq!(cell(0, 4), Data::Empty);
+        assert_eq!(cell(0, 5), Data::String("007".into()));
+        assert_eq!(cell(1, 0), Data::String("9007199254740993".into()));
+        assert_eq!(cell(1, 1), Data::String("[1]".into()));
+        assert_eq!(cell(1, 2), Data::String("{\"a\":1}".into()));
+        assert_eq!(cell(1, 3), Data::Float(-3.0));
+        // Other kinds of rows.
+        xlsx_write_values(&f, "S", &[vec!["a", "b"]]).unwrap();
+        xlsx_write_values(&f, "S", &[[1.5, 2.0], [3.0, 4.0]]).unwrap();
+        xlsx_write_values(&f, "S", &vec![vec![Some(1u32), None]]).unwrap();
+        xlsx_write_values(&f, "S", &vec![vec!["x".to_string()]]).unwrap();
+        assert_eq!(xlsx_rows(&f, "S").unwrap(), [["x"]]);
+        let err = xlsx_write_values(&f, "S", &[json!({"a": 1})]).unwrap_err();
+        assert!(err.to_string().contains("JSON array"), "{err}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_sh_takes_every_kind_of_text() {
+        let cmd = String::from("echo a; echo b");
+        assert_eq!(sh(&cmd).unwrap(), "a\nb");
+        assert_eq!(sh(format!("echo {}", 1)).unwrap(), "1");
+        assert_eq!(sh_lines(&cmd).unwrap(), ["a", "b"]);
+        assert_eq!(sh_lines(cmd).unwrap(), ["a", "b"]);
     }
 
     #[test]

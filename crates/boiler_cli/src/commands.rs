@@ -252,12 +252,13 @@ pub const COMMANDS: &[CommandDoc] = &[
         group: AGENTS,
         name: "init",
         summary: "Create the .boiler folders of a project, or connect the AI assistants on this machine.",
-        usage: &["init [--agents | --claude | --cursor | --codex | --antigravity | --gemini]"],
+        usage: &["init [--agents | --claude | --cursor | --codex | --antigravity | --gemini]", "init --refresh"],
         params: &[
             ("--agents", "Connect every assistant that boiler finds."),
             ("--claude, --cursor, --codex, --antigravity, --gemini", "Connect only this one."),
             ("--dry-run", "Show the changes and make none."),
             ("--json", "Print JSON."),
+            ("--refresh", "Update the boiler skill files that exist, and nothing else. `boiler update` does this for you."),
         ],
         example: "boiler init --agents --dry-run",
     },
@@ -300,16 +301,20 @@ pub const COMMANDS: &[CommandDoc] = &[
     CommandDoc {
         group: AGENTS,
         name: "hook",
-        summary: "Claude Code hook that sends noisy shell commands through `boiler exec`.",
-        usage: &["hook <status | install | uninstall | rewrite>"],
+        summary: "Claude Code hooks: one shortens the output of noisy shell commands, one gives a tip when the agent writes an inline script. Hooks of other tools stay as they are.",
+        usage: &["hook <status | install | uninstall | stats>"],
         params: &[
-            ("status", "Say whether the hook is installed."),
-            ("install", "Add the hook. With rtk present, boiler leaves the work to rtk."),
-            ("--force", "With install: add it although rtk is present."),
-            ("uninstall", "Remove the hook."),
-            ("rewrite", "What the hook itself calls. You do not need it."),
+            ("status", "Say which boiler hooks are installed, and name the other hooks for shell commands."),
+            ("install", "Add the hook that sends noisy commands through `boiler exec`. It changes the command, so boiler does not add it when another tool has a hook for shell commands."),
+            ("--force", "With install: add it although there is another hook."),
+            ("--tips", "With install or uninstall: the hook that names the boiler call to use for an inline python3, node or perl script. It only adds a note, so it works next to every other hook. The comment `# no-boiler` in a command turns the tip off."),
+            ("uninstall", "Remove the boiler hooks, and no other hook."),
+            ("stats", "Count inline scripts and boiler calls for each day in your Claude Code sessions."),
+            ("--since <time>", "With stats: count only this period, for example 24h or 30d. Default: 7d."),
+            ("--json", "With status and stats: print JSON."),
+            ("--settings <file>", "Use this settings file. Default: ~/.claude/settings.json."),
         ],
-        example: "boiler hook install",
+        example: "boiler hook install --tips",
     },
     CommandDoc {
         group: CARE,
@@ -454,12 +459,13 @@ pub fn to_json() -> Value {
 mod tests {
     use super::*;
 
-    const SOURCES: [&str; 5] = [
+    const SOURCES: [&str; 6] = [
         include_str!("main.rs"),
         include_str!("edits.rs"),
         include_str!("serve.rs"),
         include_str!("setup.rs"),
         include_str!("hook.rs"),
+        include_str!("inline.rs"),
     ];
 
     #[test]

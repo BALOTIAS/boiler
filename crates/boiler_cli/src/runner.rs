@@ -504,6 +504,7 @@ pub fn check_safety_policy(code: &str, read_only: bool, no_net: bool, dry_run: b
                 || contains_call_ident(&code_only, "json_edit")
                 || contains_call_ident(&code_only, "resolve_conflicts")
                 || contains_call_ident(&code_only, "xlsx_write")
+                || contains_call_ident(&code_only, "xlsx_write_values")
                 || contains_call_ident(&code_only, "img_resize")
                 || contains_call_ident(&code_only, "img_convert")
                 || contains_call_ident(&code_only, "img_tile")

@@ -95,7 +95,13 @@ try {
         Write-Host "Note: 'boiler run' needs the MSVC Build Tools (workload 'Desktop development with C++'): https://visualstudio.microsoft.com/visual-cpp-build-tools/"
     }
 
-    Write-Host "Next: run 'boiler doctor' and 'boiler init --agents' to connect your AI coding agents."
+    # After an update, bring the skill text of the connected agents to this version. Adds nothing new.
+    $Refreshed = try { & (Join-Path $InstallDir "boiler.exe") init --refresh 2>$null } catch { $null }
+    if ($Refreshed) {
+        $Refreshed | ForEach-Object { Write-Host $_ }
+    } else {
+        Write-Host "Next: run 'boiler doctor' and 'boiler init --agents' to connect your AI coding agents."
+    }
 } finally {
     if (Test-Path $TmpDir) {
         Remove-Item -Recurse -Force $TmpDir

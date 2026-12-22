@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-22
+
 ### Added
 - **A failed shell script names its command:** when a `lang="sh"` run of MCP `boiler_run` ends with an error, one line gives the last command that failed, its line and its exit code. With `set -e` it also says that the commands after it did not run.
 - **`around(path, pattern, before, after, max)`** returns the text next to each match of a regex, for minified files where one line is the whole file. Boiler now has **198 helpers**.

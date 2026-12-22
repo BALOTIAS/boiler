@@ -11625,7 +11625,8 @@ mod tests {
     fn test_sql_load_sources_listed() {
         // Every prefix `mem_sql_load_file` strips and every extension `load_file_with_opts`
         // matches must be named by the unsupported-source error.
-        let src = include_str!("lib.rs");
+        // A Windows checkout has `\r\n`, and the function ends are found by `\n}\n`.
+        let src = include_str!("lib.rs").replace("\r\n", "\n");
         let listed: Vec<&str> = SQL_LOAD_SOURCES.split(", ").collect();
         let load_file = src.split("pub fn mem_sql_load_file(").nth(1).unwrap();
         let load_file = load_file.split("\n}\n").next().unwrap();

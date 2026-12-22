@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-22
+
 ### Added
 - **Tip hook for inline scripts:** `boiler hook install --tips` adds a Claude Code hook. When the agent writes a `python3 -c`, `node -e`, `perl -pi` or heredoc script into a shell command, the hook adds a note that names the boiler call to use. It never changes or blocks the command, so it works next to every other hook. Scripts with packages such as pandas or Playwright get no tip, and the comment `# no-boiler` turns it off for one command.
 - **`boiler hook stats`** counts inline scripts and boiler calls for each day in your Claude Code sessions. It prints only counts.

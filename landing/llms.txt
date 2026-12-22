@@ -68,7 +68,7 @@ boiler exec -- cargo test
 - `boiler init`: Create the .boiler folders of a project, or connect the AI assistants on this machine.
 - `boiler mcp`: Start the MCP server on stdin and stdout. Your assistant starts it for you.
 - `boiler upstream`: Register other MCP servers, so that scripts can call their tools with mcp_call().
-- `boiler hook`: Claude Code hook that sends noisy shell commands through `boiler exec`.
+- `boiler hook`: Claude Code hooks: one shortens the output of noisy shell commands, one gives a tip when the agent writes an inline script. Hooks of other tools stay as they are.
 - `boiler setup`: Download the compiler bundle of this version and check its SHA 256 checksum.
 - `boiler update`: Install the latest release over this one. boiler also asks once a day in a terminal.
 - `boiler doctor`: Check the compiler, the helpers, the worker, uv, a test run and a pack build. It also names files that a stopped mutate left changed, and MCP servers that still run an older version.
@@ -80,7 +80,7 @@ boiler exec -- cargo test
 
 ## Helpers
 
-Boiler brings 198 helpers. `boiler docs <words>` shows their signatures and examples.
+Boiler brings 199 helpers. `boiler docs <words>` shows their signatures and examples.
 
 <!-- helpers:start -->
 ### Files and folders
@@ -141,6 +141,7 @@ Boiler brings 198 helpers. `boiler docs <words>` shows their signatures and exam
 - `xlsx_sheets`: Lists the sheets of a workbook.
 - `xlsx_rows`: Reads the rows of a sheet.
 - `xlsx_write`: Writes a new workbook.
+- `xlsx_write_values`: Writes a new workbook with text, numbers and true or false in the cells.
 - `docx_text`: Reads the text of a Word file.
 - `pptx_slides`: Reads slides with their text and speaker notes.
 - `pptx_text`: Reads only the text of all slides.

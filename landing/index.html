@@ -7,7 +7,7 @@
   <title>Boiler, local speed for everyday AI work</title>
   <meta name="description" content="Boiler gives your AI assistant ready tools for spreadsheets, PDFs, logs, and code, and shortens noisy build output. Runs on your machine. MIT licensed.">
   <meta property="og:title" content="Boiler, local speed for everyday AI work">
-  <meta property="og:description" content="Ready tools for spreadsheets, PDFs, logs, and code, shorter build and test output, and an MCP server with 74 crates and 198 helpers. Runs on your machine.">
+  <meta property="og:description" content="Ready tools for spreadsheets, PDFs, logs, and code, shorter build and test output, and an MCP server with 74 crates and 199 helpers. Runs on your machine.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://boiler.sh/">
   <meta property="og:image" content="https://boiler.sh/assets/og-image.png">
@@ -17,7 +17,7 @@
   <meta property="og:image:alt" content="Boiler, local speed for everyday AI work.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Boiler, local speed for everyday AI work">
-  <meta name="twitter:description" content="Ready tools for spreadsheets, PDFs, logs, and code, shorter build and test output, and an MCP server with 74 crates and 198 helpers. Runs on your machine.">
+  <meta name="twitter:description" content="Ready tools for spreadsheets, PDFs, logs, and code, shorter build and test output, and an MCP server with 74 crates and 199 helpers. Runs on your machine.">
   <meta name="twitter:image" content="https://boiler.sh/assets/og-image.png">
   <meta name="twitter:image:alt" content="Boiler, local speed for everyday AI work.">
   <link rel="icon" type="image/svg+xml" href="assets/logo.svg">
@@ -1462,12 +1462,14 @@ boiler pack &lt;list | show name | rm name&gt;</code></pre>
             <details class="ref-item" id="cmd-init">
               <summary><code>init</code><span class="ref-sum">Create the .boiler folders of a project, or connect the AI assistants on this machine</span><span class="drawer-plus" aria-hidden="true">+</span></summary>
               <div class="ref-body">
-                <pre class="code-block"><code data-lang="sh">boiler init [--agents | --claude | --cursor | --codex | --antigravity | --gemini]</code></pre>
+                <pre class="code-block"><code data-lang="sh">boiler init [--agents | --claude | --cursor | --codex | --antigravity | --gemini]
+boiler init --refresh</code></pre>
                 <dl class="param-list">
                   <div><dt><code>--agents</code></dt><dd>Connect every assistant that boiler finds.</dd></div>
                   <div><dt><code>--claude</code> <code>--cursor</code> <code>--codex</code> <code>--antigravity</code> <code>--gemini</code></dt><dd>Connect only this one.</dd></div>
                   <div><dt><code>--dry-run</code></dt><dd>Show the changes and make none.</dd></div>
                   <div><dt><code>--json</code></dt><dd>Print JSON.</dd></div>
+                  <div><dt><code>--refresh</code></dt><dd>Update the boiler skill files that exist, and nothing else. <code>boiler update</code> does this for you.</dd></div>
                 </dl>
                 <p class="ref-label">Example</p>
                 <pre class="code-block"><code data-lang="sh">boiler init --agents --dry-run</code></pre>
@@ -1510,18 +1512,23 @@ boiler upstream &lt;list | test name | rm name&gt;</code></pre>
               </div>
             </details>
             <details class="ref-item" id="cmd-hook">
-              <summary><code>hook</code><span class="ref-sum">Claude Code hook that sends noisy shell commands through <code>boiler exec</code></span><span class="drawer-plus" aria-hidden="true">+</span></summary>
+              <summary><code>hook</code><span class="ref-sum">Claude Code hooks: one shortens the output of noisy shell commands, one gives a tip when the agent writes an inline script</span><span class="drawer-plus" aria-hidden="true">+</span></summary>
               <div class="ref-body">
-                <pre class="code-block"><code data-lang="sh">boiler hook &lt;status | install | uninstall | rewrite&gt;</code></pre>
+                <p>Hooks of other tools stay as they are.</p>
+                <pre class="code-block"><code data-lang="sh">boiler hook &lt;status | install | uninstall | stats&gt;</code></pre>
                 <dl class="param-list">
-                  <div><dt><code>status</code></dt><dd>Say whether the hook is installed.</dd></div>
-                  <div><dt><code>install</code></dt><dd>Add the hook. With rtk present, boiler leaves the work to rtk.</dd></div>
-                  <div><dt><code>--force</code></dt><dd>With install: add it although rtk is present.</dd></div>
-                  <div><dt><code>uninstall</code></dt><dd>Remove the hook.</dd></div>
-                  <div><dt><code>rewrite</code></dt><dd>What the hook itself calls. You do not need it.</dd></div>
+                  <div><dt><code>status</code></dt><dd>Say which boiler hooks are installed, and name the other hooks for shell commands.</dd></div>
+                  <div><dt><code>install</code></dt><dd>Add the hook that sends noisy commands through <code>boiler exec</code>. It changes the command, so boiler does not add it when another tool has a hook for shell commands.</dd></div>
+                  <div><dt><code>--force</code></dt><dd>With install: add it although there is another hook.</dd></div>
+                  <div><dt><code>--tips</code></dt><dd>With install or uninstall: the hook that names the boiler call to use for an inline python3, node or perl script. It only adds a note, so it works next to every other hook. The comment <code># no-boiler</code> in a command turns the tip off.</dd></div>
+                  <div><dt><code>uninstall</code></dt><dd>Remove the boiler hooks, and no other hook.</dd></div>
+                  <div><dt><code>stats</code></dt><dd>Count inline scripts and boiler calls for each day in your Claude Code sessions.</dd></div>
+                  <div><dt><code>--since &lt;time&gt;</code></dt><dd>With stats: count only this period, for example 24h or 30d. Default: 7d.</dd></div>
+                  <div><dt><code>--json</code></dt><dd>With status and stats: print JSON.</dd></div>
+                  <div><dt><code>--settings &lt;file&gt;</code></dt><dd>Use this settings file. Default: ~/.claude/settings.json.</dd></div>
                 </dl>
                 <p class="ref-label">Example</p>
-                <pre class="code-block"><code data-lang="sh">boiler hook install</code></pre>
+                <pre class="code-block"><code data-lang="sh">boiler hook install --tips</code></pre>
               </div>
             </details>
           </div>
@@ -1643,7 +1650,7 @@ boiler docs --json</code></pre>
     <section id="helpers" class="band band-stone">
       <div class="container">
         <h2 class="band-title">Helpers that come with it.</h2>
-        <p class="band-lead">Boiler brings 198 helpers for everyday jobs, so your assistant calls one instead of writing it again. Open a topic to see what each one does. How to call them is in the <a class="prose-link" href="https://github.com/BALOTIAS/boiler/blob/main/plugin/skills/boiler/references/helpers.md" target="_blank" rel="noopener noreferrer">repository</a>.</p>
+        <p class="band-lead">Boiler brings 199 helpers for everyday jobs, so your assistant calls one instead of writing it again. Open a topic to see what each one does. How to call them is in the <a class="prose-link" href="https://github.com/BALOTIAS/boiler/blob/main/plugin/skills/boiler/references/helpers.md" target="_blank" rel="noopener noreferrer">repository</a>.</p>
         <!-- helpers:start -->
           <div class="ref-list">
             <details class="ref-item" id="helpers-1">
@@ -1714,6 +1721,7 @@ boiler docs --json</code></pre>
                   <div><dt><code>xlsx_sheets</code></dt><dd>Lists the sheets of a workbook.</dd></div>
                   <div><dt><code>xlsx_rows</code></dt><dd>Reads the rows of a sheet.</dd></div>
                   <div><dt><code>xlsx_write</code></dt><dd>Writes a new workbook.</dd></div>
+                  <div><dt><code>xlsx_write_values</code></dt><dd>Writes a new workbook with text, numbers and true or false in the cells.</dd></div>
                   <div><dt><code>docx_text</code></dt><dd>Reads the text of a Word file.</dd></div>
                   <div><dt><code>pptx_slides</code></dt><dd>Reads slides with their text and speaker notes.</dd></div>
                   <div><dt><code>pptx_text</code></dt><dd>Reads only the text of all slides.</dd></div>
@@ -2062,7 +2070,7 @@ boiler docs --json</code></pre>
           </details>
           <details name="faq">
             <summary>Can I still use Python or rtk alongside Boiler? <span class="faq-plus" aria-hidden="true">+</span></summary>
-            <div class="faq-body">Yes. When <code>rtk</code> is installed, Boiler leaves the Claude Code Bash hook to rtk and keeps compacting its own MCP output. Python scripts run through <code>uv</code> when you need PyPI packages, once uv is installed.</div>
+            <div class="faq-body">Yes. Boiler works next to <code>rtk</code> and any other Claude Code hook. It adds and removes only its own hooks. When another tool already has a hook for shell commands, Boiler leaves that work to the tool and keeps compacting its own MCP output. Python scripts run through <code>uv</code> when you need PyPI packages, once uv is installed.</div>
           </details>
           <details name="faq">
             <summary>Which AI assistants work with Boiler? <span class="faq-plus" aria-hidden="true">+</span></summary>
@@ -2070,7 +2078,7 @@ boiler docs --json</code></pre>
           </details>
           <details name="faq">
             <summary>How do I update Boiler? <span class="faq-plus" aria-hidden="true">+</span></summary>
-            <div class="faq-body">Run <code>boiler update</code>. On an interactive terminal Boiler checks for a new release at most once a day and asks <code>Update now? [Y/n]</code>; a no is remembered for 24 hours. It never asks in CI, in <code>boiler mcp</code>, <code>boiler hook</code>, or <code>boiler exec</code>, outside a terminal, or with <code>BOILER_NO_UPDATE_CHECK=1</code>. Coming from 0.1.0, or on Windows, rerun the install command instead.</div>
+            <div class="faq-body">Run <code>boiler update</code>. It also updates the Boiler skill of your connected assistants. On an interactive terminal Boiler checks for a new release at most once a day and asks <code>Update now? [Y/n]</code>; a no is remembered for 24 hours. It never asks in CI, in <code>boiler mcp</code>, <code>boiler hook</code>, or <code>boiler exec</code>, outside a terminal, or with <code>BOILER_NO_UPDATE_CHECK=1</code>. Coming from 0.1.0, or on Windows, rerun the install command instead.</div>
           </details>
           <details name="faq">
             <summary>What happens to full command logs when output is trimmed? <span class="faq-plus" aria-hidden="true">+</span></summary>

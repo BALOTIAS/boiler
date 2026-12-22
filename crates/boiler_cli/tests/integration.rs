@@ -1210,7 +1210,7 @@ fn test_cli_version_info_json_and_docs() {
     let parsed: Value = serde_json::from_slice(&info_json.stdout).unwrap();
     assert_eq!(parsed["boiler_version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(parsed["crates"].as_array().unwrap().len(), 74);
-    assert_eq!(parsed["helpers"].as_array().unwrap().len(), 198);
+    assert_eq!(parsed["helpers"].as_array().unwrap().len(), 199);
 
     let docs_all = boiler_cmd(&dir).arg("docs").output().unwrap();
     assert!(docs_all.status.success());
@@ -3968,7 +3968,7 @@ fn test_mcp_token_cuts_row_cap_and_info_query() {
         "expected compact boiler_info JSON"
     );
     let full_info: Value = serde_json::from_str(full_info_txt).unwrap();
-    assert_eq!(full_info["helpers"].as_array().unwrap().len(), 198);
+    assert_eq!(full_info["helpers"].as_array().unwrap().len(), 199);
     let filt_info_txt = resps[3]["result"]["content"][0]["text"].as_str().unwrap();
     assert!(
         filt_info_txt.contains("sqlite_open(path) -> Result<rusqlite::Connection>  // ")
@@ -4430,7 +4430,7 @@ fn test_compact_exec_gain_and_rtk_aware_hook() {
     let top = text.split("Top commands by bytes saved:").nth(1).unwrap();
     assert!(!top.contains("<eval>"), "{text}");
 
-    // 3. boiler hook install defers cleanly when rtk hook is already present, unless --force
+    // 3. boiler hook install steps back when another tool has a Bash hook, unless --force
     let settings = dir.path().join("settings.json");
     fs::write(
         &settings,
@@ -4450,7 +4450,11 @@ fn test_compact_exec_gain_and_rtk_aware_hook() {
         .output()
         .unwrap();
     assert!(defer.status.success());
-    assert!(String::from_utf8_lossy(&defer.stdout).contains("deferring Bash hook to rtk"));
+    let text = String::from_utf8_lossy(&defer.stdout);
+    assert!(
+        text.contains("`rtk hook rewrite` already handles"),
+        "{text}"
+    );
 
     let forced = boiler_cmd(&dir)
         .args([
@@ -4475,7 +4479,10 @@ fn test_compact_exec_gain_and_rtk_aware_hook() {
         .output()
         .unwrap();
     let sv: Value = serde_json::from_slice(&st.stdout).unwrap();
-    assert_eq!(sv["rtk_hooked"], true);
+    assert_eq!(
+        sv["other_bash_hooks"],
+        serde_json::json!(["rtk hook rewrite"])
+    );
     assert_eq!(sv["boiler_hooked"], true);
 
     let uninst = boiler_cmd(&dir)
@@ -7903,4 +7910,215 @@ fn test_gain_counts_calls_for_a_git_worktree() {
     let out = boiler_cmd(&dir).args(["gain"]).output().unwrap();
     let out = String::from_utf8_lossy(&out.stdout).into_owned();
     assert!(out.contains("Calls for other folders:"), "{out}");
+}
+
+#[test]
+fn test_shell_code_without_lang_changes_nothing() {
+    let dir = TempDir::new("no_lang");
+    let file = dir.path().join("a.txt");
+    fs::write(&file, "one\n").unwrap();
+    let edits = serde_json::json!([{"path": "a.txt", "old": "one", "new": "two"}]);
+    let call = |lang: Option<&str>| {
+        let mut args = serde_json::json!({"code": "cat a.txt | tr a-z A-Z", "edits": edits});
+        if let Some(lang) = lang {
+            args["lang"] = lang.into();
+        }
+        let out = mcp_calls(&dir, &[("boiler_run", args)]);
+        out[0].clone()
+    };
+    for lang in [None, Some("rust")] {
+        let res = call(lang);
+        assert_eq!(res["isError"], true);
+        let text = res["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.contains("lang=\"sh\"") && !text.contains("error["),
+            "{text}"
+        );
+        assert_eq!(fs::read_to_string(&file).unwrap(), "one\n");
+    }
+    // The same call with the lang works.
+    let res = call(Some("sh"));
+    let text = res["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("TWO"), "{text}");
+}
+
+/// The answer of `boiler hook tip` to a shell command.
+fn hook_tip(dir: &TempDir, input: &str) -> String {
+    let mut child = boiler_cmd(dir)
+        .args(["hook", "tip"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn test_tip_hook_stands_next_to_other_hooks_and_stats_count() {
+    let dir = TempDir::new("tip_hook");
+    let settings = dir.path().join("settings.json");
+    let before = serde_json::json!({"hooks": {"PreToolUse": [
+        {"matcher": "Bash", "hooks": [{"type": "command", "command": "rtk hook claude"}]},
+        {"matcher": "*", "hooks": [{"type": "command", "command": "guard.sh"}]}
+    ]}});
+    fs::write(&settings, before.to_string()).unwrap();
+    let hook = |args: &[&str]| {
+        let out = boiler_cmd(&dir)
+            .arg("hook")
+            .args(args)
+            .args(["--settings", settings.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let read =
+        || -> Value { serde_json::from_str(&fs::read_to_string(&settings).unwrap()).unwrap() };
+    // No --force is needed, because this hook changes no command.
+    assert!(hook(&["install", "--tips"]).contains("installed"));
+    let v = read();
+    let entries = v["hooks"]["PreToolUse"].as_array().unwrap();
+    assert_eq!(
+        entries[..2],
+        before["hooks"]["PreToolUse"].as_array().unwrap()[..]
+    );
+    assert!(entries[2]["hooks"][0]["command"]
+        .as_str()
+        .unwrap()
+        .ends_with(" hook tip"));
+    let status: Value = serde_json::from_str(&hook(&["status", "--json"])).unwrap();
+    assert_eq!(status["tips_hooked"], true);
+    assert_eq!(status["boiler_hooked"], false);
+    hook(&["uninstall"]);
+    assert_eq!(read(), before);
+
+    let input = r#"{"tool_name":"Bash","tool_input":{"command":"python3 -c 'print(1)'"}}"#;
+    assert!(hook_tip(&dir, input).contains("additionalContext"));
+    assert_eq!(
+        hook_tip(&dir, &input.replace("print(1)'", "print(1)' # no-boiler")),
+        ""
+    );
+    assert_eq!(hook_tip(&dir, "no json"), "");
+
+    // Sessions: a repeated call counts once, an old one does not count.
+    let sessions = dir.path().join("claude/projects/p/sub");
+    fs::create_dir_all(&sessions).unwrap();
+    let call = |id: &str, time: &str, name: &str, cmd: &str| {
+        serde_json::json!({"timestamp": time, "message": {"content": [
+            {"type": "text", "text": "x"},
+            {"type": "tool_use", "id": id, "name": name, "input": {"command": cmd}}
+        ]}})
+        .to_string()
+    };
+    let lines = [
+        call(
+            "1",
+            "2999-01-01T10:00:00.000Z",
+            "Bash",
+            "python3 -c 'print(1)'",
+        ),
+        call("2", "2999-01-01T10:00:00.000Z", "Bash", "git status"),
+        call(
+            "3",
+            "2999-01-02T10:00:00.000Z",
+            "mcp__boiler__boiler_run",
+            "",
+        ),
+        call(
+            "4",
+            "2999-01-02T10:00:00.000Z",
+            "mcp__plugin_x_boiler__boiler_mem",
+            "",
+        ),
+        call("5", "2999-01-02T10:00:00.000Z", "mcp__other__run", ""),
+        call("6", "2001-01-02T10:00:00.000Z", "Bash", "node -e '1'"),
+        call("7", "2999-01-02T10:00:00.000Z", "Bash", "node -e '1'"),
+        "{\"type\": \"tool_use\" broken".to_string(),
+    ];
+    fs::write(sessions.join("a.jsonl"), lines.join("\n")).unwrap();
+    fs::write(sessions.join("b.jsonl"), &lines[0]).unwrap();
+    let stats = |args: &[&str]| {
+        let out = boiler_cmd(&dir)
+            .env("CLAUDE_CONFIG_DIR", dir.path().join("claude"))
+            .args(["hook", "stats"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let v: Value = serde_json::from_str(&stats(&["--json"])).unwrap();
+    assert_eq!(v["files"], 2);
+    assert_eq!(v["total"]["inline_scripts"], 2, "{v}");
+    assert_eq!(v["total"]["python3"], 1);
+    assert_eq!(v["total"]["node"], 1);
+    assert_eq!(v["total"]["boiler_calls"], 2);
+    assert_eq!(v["total"]["inline_pct"], 50.0);
+    assert_eq!(v["by_day"][0]["day"], "2999-01-01");
+    assert_eq!(v["by_day"][1]["boiler_calls"], 2);
+    let text = stats(&["--since", "30d"]);
+    assert!(
+        text.contains("2999-01-02") && text.contains("total"),
+        "{text}"
+    );
+}
+
+#[test]
+fn test_init_refresh_updates_only_the_skill() {
+    let dir = TempDir::new("init_refresh");
+    let refresh = || {
+        let out = boiler_cmd(&dir)
+            .env("HOME", dir.path())
+            .args(["init", "--refresh"])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap()
+    };
+    // The installer reads "nothing to refresh" from the empty output.
+    assert_eq!(refresh(), "");
+    let skill = dir.path().join(".claude/skills/boiler/SKILL.md");
+    fs::create_dir_all(skill.parent().unwrap()).unwrap();
+    fs::write(&skill, "old").unwrap();
+    assert!(refresh().starts_with("Updated"));
+    assert!(fs::read_to_string(&skill).unwrap().contains("name: boiler"));
+    assert!(!dir.path().join(".claude.json").exists());
+    assert!(!dir.path().join(".claude/settings.json").exists());
+    assert!(!dir.path().join(".boiler").exists());
+}
+
+#[test]
+fn test_xlsx_write_with_other_cells_is_repaired() {
+    let dir = TempDir::new("xlsx_values");
+    for (code, expected) in [
+        (
+            "let rows = vec![vec![json!(\"a\"), json!(1.5)]]; xlsx_write(\"a.xlsx\", \"S\", &rows)?; println!(\"{:?}\", xlsx_rows(\"a.xlsx\", \"S\")?);",
+            "[[\"a\", \"1.5\"]]",
+        ),
+        (
+            "xlsx_write(\"b.xlsx\", \"S\", &[vec![json!(\"b\"), json!(2)]])?; println!(\"{:?}\", xlsx_rows(\"b.xlsx\", \"S\")?);",
+            "[[\"b\", \"2\"]]",
+        ),
+        (
+            "let rows = [json!([\"c\", 3])]; xlsx_write(\"c.xlsx\", \"S\", &rows)?; println!(\"{:?}\", xlsx_rows(\"c.xlsx\", \"S\")?);",
+            "[[\"c\", \"3\"]]",
+        ),
+    ] {
+        let out = mcp_calls(&dir, &[("boiler_run", serde_json::json!({"code": code}))]);
+        let text = result_text(&out[0]);
+        assert!(text.starts_with(expected), "{text}");
+        assert!(text.contains("xlsx_write_values("), "{text}");
+    }
 }

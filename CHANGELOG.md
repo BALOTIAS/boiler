@@ -6,6 +6,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- **Tip hook for inline scripts:** `boiler hook install --tips` adds a Claude Code hook. When the agent writes a `python3 -c`, `node -e`, `perl -pi` or heredoc script into a shell command, the hook adds a note that names the boiler call to use. It never changes or blocks the command, so it works next to every other hook. Scripts with packages such as pandas or Playwright get no tip, and the comment `# no-boiler` turns it off for one command.
+- **`boiler hook stats`** counts inline scripts and boiler calls for each day in your Claude Code sessions. It prints only counts.
+- **`xlsx_write_values(path, sheet, &rows)`** writes numbers, `bool`, `Option` and JSON values. A script that gives such cells to `xlsx_write` is repaired to use it. Boiler now has **199 helpers**.
+- **`boiler init --refresh`** updates the boiler skill files that exist, and nothing else.
+
+### Changed
+- **`boiler update` also updates the skill** of the connected assistants, so `boiler init --agents` is not needed again after an update. The text before is kept as `SKILL.md.old`, and a linked skill is left alone.
+- **`boiler hook install` steps back for every other hook for shell commands**, not only for rtk. `boiler hook status --json` lists them in `other_bash_hooks`, in place of the `rtk_*` fields.
+- **`boiler_run` says that `lang="sh"` is missing** when `code` is a shell script. Nothing runs and no edit is written, so the same call can be sent again.
+- The description of `boiler_run` starts with edits, and the server instructions show one call with `edits` and a shell command.
+- `sh` and `sh_lines` also take a `String`. `mutate` finds a text that a formatter split into several lines.
+
+### Fixed
+- **Hooks of other tools survive:** `boiler hook install` and `uninstall` removed a hook of the user when it was in the same group as the boiler hook, or when its command had `bl` in the path and ended with `hook rewrite`.
+- **`boiler hook rewrite` keeps `timeout`, `run_in_background` and the other fields** of the shell command that it changes.
+- **`boiler init --agents` keeps `env` and other fields** of an existing `boiler` server entry, writes configuration files in one step, and with Homebrew on Linux registers a path that stays the same after an upgrade.
+
 ## [0.3.3] - 2026-12-22
 
 ### Added

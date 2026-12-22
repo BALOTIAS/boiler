@@ -1,4 +1,4 @@
-# Boiler Prelude Reference (74 Crates, 198 Helpers), Crate Packs & Local Code Mode
+# Boiler Prelude Reference (74 Crates, 199 Helpers), Crate Packs & Local Code Mode
 
 `use boiler_prelude::*;` is injected automatically in every `boiler_run` / `boiler run` snippet (`?` and `.await` work without boilerplate). Helpers shown with `?` return `Result`: keep the `?` when calling them. Path arguments take `&str`, `String` or `PathBuf`.
 
@@ -41,7 +41,7 @@ Every bundled crate is also nameable directly by path (`regex::Regex::new(..)`, 
 ## HTTP, Office, PDF, Images, Archives, Parallelism & Crypto
 
 - `http_get(url).await?` / `http_get_json(url).await?` / `http_post_json(url, &val).await?` (or `http_get_sync(url)?` / `http_get_json_sync(url)?` / `fetch_md(url)?`) | `url_encode(s)` / `url_decode(s)?` | `http_bench(url, reqs, conc)?` / `port_open(host, port, ms)?` / `dns_lookup(host)?`
-- `xlsx_sheets(path)?` → `Vec<String>` | `xlsx_rows(path, sheet)?` → `Vec<Vec<String>>` | `xlsx_write(path, sheet, &rows)?` | `docx_text(path)?` → `String` | `pptx_slides(path)?` → `Vec<String>` (slide text, presentation order) / `pptx_notes(path)?` → `Vec<String>` (speaker notes per slide, `""` if none) / `pptx_text(path)?` (both, `--- Slide N ---` and `--- Slide N notes ---` blocks) | `pdf_pages(path)?` → `usize` | `pdf_text(path)?` → `String`
+- `xlsx_sheets(path)?` → `Vec<String>` | `xlsx_rows(path, sheet)?` → `Vec<Vec<String>>` | `xlsx_write(path, sheet, &rows)?` (text cells) | `xlsx_write_values(path, sheet, &[json!(["a", 1.5])])?` (text, numbers, `bool`, `Option`, `Value`) | `docx_text(path)?` → `String` | `pptx_slides(path)?` → `Vec<String>` (slide text, presentation order) / `pptx_notes(path)?` → `Vec<String>` (speaker notes per slide, `""` if none) / `pptx_text(path)?` (both, `--- Slide N ---` and `--- Slide N notes ---` blocks) | `pdf_pages(path)?` → `usize` | `pdf_text(path)?` → `String`
 - `img_info(path)?` → `(u32, u32, String)` (`w, h, fmt`) | `img_resize(src, dst, w, h)?` | `img_convert(src, dst)?` | `img_diff(a, b, fuzz)?` → `u64` changed pixels (`fuzz` 0-255 per color value; other sizes count too) | `img_tile(&[paths], columns, dst)?` → `(w, h)` of the joined grid image | `md_to_html(md)` → `String` | `fuzzy_score(a, b)` → `f64`
 - `qr_svg(data)?` / `qr_text(data)?` | `cron_next(expr, n)?` | `parse_tz("Europe/Berlin")?` | `ip_in_cidr(ip, cidr)?` | `humantime` | `jwt_decode(tok)?` | `x509_inspect_pem(pem)?` | `format_table(&hdrs, &rows)` / `print_table(&hdrs, &rows)`
 - `local_llm(prompt)?` / `local_llm_with(url, model, system, prompt)?` / `local_llm_opts(url, model, system, prompt, &opts)?` (uses `BOILER_LOCAL_LLM_URL` / `BOILER_LOCAL_LLM_MODEL` / `BOILER_LOCAL_LLM_TIMEOUT_SECS` / `BOILER_LOCAL_LLM_TEMP` / `BOILER_LOCAL_LLM_NO_THINK`; `opts`: `timeout_secs`, `no_think`, `api_key`, `messages`, `temperature`, `max_tokens`, etc.)

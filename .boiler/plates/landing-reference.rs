@@ -170,6 +170,7 @@ xml_texts | Takes the text out of all XML elements with a given name.
 xlsx_sheets | Lists the sheets of a workbook.
 xlsx_rows | Reads the rows of a sheet.
 xlsx_write | Writes a new workbook.
+xlsx_write_values | Writes a new workbook with text, numbers and true or false in the cells.
 docx_text | Reads the text of a Word file.
 pptx_slides | Reads slides with their text and speaker notes.
 pptx_text | Reads only the text of all slides.

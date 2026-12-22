@@ -134,6 +134,7 @@ pub const BUNDLED_HELPERS: &[&str] = &[
     "xlsx_sheets",
     "xlsx_rows",
     "xlsx_write",
+    "xlsx_write_values",
     "docx_text",
     "img_info",
     "img_resize",
@@ -334,7 +335,7 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
         category: "File, Repo & Mmap",
         name: "walk_repo",
         signature: "walk_repo(dir, exts: &[&str]) -> Vec<PathBuf>",
-        summary: "Walk a repository respecting .gitignore and hidden rules.",
+        summary: "Walk a repository respecting .gitignore and hidden rules. Returns paths, not text: p.display() prints one, p.to_string_lossy() is its text.",
         example: r#"let rs = walk_repo(".", &[".rs"]);"#,
     },
     DocEntry {
@@ -361,7 +362,7 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
     DocEntry {
         category: "File, Repo & Mmap",
         name: "sh",
-        signature: "sh(cmd) -> Result<String>",
+        signature: "sh(cmd: &str or String) -> Result<String>",
         summary: "Run a shell command via `sh -c` and return trimmed stdout. A pipe hides the failure of its first command: use sh_strict or checks for that. It can wait as long as the run's timeout_secs (default 30), so raise timeout_secs for a slow command. The error has the exit status and the last 20 output lines. For the output and the exit code of a command that can fail, use cmd_status(\"sh\", &[\"-c\", cmd]).",
         example: r#"let branch = sh("git branch --show-current")?;"#,
     },
@@ -817,8 +818,15 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
         category: "Office, PDF & Docs",
         name: "xlsx_write",
         signature: "xlsx_write(path, sheet, &[Vec<String>]) -> Result<()>",
-        summary: "Write rows to a .xlsx workbook with autofit columns via rust_xlsxwriter.",
+        summary: "Write rows of text to a .xlsx workbook with autofit columns via rust_xlsxwriter. For numbers and JSON values use xlsx_write_values.",
         example: r#"xlsx_write("out.xlsx", "Data", &rows)?;"#,
+    },
+    DocEntry {
+        category: "Office, PDF & Docs",
+        name: "xlsx_write_values",
+        signature: "xlsx_write_values(path, sheet, &rows) -> Result<()>",
+        summary: "Write rows of any cell type to a .xlsx workbook: text, numbers, bool, Option or Value, as Vec, array or json!([...]). A cell keeps its type, null is an empty cell, and an integer too long for Excel is written as text.",
+        example: r#"xlsx_write_values("out.xlsx", "Data", &[json!(["name", "total"]), json!(["Ada", 12.5])])?;"#,
     },
     DocEntry {
         category: "Office, PDF & Docs",
@@ -1084,7 +1092,7 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
         category: "File, Repo & Mmap",
         name: "mutate",
         signature: "mutate(cmd, &[(path, from, to)]) -> Result<()>",
-        summary: "Show that a test notices a change: apply each edit alone (from must match exactly once), run cmd, restore the file. Prints caught when cmd fails and MISSED when it still passes; an edit that was missed is an error. cmd must pass before any edit. Files are restored also after a panic or a timeout. cmd runs once more than there are edits, so raise timeout_secs (default 30) for a slow test.",
+        summary: "Show that a test notices a change: apply each edit alone (from must match exactly once; if a formatter split the line, other white space and a trailing comma are fine), run cmd, restore the file. Prints caught when cmd fails and MISSED when it still passes; an edit that was missed is an error. cmd must pass before any edit. Files are restored also after a panic or a timeout. cmd runs once more than there are edits, so raise timeout_secs (default 30) for a slow test.",
         example: r#"mutate("vendor/bin/pest --filter Total 2>&1", &[("app/Total.php", "$a + $b", "$a - $b"), ("app/Total.php", "> 0", ">= 0")])?;"#,
     },
     DocEntry {
@@ -2055,7 +2063,7 @@ mod tests {
     #[test]
     fn test_bundled_crate_count() {
         assert_eq!(BUNDLED_CRATES.len(), 74);
-        assert_eq!(BUNDLED_HELPERS.len(), 198);
+        assert_eq!(BUNDLED_HELPERS.len(), 199);
     }
 
     #[test]

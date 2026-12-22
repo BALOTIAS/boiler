@@ -25,7 +25,7 @@ boiler/
 │   ├── plates/                # Project boilerplate tools (git-tracked)
 │   └── packs/                 # Shared companion crate packs
 ├── crates/
-│   ├── boiler_prelude/        # Pre-compiled dylib "stdlib + web dev" batteries (74 crates, 198 helpers)
+│   ├── boiler_prelude/        # Pre-compiled dylib "stdlib + web dev" batteries (74 crates, 199 helpers)
 │   ├── boiler_worker/         # Warm resident worker process + Mach-O MAP_JIT runner
 │   └── boiler_cli/            # Single CLI binary (`boiler` / `boil` / `bl`: run, mcp, setup, plate, pack, mem, exec, gain, hook, watch, edit, serve, doctor)
 ├── landing/                   # boiler.sh landing page & GitHub Pages site
@@ -47,7 +47,7 @@ boiler/
 - [x] Workspace split (`crates/boiler_prelude`, `crates/boiler_worker`, `crates/boiler_cli`) with `boiler`, `boil`, and `bl` CLI entrypoints.
 - [x] Shebang support (`#!/usr/bin/env boiler`), piped stdin (`boiler run -`), inline expressions (`-e`), and pass-through arguments (`args()`).
 - [x] Boilerplate workflow (`--save-as <name>` + `boiler plate <catalog|install|list|search|save|run|show|promote|rm>`, with `tool` alias) backed by `.boiler/plates/` and starter bundles (`starter`, `repo`, `ops`, `data`, `security`, `web`).
-- [x] Full `boiler_prelude` battery pack (**74 crates**, **198 helpers** covering Office/PDF/Word/PPTX, images, Jinja2, TOML comments, XML/HTML, JSONPath/JSON-Patch/JSON-Schema, X.509/PEM, SQLite, logs, secrets/PII, AST-light code/git queries, HTTP+TLS, crypto, Brotli/zstd/tar/zip archives, graphs, Unicode, and parallel Rayon iterators).
+- [x] Full `boiler_prelude` battery pack (**74 crates**, **199 helpers** covering Office/PDF/Word/PPTX, images, Jinja2, TOML comments, XML/HTML, JSONPath/JSON-Patch/JSON-Schema, X.509/PEM, SQLite, logs, secrets/PII, AST-light code/git queries, HTTP+TLS, crypto, Brotli/zstd/tar/zip archives, graphs, Unicode, and parallel Rayon iterators).
 
 ### Phase 2 — AI Agent MCP Server (`boiler mcp`) & Skill Bundle
 - [x] Stdio JSON-RPC MCP server (`boiler mcp`) backed by warm `boiler_worker` (`boiler_run`, `boiler_mem`, `boiler_plate` / `boiler_tool`, `boiler_pack`, `boiler_upstream`, `boiler_state`, `boiler_info`, plus dynamic `boiler_user_*` plates).
@@ -57,7 +57,7 @@ boiler/
 - [x] Self-contained private toolchain installer (`boiler setup --auto`) and multi-OS release installers (`install.sh` / `install.ps1` with `SHA256SUMS.txt`).
 - [x] Safety rails (`--read-only`, `--dry-run`, `--no-net`): a source scan plus helper checks on every platform, and an OS sandbox around the script and every process it starts on macOS (Seatbelt) and Linux (Landlock + seccomp).
 - [x] Zero-compile resident SQLite (`boiler mem` / `boiler_mem --session <name>`) with `fs:`, `text:`, `lines:`, `pptx:`, `logs:`, `pdf:`, `docx:`, `env:`, `xlsx@*`, multi-query JSON reports, and `.svg` charts.
-- [x] RTK-compatible output compaction (`boiler exec`, `boiler gain`, and the `boiler hook` Bash hook, which `boiler init --agents` installs unless rtk is present) and Local Code Mode (`boiler upstream` + `mcp_call`).
+- [x] RTK-compatible output compaction (`boiler exec`, `boiler gain`, and the `boiler hook` Bash hook, which `boiler init --agents` installs unless another tool has a hook for shell commands) and Local Code Mode (`boiler upstream` + `mcp_call`).
 
 ## Next / Future Exploration
 - [ ] **OS-enforced safety rails on Windows:** to match the macOS and Linux sandboxes.

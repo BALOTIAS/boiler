@@ -4,6 +4,7 @@ mod docs;
 mod edits;
 mod heal;
 mod hook;
+mod inline;
 mod mcp;
 mod packs;
 #[cfg(target_os = "linux")]
@@ -2719,11 +2720,16 @@ fn cmd_init(args: &[String]) -> Result<()> {
     if !args.is_empty() {
         let mut agents_mode = false;
         let mut dry_run = false;
+        let mut refresh = false;
         let mut as_json = false;
         let mut targets: Vec<String> = Vec::new();
         for a in args {
             match a.as_str() {
                 "--agents" => agents_mode = true,
+                "--refresh" => {
+                    agents_mode = true;
+                    refresh = true;
+                }
                 "--claude" => {
                     agents_mode = true;
                     targets.push("claude".to_string());
@@ -2753,7 +2759,7 @@ fn cmd_init(args: &[String]) -> Result<()> {
                     as_json = true;
                 }
                 other => bail!(
-                    "Unknown argument for `boiler init`: {other}. Expected no args or --agents [--claude|--cursor|--codex|--antigravity|--gemini] [--dry-run] [--json]"
+                    "Unknown argument for `boiler init`: {other}. Expected no args or --agents [--claude|--cursor|--codex|--antigravity|--gemini] [--dry-run] [--json], or --refresh"
                 ),
             }
         }
@@ -2761,7 +2767,13 @@ fn cmd_init(args: &[String]) -> Result<()> {
             let home = env::var("HOME")
                 .or_else(|_| env::var("USERPROFILE"))
                 .context("HOME/USERPROFILE environment variable not set")?;
-            let boiler_bin = env::current_exe().unwrap_or_else(|_| PathBuf::from("boiler"));
+            if refresh {
+                for line in hook::refresh_skills(Path::new(&home)) {
+                    println!("{line}");
+                }
+                return Ok(());
+            }
+            let boiler_bin = hook::registered_exe();
             let report = hook::init_agents_in(Path::new(&home), &boiler_bin, &targets, dry_run)?;
             if as_json {
                 println!("{}", serde_json::to_string_pretty(&report)?);

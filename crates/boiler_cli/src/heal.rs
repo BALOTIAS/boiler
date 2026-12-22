@@ -131,6 +131,28 @@ pub fn collect_heuristic_fixes(
                     }
                 }
             }
+            // `xlsx_write` with numbers or JSON values: `xlsx_write_values` takes every cell type.
+            "E0308"
+                if diag_text(&val).contains("Vec<String>")
+                    || diag_text(&val).contains("found `Value`") =>
+            {
+                let spans = val["spans"].as_array().into_iter().flatten();
+                for (start, _) in spans
+                    .filter(|sp| sp["is_primary"] == true)
+                    .filter_map(|sp| span_in_snippet(sp, target_file, current_code))
+                {
+                    let before = &current_code[..start];
+                    let call = before.rfind("xlsx_write(");
+                    if let Some(at) = call.filter(|at| !before[*at..].contains(';')) {
+                        let end = at + "xlsx_write".len();
+                        fixes.push(FixSpan {
+                            byte_start: end,
+                            byte_end: end,
+                            replacement: "_values".to_string(),
+                        });
+                    }
+                }
+            }
             "E0308" => {
                 // `Err(format!(..))` / `Err("..")` where the snippet error type is expected.
                 for (start, end) in string_as_error_spans(&val, target_file, current_code) {
@@ -758,19 +780,18 @@ fn string_as_error_spans(val: &Value, target_file: &str, code: &str) -> Vec<(usi
         {
             continue;
         }
-        let mut cur = sp;
-        loop {
-            if span_matches_target(cur, target_file) {
-                out.extend(span_valid_range(cur, code).filter(|(s, e)| s < e));
-                break;
-            }
-            match cur.get("expansion").and_then(|e| e.get("span")) {
-                Some(next) => cur = next,
-                None => break,
-            }
-        }
+        out.extend(span_in_snippet(sp, target_file, code));
     }
     out
+}
+
+/// Where a span is in the snippet: for a span inside a macro, the call of that macro.
+fn span_in_snippet(sp: &Value, target_file: &str, code: &str) -> Option<(usize, usize)> {
+    let mut cur = sp;
+    while !span_matches_target(cur, target_file) {
+        cur = cur.get("expansion")?.get("span")?;
+    }
+    span_valid_range(cur, code).filter(|(s, e)| s < e)
 }
 
 fn diag_or_span_contains(val: &Value, sp: &Value, needle: &str) -> bool {

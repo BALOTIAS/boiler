@@ -75,7 +75,7 @@ fn tools_schema_with_dynamic(dynamic: &[ToolMeta]) -> Value {
         json!({
             "name": "boiler_run",
             "_meta": { "anthropic/alwaysLoad": true },
-            "description": "Run Rust (or `lang`) script instead of python3/node/bash; prelude in scope, fn main optional.",
+            "description": "Edit many files, then test or commit, in one call. Also runs scripts instead of python3/node/bash: Rust (prelude in scope, fn main optional) or `lang`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -617,7 +617,7 @@ fn call_folder(code: &str, args: &Value) -> Option<PathBuf> {
 /// A note for a script that does by hand what boiler has. Each entry was seen often in real
 /// sessions, where the helper was then asked for although it exists. Only the first match counts,
 /// so the note stays one line.
-fn habit_tip(code: &str) -> Option<String> {
+pub fn habit_tip(code: &str) -> Option<&'static str> {
     const TIPS: &[(&str, &str)] = &[
         (
             r"\bgit show [^\s|;&]*:",
@@ -642,7 +642,7 @@ fn habit_tip(code: &str) -> Option<String> {
     ];
     let hit = |pattern: &str| regex::Regex::new(pattern).is_ok_and(|re| re.is_match(code));
     let (_, tip) = TIPS.iter().find(|(pattern, _)| hit(pattern))?;
-    Some(format!("[boiler tip: {tip}]"))
+    Some(tip)
 }
 
 /// A note for a script that writes a helper again which a pack or an earlier successful script of
@@ -695,7 +695,36 @@ fn repeat_edits_note(id: &str, failed: &[usize]) -> String {
     )
 }
 
+/// True when a script can only be shell code: its first command is a program with an argument, a
+/// variable or a shell keyword, in a form that Rust does not have.
+fn looks_like_shell(code: &str) -> bool {
+    static FIRST: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let first = FIRST.get_or_init(|| {
+        regex::Regex::new(
+            r#"^(?:set -[a-z]|(?:cd|git|gh|npm|npx|pnpm|yarn|bun|node|python3?|uv|pip3?|php|composer|cargo|go|make|docker|kubectl|ls|cat|head|tail|grep|rg|find|sed|awk|jq|curl|wget|echo|printf|export|source|mkdir|rm|cp|mv|touch|chmod|bash|sh|zsh|time|sleep|which|test|brew|ssh|boiler)[ \t]+(?:-{1,2}[A-Za-z]|[\w./~"'$@])|[A-Za-z_]\w*=[^=]|for \w+ in [^{]*;\s*do\b|(?:if|while) (?:\[|!? ?\w+ .*;\s*(?:then|do)\b))"#,
+        )
+        .expect("a fixed pattern")
+    });
+    let mut lines = code.lines().map(str::trim);
+    match lines.find(|l| {
+        !l.is_empty() && (!l.starts_with('#') || l.starts_with("#!/") || l.starts_with("#["))
+    }) {
+        Some(l) if l.starts_with("#!") => l.ends_with("sh") || l.contains("sh "),
+        Some(l) => first.is_match(l),
+        None => false,
+    }
+}
+
 fn handle_boiler_run(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Value, bool) {
+    let kept_lang = || run_store::load_lang(args["run_id"].as_str()?.trim());
+    let lang = args["lang"].as_str().map(str::to_string).or_else(kept_lang);
+    // Before the edits, so that the same call can be sent again.
+    if lang.is_none_or(|l| l.trim().eq_ignore_ascii_case("rust"))
+        && args["code"].as_str().is_some_and(looks_like_shell)
+    {
+        let text = "This is a shell script, and `boiler_run` reads `code` as Rust by default. Send the same call with lang=\"sh\". Nothing ran and no file was changed.";
+        return (tool_text_result(text.to_string(), true), false);
+    }
     let flag = |k: &str| args.get(k).and_then(|v| v.as_bool()) == Some(true);
     let mut edits = match args.get("edits") {
         Some(Value::Array(edits)) => edits.clone(),
@@ -1049,7 +1078,7 @@ fn run_script(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Value, boo
                     text.push_str("\n[boiler note: exit 141 means that a reader such as `head` closed the pipe before the command in front of it was done. The output of that pipe is complete; with `set -e` the script stops there.]");
                 }
                 if let Some(tip) = habit_tip(&code) {
-                    text.push_str(&format!("\n{tip}"));
+                    text.push_str(&format!("\n[boiler tip: {tip}]"));
                 }
                 return (tool_text_result(text, res.exit_code != 0), false);
             }
@@ -1183,7 +1212,7 @@ fn run_script(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Value, boo
                 run_store::mark_ok(id);
             }
             if let Some(tip) = habit_tip(&code) {
-                text.push_str(&format!("\n{tip}"));
+                text.push_str(&format!("\n[boiler tip: {tip}]"));
             }
             if let Some(name) = &saved_name {
                 text.push_str(&format!("\n{}", crate::tools::rerun_hint(name)));
@@ -2077,8 +2106,9 @@ fn handle_dynamic_tool(
 
 /// Injected into the client's system prompt via the `initialize` result.
 const MCP_INSTRUCTIONS: &str = "Use boiler over python3/node/bash scripts for files, audits, edits, configs, logs, stats. Python (`lang=\"python\"`) only for PyPI/ML; shell: `lang=\"sh\"`.\n\
+Edit and test in one call: `boiler_run(edits=[{path,old,new}], lang=\"sh\", code=\"npm test\")`; also `edit_blocks`.\n\
 Look first: `boiler_mem(action=\"inspect\", path=\"f\")` (files/repo), `action=\"load\"` (columns). Never guess columns; boiler output is authoritative.\n\
-`boiler_run`: Rust statements (`fn main` optional); json!, Value, Regex, Result, anyhow!, bail!, maps/sets, Serde, Itertools, rayon, bundled crates in scope. Helpers (&str|PathBuf): read(p)?, read_symbol(p,n)?, repo_overview(d)?, write(p,s)?, append(p,s)?, write_json(p,&v)?, glob_files(\"src/**/*.rs\")?, walk_repo(d,&[\".rs\"]), json_file(p)?, jsonl_file(p)?, yaml_to_json(&s)?, toml_file(p)?, toml_set(&mut doc,k,v,None)?, v.str_at/i64_at/f64_at/arr_at, regex_cached(p)?, counter(it), percentile(&xs,99.0), xlsx_rows(p,s)?, xlsx_write(p,s,&rows)?, pdf_text(p)?, git_show(rev,p)?, stage_hunks(p,re)?, json_diff(&a,&b), diff_dirs(a,b)?, img_diff(a,b,fuzz)?, around(p,re,80,200,5)? (minified files), render_template(t,&ctx)?, sh(c)?, checks(&[c])?. Edits: `edits`/`edit_blocks` change files first, then `code` runs in the same call, also in sh (test, commit). Patch via `run_id`; save via `save_as`. Search `boiler_info(query=...)` before you write a helper.\n\
+`boiler_run`: Rust statements (`fn main` optional); json!, Value, Regex, Result, anyhow!, bail!, maps/sets, Serde, Itertools, rayon, bundled crates in scope. Helpers (&str|PathBuf): read(p)?, read_symbol(p,n)?, repo_overview(d)?, write(p,s)?, append(p,s)?, write_json(p,&v)?, glob_files(\"src/**/*.rs\")?, walk_repo(d,&[\".rs\"]) (both Vec<PathBuf>), json_file(p)?, jsonl_file(p)?, yaml_to_json(&s)?, toml_file(p)?, toml_set(&mut doc,k,v,None)?, v.str_at/i64_at/f64_at/arr_at, regex_cached(p)?, counter(it), percentile(&xs,99.0), xlsx_rows(p,s)?, xlsx_write(p,s,&rows)?, pdf_text(p)?, git_show(rev,p)?, stage_hunks(p,re)?, json_diff(&a,&b), diff_dirs(a,b)?, img_diff(a,b,fuzz)?, around(p,re,80,200,5)? (minified files), render_template(t,&ctx)?, sh(c)?, checks(&[c])?. Patch via `run_id`; save via `save_as`. Search `boiler_info(query=...)` before you write a helper.\n\
 `boiler_mem(action=\"sql\")`: jsonl/csv/tsv/json/yaml/toml(@k.p)/xlsx(@S,@*), fs:|text:|lines:|symbols:|imports:|deps: (manifests, lock files)|schema:|pdf:|docx:|logs:|env: (secrets masked)|git:log|files|blame|diff|show rev:file (`load=[{path,table}]`). In sh: `cmd | boiler mem sql - \"SELECT .. FROM stdin\"`. SQL: percentile, median, stddev, REGEXP, sha256, html_*, FTS5, ATTACH. `queries`+`out=\"r.json\"` writes reports.";
 
 fn dispatch_with_context(
@@ -2214,6 +2244,46 @@ pub fn cmd_mcp() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shell_scripts_without_lang_are_seen_and_rust_is_not() {
+        for code in [
+            "cd /tmp && ls",
+            "git status",
+            "\n# check\nnpm test 2>&1 | tail -3",
+            "#!/bin/bash\nx",
+            "#!/usr/bin/env bash\nx",
+            "set -e\ncargo test",
+            "set -euo pipefail",
+            "D=/tmp/x; ls $D",
+            "for f in *.rs; do wc -l $f; done",
+            "if [ -f x ]; then cat x; fi",
+            "echo \"hi\"",
+            "ls -la",
+        ] {
+            assert!(looks_like_shell(code), "{code}");
+        }
+        for code in [
+            "",
+            "println!(\"cd /tmp\");",
+            "let x = 5;",
+            "// git status\nlet x = 1;",
+            "#[derive(Debug)]\nstruct A;",
+            "#![allow(unused)]\nfn main() {}",
+            "sh(\"git status\")?;",
+            "for f in walk_repo(\".\", &[\".rs\"]) { println!(\"{}\", f.display()); }",
+            "for i in 0..3 { }",
+            "if x.is_empty() { }",
+            "while let Some(x) = it.next() { }",
+            "find(\"a\")",
+            "use std::fs;",
+            "echo::run()",
+            "r\"git status\".len()",
+            "import json",
+        ] {
+            assert!(!looks_like_shell(code), "{code}");
+        }
+    }
     use std::io::Cursor;
 
     #[test]

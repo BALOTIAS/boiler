@@ -24,6 +24,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **A CSV row with more values than the header loses nothing:** the rest goes to a column `_extra`, and a note names the first such row. Before, `boiler mem` and `csv_records` dropped these values without a word, and the plate `csv-clean` only counted such rows.
 - **A bad line in a JSONL file is named with its file and line number** when `boiler mem` loads it. A byte order mark at the start of a JSONL or CSV file is no longer part of the first value.
 - **Blank lines in a CSV file are no rows any more** in `boiler mem`, as in `csv_records` and in TSV files.
+- **`boiler mem` calls that start at the same time in a new session no longer fail** with "database is locked". This concerned named sessions, runs without the background worker, and every command line call on Windows.
 - **`git_show` and the other git helpers are fast in a `read_only` run on macOS:** about 5 ms per call, before 800 ms. The git wrapper of Apple looked for the real git again on each call.
 - **Programs that a Rust script starts no longer get the internal variables of the run.** `cargo test` of a program that uses boiler failed because of them.
 - **Fewer wrong tips:** no `edits` tip for a script that uses `edit_file`, and no hook tip for a node script that loads an npm package.

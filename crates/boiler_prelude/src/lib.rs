@@ -3700,13 +3700,15 @@ where
         let dir = mem_session_dir();
         fs::create_dir_all(&dir)?;
         let mut conn = sqlite_open(dir.join("mem.db")).context("failed to open session SQLite")?;
-        conn.execute_batch(
-            "PRAGMA journal_mode=WAL; PRAGMA synchronous=OFF; PRAGMA mmap_size=268435456;",
-        )?;
         // Each CLI call opens a new connection, so the session remembers its ATTACHed databases.
         let attached = dir.join("attached.json");
         let before = {
             let _lock = lock_beside(&attached);
+            // SQLite does not wait when two calls switch a new file to WAL at the same time: one
+            // of them fails with "database is locked".
+            conn.execute_batch(
+                "PRAGMA journal_mode=WAL; PRAGMA synchronous=OFF; PRAGMA mmap_size=268435456;",
+            )?;
             read_session_dbs(&attached)
         };
         let notes = reattach_session_dbs(&conn, &before);
@@ -14629,6 +14631,27 @@ RX4MzusreyKRGdvr2IN2gYCDPOgOiqp3YKkOnXV8/pya1KSGrT51fEYTdUrjJ6dr\n\
             "file:/tmp/a%3fb.sqlite?mode=ro"
         );
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_first_calls_of_a_session_can_run_at_the_same_time() {
+        let dir = std::env::temp_dir().join(format!("boiler_first_{}", std::process::id()));
+        for round in 0..100 {
+            let session = dir.join(round.to_string());
+            fs::create_dir_all(&session).unwrap();
+            let gate = std::sync::Barrier::new(4);
+            std::thread::scope(|s| {
+                for i in 0..4 {
+                    let (session, gate) = (&session, &gate);
+                    s.spawn(move || {
+                        TEST_SESSION_DIR_OVERRIDE.with(|c| *c.borrow_mut() = Some(session.clone()));
+                        gate.wait();
+                        mem_sql_exec(&format!("CREATE TABLE t{i} (a)")).unwrap();
+                    });
+                }
+            });
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 

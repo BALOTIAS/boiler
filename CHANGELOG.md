@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-23
+
 ### Added
 - **`line_refs(text, root)`** lists every `path:line` of a report, a review or a documentation page with the code that stands there now, or `None` when the file or the line does not exist.
 - **`check_quotes(&[(path, line, quote)])`** makes sure that each quote occurs exactly once in its file and on the given line, and names the right line when it does not.
@@ -15,6 +17,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **A note for numbers with a comma:** SQLite keeps `1.234,56` as text and sums only the part before the comma. The note names the columns and gives the SQL that sums them.
 
 ### Changed
+- **Scripts written for 0.3 can get other results:** a CSV file with `;` now gives several columns, blank CSV lines no longer count as rows, and a last `grep` without a match no longer fails.
 - **`boiler docs` and `boiler_info` understand everyday words:** `contact sheet` finds `img_tile`, and `compare images` finds `img_diff`. A line names the words that no entry has. A test asks 139 such questions.
 - **A last `grep` or `rg` without a match is no error any more** in a `lang="sh"` run of MCP `boiler_run`, and neither is a pipe that `head` closed early. The exit code still stands in the result. A failed command in front of `grep`, such as `npm test | grep FAIL`, stays an error.
 - **A compile error for `v.str_at("k").unwrap()` explains the fix**, and `v.str_at("k").as_str()` is repaired.

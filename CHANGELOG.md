@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-23
+
 ### Added
 - **`edits` with `dry_run` give a `run_id`.** Send this id without `dry_run`, and boiler writes the same edits and runs the code. Before, all edits had to be sent again. With a shell or Python script, such a call is no error any more: the dry run covers the edits, and the script waits.
 - **A tip names `mutate`** when a shell script copies a file, changes it for a test, and copies it back.

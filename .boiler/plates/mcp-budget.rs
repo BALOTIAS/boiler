@@ -9,10 +9,11 @@ let boiler_abs = fs::canonicalize(&boiler_bin)
 
 let payload = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}\n";
 
-fn probe_mcp(bin: &Path, cwd: &Path, payload: &str) -> Result<(usize, usize, usize, Vec<(String, usize)>)> {
+fn probe_mcp(bin: &Path, cwd: &Path, global_plates: Option<&Path>, payload: &str) -> Result<(usize, usize, usize, Vec<(String, usize)>)> {
     let mut child = ProcCommand::new(bin)
         .arg("mcp")
         .current_dir(cwd)
+        .envs(global_plates.map(|dir| ("BOILER_GLOBAL_PLATES_DIR", dir)))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -46,12 +47,13 @@ fn probe_mcp(bin: &Path, cwd: &Path, payload: &str) -> Result<(usize, usize, usi
 let tmp_dir = std::env::temp_dir().join(format!("boiler_mcp_budget_{}", std::process::id()));
 let _ = fs::remove_dir_all(&tmp_dir);
 fs::create_dir_all(&tmp_dir)?;
-let base_res = probe_mcp(&boiler_abs, &tmp_dir, payload);
+// The plates of this user are no part of boiler.
+let base_res = probe_mcp(&boiler_abs, &tmp_dir, Some(&tmp_dir), payload);
 let _ = fs::remove_dir_all(&tmp_dir);
 let (base_init, base_tools, base_total, base_breakdown) = base_res?;
 
 let ws_cwd = env::current_dir()?;
-let (ws_init, ws_tools, ws_total, ws_breakdown) = probe_mcp(&boiler_abs, &ws_cwd, payload)?;
+let (ws_init, ws_tools, ws_total, ws_breakdown) = probe_mcp(&boiler_abs, &ws_cwd, None, payload)?;
 
 const BUDGET_LIMIT: usize = 7500;
 let summary = json!({

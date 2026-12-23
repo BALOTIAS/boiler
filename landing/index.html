@@ -1478,7 +1478,7 @@ boiler init --refresh</code></pre>
             <details class="ref-item" id="cmd-mcp">
               <summary><code>mcp</code><span class="ref-sum">Start the MCP server on stdin and stdout</span><span class="drawer-plus" aria-hidden="true">+</span></summary>
               <div class="ref-body">
-                <p>Your assistant starts it for you.</p>
+                <p>Your assistant starts it for you. Several agents can use it at the same time.</p>
                 <pre class="code-block"><code data-lang="sh">boiler mcp</code></pre>
                 <p class="ref-label">Example</p>
                 <pre class="code-block"><code data-lang="sh">claude mcp add boiler -- boiler mcp</code></pre>
@@ -1578,8 +1578,9 @@ boiler upstream &lt;list | test name | rm name&gt;</code></pre>
             <details class="ref-item" id="cmd-info">
               <summary><code>info</code><span class="ref-sum">Show paths, crates, helpers, saved plates and cache sizes</span><span class="drawer-plus" aria-hidden="true">+</span></summary>
               <div class="ref-body">
-                <pre class="code-block"><code data-lang="sh">boiler info [--json]</code></pre>
+                <pre class="code-block"><code data-lang="sh">boiler info [words | --json]</code></pre>
                 <dl class="param-list">
+                  <div><dt><code>words</code></dt><dd>Search like <code>boiler docs</code>.</dd></div>
                   <div><dt><code>--json</code></dt><dd>Print JSON.</dd></div>
                 </dl>
                 <p class="ref-label">Example</p>

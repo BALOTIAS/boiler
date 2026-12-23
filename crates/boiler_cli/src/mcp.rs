@@ -19,31 +19,89 @@ use crate::upstreams::{
 use crate::worker::WarmWorker;
 use anyhow::Result;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, Weak};
 
 struct SessionBridge {
     manager: Arc<Mutex<UpstreamManager>>,
-    server: Option<BridgeServer>,
+    server: Mutex<Option<BridgeServer>>,
 }
 
+/// Idle workers that are kept for the next scripts. Each one takes some MB of memory.
+const MAX_FREE_WORKERS: usize = 4;
+
+/// What the calls of one client share. The calls run at the same time, each in its own thread,
+/// because several agents can use one client.
 struct SessionContext {
     bridge: SessionBridge,
-    worker: WarmWorker,
-    runs: std::collections::HashMap<String, String>,
-    next_run_id: u64,
+    /// Runs `boiler_mem` and the scripts with `mem_` helpers, one at a time: their tables and
+    /// values are in the memory of this process.
+    mem_worker: Mutex<WarmWorker>,
+    /// Closes when the last call that waits for `mem_worker` is done.
+    mem_queue: Mutex<mpsc::Receiver<()>>,
+    /// Workers for all other Rust scripts, those that are free now.
+    free_workers: Mutex<Vec<WarmWorker>>,
+    runs: Mutex<HashMap<String, String>>,
 }
 
 impl SessionContext {
     fn new() -> Self {
         Self {
             bridge: SessionBridge::new(),
-            worker: WarmWorker::new(),
-            runs: std::collections::HashMap::new(),
-            next_run_id: 0,
+            mem_worker: Mutex::new(WarmWorker::new()),
+            mem_queue: Mutex::new(mpsc::channel().1),
+            free_workers: Mutex::default(),
+            runs: Mutex::default(),
         }
+    }
+}
+
+/// A call that panicked must not stop the others.
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// One call, in its thread.
+struct Call<'a> {
+    session: &'a SessionContext,
+    /// The server reads the next message when this is gone. Before that, a call applies its edits,
+    /// takes its run id and its place in the queue, all in the order of the calls. What can take
+    /// long comes after it, next to the other calls.
+    turn: Option<mpsc::Sender<()>>,
+}
+
+impl Call<'_> {
+    fn let_next_start(&mut self) {
+        self.turn = None;
+    }
+
+    /// Call `f` with a worker that no other call uses.
+    fn with_free_worker<T>(&mut self, f: impl FnOnce(&mut WarmWorker) -> T) -> T {
+        self.let_next_start();
+        let free = lock(&self.session.free_workers).pop();
+        let mut worker = free.unwrap_or_default();
+        let res = f(&mut worker);
+        let mut free = lock(&self.session.free_workers);
+        if free.len() < MAX_FREE_WORKERS {
+            free.push(worker);
+        }
+        res
+    }
+
+    /// Call `f` with the worker that has the memory of the session, after all earlier calls that
+    /// need it.
+    fn with_mem_worker<T>(&mut self, f: impl FnOnce(&mut WarmWorker) -> T) -> T {
+        let (done, next) = mpsc::channel::<()>();
+        let before = std::mem::replace(&mut *lock(&self.session.mem_queue), next);
+        self.let_next_start();
+        // Nothing is sent: this ends when the call before drops its `done`.
+        let _ = before.recv();
+        let res = f(&mut lock(&self.session.mem_worker));
+        drop(done);
+        res
     }
 }
 
@@ -51,18 +109,19 @@ impl SessionBridge {
     fn new() -> Self {
         Self {
             manager: Arc::new(Mutex::new(UpstreamManager::from_env())),
-            server: None,
+            server: Mutex::default(),
         }
     }
 
-    fn mint_run_guard(&mut self) -> Option<RunBridgeGuard> {
+    fn mint_run_guard(&self) -> Option<RunBridgeGuard> {
         if !has_configured_upstreams() {
             return None;
         }
-        if self.server.is_none() {
-            self.server = BridgeServer::start(Arc::clone(&self.manager)).ok();
+        let mut server = lock(&self.server);
+        if server.is_none() {
+            *server = BridgeServer::start(Arc::clone(&self.manager)).ok();
         }
-        self.server
+        server
             .as_ref()
             .map(|s| s.mint_run_env(DEFAULT_MAX_CALLS_PER_RUN))
     }
@@ -616,8 +675,9 @@ fn call_folder(code: &str, args: &Value) -> Option<PathBuf> {
 
 /// A note for a script that does by hand what boiler has. Each entry was seen often in real
 /// sessions, where the helper was then asked for although it exists. Only the first match counts,
-/// so the note stays one line.
-pub fn habit_tip(code: &str) -> Option<&'static str> {
+/// so the note stays one line. `has_edits`: the call itself had `edits`.
+pub fn habit_tip(code: &str, has_edits: bool) -> Option<&'static str> {
+    const MUTATE: &str = "`mutate(cmd, &[(path, old, new)])?` in a Rust run changes a file, runs the test, says whether it fails, and always puts the file back";
     const TIPS: &[(&str, &str)] = &[
         (
             r"\bgit show [^\s|;&]*:",
@@ -641,12 +701,24 @@ pub fn habit_tip(code: &str) -> Option<&'static str> {
         ),
     ];
     // A script with `edit_file` does the same in its own run.
-    let edits_itself = code.contains("edit_file(");
+    let edits_itself = has_edits || code.contains("edit_file(");
     let hit = |pattern: &str| regex::Regex::new(pattern).is_ok_and(|re| re.is_match(code));
-    let (_, tip) = TIPS
-        .iter()
-        .find(|(pattern, tip)| hit(pattern) && !(edits_itself && tip.starts_with("`edits`")))?;
-    Some(tip)
+    let (_, tip) = TIPS.iter().find(|(pattern, _)| hit(pattern))?;
+    match tip.starts_with("`edits`") {
+        true if restores_a_copy(code) => Some(MUTATE),
+        true if edits_itself => None,
+        _ => Some(tip),
+    }
+}
+
+/// True for a script that copies a file and later copies it back.
+fn restores_a_copy(code: &str) -> bool {
+    let copy = r#"\b(?:cp|mv)(?: -\w+)* +("[^"]+"|[^\s;&|]+) +("[^"]+"|[^\s;&|]+)"#;
+    regex::Regex::new(copy).is_ok_and(|re| {
+        let copies: Vec<_> = re.captures_iter(code).map(|c| c.extract().1).collect();
+        let is_undone = |(i, [from, to]): (usize, &[&str; 2])| copies[i..].contains(&[*to, *from]);
+        copies.iter().enumerate().any(is_undone)
+    })
 }
 
 /// A note for a script that writes a helper again which a pack or an earlier successful script of
@@ -719,7 +791,7 @@ fn looks_like_shell(code: &str) -> bool {
     }
 }
 
-fn handle_boiler_run(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Value, bool) {
+fn handle_boiler_run(args: &Value, ctx: Option<&mut Call>) -> (Value, bool) {
     let kept_lang = || run_store::load_lang(args["run_id"].as_str()?.trim());
     let lang = args["lang"].as_str().map(str::to_string).or_else(kept_lang);
     // Before the edits, so that the same call can be sent again.
@@ -750,8 +822,9 @@ fn handle_boiler_run(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Val
     let run_id = str_arg("run_id");
     let kept = run_id.and_then(|id| Some((id, run_store::load_edits(id)?)));
     if let Some((id, (mut all, failed))) = kept {
-        // All edits again is fine too.
-        if edits.len() != all.len() {
+        // All edits again is fine too, and other ones after a dry run.
+        let replaced = failed.is_empty() && !edits.is_empty();
+        if edits.len() != all.len() && !replaced {
             if edits.len() != failed.len() {
                 let text = format!(
                     "{} edits are missing, so nothing ran and no file was changed.\n{}",
@@ -773,17 +846,19 @@ fn handle_boiler_run(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Val
         let text = "`edits` writes files, so it does not work with read_only".to_string();
         return (tool_text_result(text, true), false);
     }
-    let note = match apply_file_edits(&edits, flag("dry_run")) {
+    let in_session = ctx.is_some();
+    let id_to_keep = || {
+        run_id.map(str::to_string).or_else(|| {
+            let code = str_arg("code").unwrap_or("");
+            let n = in_session.then(|| run_store::alloc(code)).flatten()?;
+            Some(format!("r{n}"))
+        })
+    };
+    let mut note = match apply_file_edits(&edits, flag("dry_run")) {
         Ok(note) => note,
         Err(e) => {
             let mut text = e.text;
-            let id = run_id.map(str::to_string).or_else(|| {
-                let c = ctx.as_deref_mut()?;
-                let code = str_arg("code").unwrap_or("");
-                c.next_run_id = run_store::alloc(code)?;
-                Some(format!("r{}", c.next_run_id))
-            });
-            if let Some(id) = id.filter(|_| !e.failed.is_empty()) {
+            if let Some(id) = id_to_keep().filter(|_| !e.failed.is_empty()) {
                 if let (Some(id), Some(code)) = (run_id, str_arg("code")) {
                     run_store::save(id, code);
                 }
@@ -797,16 +872,27 @@ fn handle_boiler_run(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Val
             return (tool_text_result(text, true), false);
         }
     };
-    if let Some(id) = run_id.filter(|_| !flag("dry_run")) {
+    // A kept call without code has an empty script.
+    let is_empty = |id| run_store::load(id).is_some_and(|c| c.trim().is_empty());
+    let no_code = str_arg("code").is_none() && run_id.is_none_or(is_empty);
+    let mut kept_args = None;
+    if flag("dry_run") {
+        let kept = id_to_keep().filter(|id| run_store::save_edits(id, &edits, &[]).is_some());
+        if let Some(id) = kept {
+            let then = if no_code { "" } else { " and run the code" };
+            note.push_str(&format!(
+                "\n[boiler run_id={id}] Nothing is written yet. Send run_id=\"{id}\" without dry_run to write these edits{then}."
+            ));
+            let args = kept_args.insert(args.clone());
+            args["run_id"] = Value::String(id);
+        }
+    } else if let Some(id) = run_id {
         run_store::remove_edits(id);
     }
-    // A kept call without code has an empty script.
-    let no_code =
-        || run_id.is_none_or(|id| run_store::load(id).is_some_and(|c| c.trim().is_empty()));
-    if str_arg("code").is_none() && no_code() {
+    if no_code {
         return (tool_text_result(note, false), false);
     }
-    let (mut res, changed) = run_script(args, ctx);
+    let (mut res, changed) = run_script(kept_args.as_ref().unwrap_or(args), ctx);
     let text = res["content"][0]["text"].as_str().unwrap_or("");
     let hint = if res["isError"] == true && !flag("dry_run") {
         " The edits are written, only the code failed. Run it again with run_id, without the edits."
@@ -817,7 +903,8 @@ fn handle_boiler_run(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Val
     (res, changed)
 }
 
-fn run_script(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Value, bool) {
+fn run_script(args: &Value, ctx: Option<&mut Call>) -> (Value, bool) {
+    let session = ctx.as_ref().map(|c| c.session);
     let explicit_code = args.get("code").and_then(|v| v.as_str());
     let req_run_id = args
         .get("run_id")
@@ -825,19 +912,20 @@ fn run_script(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Value, boo
         .map(str::trim)
         .filter(|s| !s.is_empty());
     let patches = args.get("patch").and_then(|v| v.as_array());
+    let has_edits = ["edits", "edit_blocks"].iter().any(|k| !args[*k].is_null());
 
     let (code, active_run_id) = match (req_run_id, explicit_code) {
         (Some(rid), code_opt) => {
             let base = if let Some(c) = code_opt {
                 c.to_string()
             } else if let Some(saved) =
-                run_store::load(rid).or_else(|| ctx.as_ref().and_then(|c| c.runs.get(rid).cloned()))
+                run_store::load(rid).or_else(|| lock(&session?.runs).get(rid).cloned())
             {
                 saved
             } else {
                 let mut ids: Vec<u64> = run_store::ids();
-                if let Some(c) = ctx.as_ref() {
-                    ids.extend(c.runs.keys().filter_map(|k| run_store::num(k)));
+                if let Some(s) = session {
+                    ids.extend(lock(&s.runs).keys().filter_map(|k| run_store::num(k)));
                 }
                 ids.sort_unstable();
                 ids.dedup();
@@ -875,9 +963,9 @@ fn run_script(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Value, boo
             } else {
                 base
             };
-            if let Some(c) = ctx.as_deref_mut() {
+            if let Some(s) = session {
                 run_store::save(rid, &patched);
-                c.runs.insert(rid.to_string(), patched.clone());
+                lock(&s.runs).insert(rid.to_string(), patched.clone());
             }
             (patched, Some(rid.to_string()))
         }
@@ -889,15 +977,17 @@ fn run_script(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Value, boo
                     Err(e) => return (tool_text_result(e, true), false),
                 }
             }
-            let rid = if let Some(c) = ctx.as_deref_mut() {
+            let rid = session.map(|s| {
+                let mut runs = lock(&s.runs);
                 // Disk first, so the id outlives this server; memory only if the cache is not writable.
-                c.next_run_id = run_store::alloc(&src).unwrap_or(c.next_run_id + 1);
-                let id = format!("r{}", c.next_run_id);
-                c.runs.insert(id.clone(), src.clone());
-                Some(id)
-            } else {
-                None
-            };
+                let n = run_store::alloc(&src).unwrap_or_else(|| {
+                    let last = runs.keys().filter_map(|k| run_store::num(k)).max();
+                    last.unwrap_or(0) + 1
+                });
+                let id = format!("r{n}");
+                runs.insert(id.clone(), src.clone());
+                id
+            });
             (src, rid)
         }
         (None, None) => {
@@ -1004,13 +1094,20 @@ fn run_script(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Value, boo
                 "save_as is not supported for {name} runs: nothing was run or saved. Save a Rust plate that calls {helper}, or drop save_as"
             ));
         }
-        if ["read_only", "no_net", "dry_run"]
-            .iter()
-            .any(|k| args.get(*k).and_then(|v| v.as_bool()) == Some(true))
-        {
+        let is_on = |k: &str| args[k] == true;
+        let kept_edits = active_run_id.as_deref().and_then(run_store::load_edits);
+        if is_on("dry_run") && kept_edits.is_some() {
+            let text =
+                format!("The script did not run: for {name}, `dry_run` covers only the edits.");
+            return (tool_text_result(text, false), false);
+        }
+        if ["read_only", "no_net", "dry_run"].into_iter().any(is_on) {
             return err_result(format!(
                 "read_only, no_net and dry_run are not supported for {name} runs, only for Rust. The script did not run. Send it again without them"
             ));
+        }
+        if let Some(c) = ctx {
+            c.let_next_start();
         }
         let res = if lang == "sh" {
             run_shell_snippet(&code, &pass_args, timeout_secs, capture_limit, stdin_data)
@@ -1081,7 +1178,7 @@ fn run_script(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Value, boo
                 if lang == "sh" && res.exit_code == 141 {
                     text.push_str("\n[boiler note: exit 141 means that a reader such as `head` closed the pipe before the command in front of it was done. The output of that pipe is complete; with `set -e` the script stops there.]");
                 }
-                if let Some(tip) = habit_tip(&code) {
+                if let Some(tip) = habit_tip(&code, has_edits) {
                     text.push_str(&format!("\n[boiler tip: {tip}]"));
                 }
                 return (
@@ -1113,11 +1210,8 @@ fn run_script(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Value, boo
         .get("dry_run")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
-    let (bridge_opt, worker_opt) = match ctx {
-        Some(c) => (Some(&mut c.bridge), Some(&mut c.worker)),
-        None => (None, None),
-    };
-    let _guard = bridge_opt.and_then(SessionBridge::mint_run_guard);
+    let uses_mem = crate::packs::uses_mem(&packs, &code);
+    let _guard = session.and_then(|s| s.bridge.mint_run_guard());
     let extra_env = _guard.as_ref().map(|g| g.env_vars()).unwrap_or_default();
 
     let saved_name = save_as.clone();
@@ -1146,8 +1240,9 @@ fn run_script(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Value, boo
         dry_run,
     };
 
-    let res = match worker_opt {
-        Some(worker) => run_snippet_warm(opts, worker),
+    let res = match ctx {
+        Some(c) if uses_mem => c.with_mem_worker(|w| run_snippet_warm(opts, w)),
+        Some(c) => c.with_free_worker(|w| run_snippet_warm(opts, w)),
         None => run_snippet(opts),
     };
     match res {
@@ -1218,7 +1313,7 @@ fn run_script(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Value, boo
                 }
                 run_store::mark_ok(id);
             }
-            if let Some(tip) = habit_tip(&code) {
+            if let Some(tip) = habit_tip(&code, has_edits) {
                 text.push_str(&format!("\n[boiler tip: {tip}]"));
             }
             if let Some(name) = &saved_name {
@@ -1243,7 +1338,7 @@ fn parse_optional_scope(val: Option<&Value>) -> Result<Option<ToolScope>> {
     }
 }
 
-fn handle_boiler_plate(args: &Value, bridge: Option<&mut SessionBridge>) -> (Value, bool) {
+fn handle_boiler_plate(args: &Value, bridge: Option<&SessionBridge>) -> (Value, bool) {
     let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("run");
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
 
@@ -1672,7 +1767,7 @@ fn handle_boiler_pack(args: &Value) -> Value {
     }
 }
 
-fn handle_boiler_upstream(args: &Value, bridge: Option<&mut SessionBridge>) -> Value {
+fn handle_boiler_upstream(args: &Value, bridge: Option<&SessionBridge>) -> Value {
     let action = args
         .get("action")
         .and_then(|v| v.as_str())
@@ -1685,7 +1780,7 @@ fn handle_boiler_upstream(args: &Value, bridge: Option<&mut SessionBridge>) -> V
             local_mgr
         }
     };
-    let mut mgr = mgr_arc.lock().unwrap();
+    let mut mgr = lock(&mgr_arc);
     mgr.reload_configs();
 
     match action {
@@ -1843,7 +1938,7 @@ fn collect_mem_load_specs(args: &Value) -> Vec<Value> {
     specs
 }
 
-fn handle_boiler_mem(args: &Value, ctx: Option<&mut SessionContext>) -> Value {
+fn handle_boiler_mem(args: &Value, worker: Option<&mut WarmWorker>) -> Value {
     let Some(action) = args.get("action").and_then(|v| v.as_str()) else {
         return tool_text_result("missing `action` for boiler_mem".to_string(), true);
     };
@@ -1890,10 +1985,10 @@ fn handle_boiler_mem(args: &Value, ctx: Option<&mut SessionContext>) -> Value {
         extra.insert("max_rows".to_string(), json!(max_rows));
     }
 
-    if let Some(c) = ctx {
-        if c.worker.is_available() {
+    if let Some(worker) = worker {
+        if worker.is_available() {
             let mem_start = std::time::Instant::now();
-            return match c.worker.call_mem_req_ext(
+            return match worker.call_mem_req_ext(
                 action,
                 key,
                 value,
@@ -2045,7 +2140,7 @@ fn handle_boiler_info(args: &Value) -> Value {
 fn handle_dynamic_tool(
     mcp_name: &str,
     args: &Value,
-    bridge: Option<&mut SessionBridge>,
+    bridge: Option<&SessionBridge>,
 ) -> Option<Value> {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let Some(meta) = resolve_dynamic_mcp_tool(mcp_name, &cwd) else {
@@ -2118,10 +2213,7 @@ Look first: `boiler_mem(action=\"inspect\", path=\"f\")` (files/repo), `action=\
 `boiler_run`: Rust statements (`fn main` optional); json!, Value, Regex, Result, anyhow!, bail!, maps/sets, Serde, Itertools, rayon, bundled crates in scope. Helpers (&str|PathBuf): read(p)?, read_symbol(p,n)?, repo_overview(d)?, write(p,s)?, append(p,s)?, write_json(p,&v)?, glob_files(\"src/**/*.rs\")?, walk_repo(d,&[\".rs\"]) (both Vec<PathBuf>), json_file(p)?, jsonl_file(p)?, yaml_to_json(&s)?, toml_file(p)?, toml_set(&mut doc,k,v,None)?, v.str_at/i64_at/f64_at/arr_at, regex_cached(p)?, counter(it), percentile(&xs,99.0), xlsx_rows(p,s)?, xlsx_write(p,s,&rows)?, pdf_text(p)?, git_show(rev,p)?, stage_hunks(p,re)?, json_diff(&a,&b), diff_dirs(a,b)?, img_diff(a,b,fuzz)?, around(p,re,80,200,5)? (minified files), show_lines(&[(p,from,to)])?, line_refs(text,root)? (path:line -> code), check_quotes(&[(p,line,s)]), render_template(t,&ctx)?, sh(c)?, checks(&[c])?. Patch via `run_id`; save via `save_as`. Search `boiler_info(query=...)` before you write a helper.\n\
 `boiler_mem(action=\"sql\")`: jsonl/csv/tsv/json/yaml/toml(@k.p)/xlsx(@S,@*), fs:|text:|lines:|symbols:|imports:|deps: (manifests, lock files)|schema:|pdf:|docx:|logs:|env: (secrets masked)|git:log|files|blame|diff|show rev:file (`load=[{path,table}]`). In sh: `cmd | boiler mem sql - \"SELECT .. FROM stdin\"`. SQL: percentile, median, stddev, REGEXP, sha256, html_*, FTS5, ATTACH. `queries`+`out=\"r.json\"` writes reports.";
 
-fn dispatch_with_context(
-    req: &Value,
-    mut ctx: Option<&mut SessionContext>,
-) -> (Option<Value>, bool) {
+fn dispatch_with_context(req: &Value, mut ctx: Option<&mut Call>) -> (Option<Value>, bool) {
     let id = req.get("id").cloned();
     let method = req.get("method").and_then(|m| m.as_str()).unwrap_or("");
 
@@ -2135,7 +2227,9 @@ fn dispatch_with_context(
     let resp = match method {
         "initialize" => {
             if let Some(c) = ctx {
-                c.worker.prewarm();
+                let mut worker = WarmWorker::new();
+                worker.prewarm();
+                lock(&c.session.free_workers).push(worker);
             }
             json!({
                 "jsonrpc": "2.0",
@@ -2160,26 +2254,39 @@ fn dispatch_with_context(
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
             let folder = call_folder("", &args);
             crate::compact::set_gain_folder(folder.as_deref());
+            let bridge = ctx.as_ref().map(|c| &c.session.bridge);
+            // These let the next call start by themselves, when their part that needs the order
+            // of the calls is done, or at their end: the next call can need what they save.
+            let ordered = match tool_name {
+                "boiler_run" | "boiler_mem" | "boiler_state" | "boiler_pack" => true,
+                "boiler_plate" | "boiler_tool" => {
+                    args["action"].as_str().is_some_and(|a| a != "run")
+                }
+                _ => false,
+            };
+            if let Some(c) = ctx.as_deref_mut().filter(|_| !ordered) {
+                c.let_next_start();
+            }
             let result = match tool_name {
                 "boiler_run" => {
-                    let (r, changed) = handle_boiler_run(&args, ctx.as_deref_mut());
+                    let (r, changed) = handle_boiler_run(&args, ctx);
                     tools_changed = changed;
                     r
                 }
                 "boiler_plate" | "boiler_tool" => {
-                    let (r, changed) =
-                        handle_boiler_plate(&args, ctx.as_deref_mut().map(|c| &mut c.bridge));
+                    let (r, changed) = handle_boiler_plate(&args, bridge);
                     tools_changed = changed;
                     r
                 }
                 "boiler_pack" => handle_boiler_pack(&args),
-                "boiler_upstream" => {
-                    handle_boiler_upstream(&args, ctx.as_deref_mut().map(|c| &mut c.bridge))
-                }
+                "boiler_upstream" => handle_boiler_upstream(&args, bridge),
                 "boiler_state" => handle_boiler_state(&args),
-                "boiler_mem" => handle_boiler_mem(&args, ctx.as_deref_mut()),
+                "boiler_mem" => match ctx {
+                    Some(c) => c.with_mem_worker(|w| handle_boiler_mem(&args, Some(w))),
+                    None => handle_boiler_mem(&args, None),
+                },
                 "boiler_info" => handle_boiler_info(&args),
-                other => handle_dynamic_tool(other, &args, ctx.map(|c| &mut c.bridge))
+                other => handle_dynamic_tool(other, &args, bridge)
                     .unwrap_or_else(|| tool_text_result(format!("unknown tool `{other}`"), true)),
             };
             json!({
@@ -2206,46 +2313,85 @@ pub fn dispatch_message(req: &Value) -> Option<Value> {
     dispatch_with_notify(req).0
 }
 
-pub fn run_stdio_loop<R: BufRead, W: Write>(reader: R, mut writer: W) -> Result<()> {
-    let mut ctx = SessionContext::new();
-    for line in reader.lines() {
-        let line = line?;
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
+/// Reads requests until the input ends, and then waits for the calls that still run.
+pub fn run_stdio_loop<R: BufRead, W: Write + Send>(reader: R, writer: W) -> Result<()> {
+    crate::runner::IN_SERVER.store(true, Ordering::Relaxed);
+    let session = SessionContext::new();
+    let writer = Mutex::new(writer);
+    let send = |resp: &Value, tools_changed: bool| {
+        let mut text = format!("{resp}\n");
+        if tools_changed {
+            let note = json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/tools/list_changed"
+            });
+            text.push_str(&format!("{note}\n"));
         }
-        let (resp, tools_changed) = match serde_json::from_str::<Value>(trimmed) {
-            Ok(req) => dispatch_with_context(&req, Some(&mut ctx)),
-            Err(e) => (
-                Some(json!({
-                    "jsonrpc": "2.0",
-                    "id": Value::Null,
-                    "error": { "code": -32700, "message": format!("Parse error: {e}") }
-                })),
-                false,
-            ),
-        };
-        if let Some(val) = resp {
-            serde_json::to_writer(&mut writer, &val)?;
-            writer.write_all(b"\n")?;
-            if tools_changed {
-                let note = json!({
-                    "jsonrpc": "2.0",
-                    "method": "notifications/tools/list_changed"
-                });
-                serde_json::to_writer(&mut writer, &note)?;
-                writer.write_all(b"\n")?;
+        let mut writer = lock(&writer);
+        // This fails only when the client is gone, and then the input ends too.
+        let _ = writer
+            .write_all(text.as_bytes())
+            .and_then(|()| writer.flush());
+    };
+    let error = |id: &Value, code: i64, message: String| json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}});
+    std::thread::scope(|threads| {
+        // The flag of each open call, by request id. The call owns it.
+        let mut open: HashMap<String, Weak<AtomicBool>> = HashMap::new();
+        for line in reader.lines() {
+            let line = line?;
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
             }
-            writer.flush()?;
+            let req = match serde_json::from_str::<Value>(trimmed) {
+                Ok(req) => req,
+                Err(e) => {
+                    send(
+                        &error(&Value::Null, -32700, format!("Parse error: {e}")),
+                        false,
+                    );
+                    continue;
+                }
+            };
+            if req["method"] == "notifications/cancelled" {
+                let id = req["params"]["requestId"].to_string();
+                if let Some(cancel) = open.get(&id).and_then(Weak::upgrade) {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+                continue;
+            }
+            let cancel = Arc::new(AtomicBool::new(false));
+            open.retain(|_, flag| flag.strong_count() > 0);
+            open.insert(req["id"].to_string(), Arc::downgrade(&cancel));
+            let (turn, next) = mpsc::channel();
+            let (session, send) = (&session, &send);
+            threads.spawn(move || {
+                crate::runner::set_cancel_flag(cancel);
+                let mut call = Call {
+                    session,
+                    turn: Some(turn),
+                };
+                // Without an answer the client waits for ever.
+                let run = std::panic::AssertUnwindSafe(|| {
+                    dispatch_with_context(&req, Some(&mut call))
+                });
+                let (resp, tools_changed) = std::panic::catch_unwind(run).unwrap_or_else(|_| {
+                    let text = "boiler had an internal error in this call. The log of the MCP server has the details";
+                    (Some(error(&req["id"], -32603, text.to_string())), false)
+                });
+                if let Some(resp) = resp.filter(|_| !crate::runner::cancelled()) {
+                    send(&resp, tools_changed);
+                }
+            });
+            // Nothing is sent: this ends when the call drops its `turn`.
+            let _ = next.recv();
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 pub fn cmd_mcp() -> Result<()> {
-    let stdin = io::stdin();
-    let stdout = io::stdout();
-    run_stdio_loop(stdin.lock(), stdout.lock())
+    run_stdio_loop(io::stdin().lock(), io::stdout())
 }
 
 #[cfg(test)]

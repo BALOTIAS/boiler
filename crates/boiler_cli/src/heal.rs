@@ -162,8 +162,9 @@ pub fn collect_heuristic_fixes(
                         replacement: format!("anyhow!(\"{{}}\", {})", &current_code[start..end]),
                     });
                 }
-                for &(start, end, sp) in &primary_spans {
-                    if start < end {
+                let spans = val["spans"].as_array().into_iter().flatten();
+                for sp in spans.filter(|sp| sp["is_primary"] == true) {
+                    if let Some((start, end)) = span_in_snippet(sp, target_file, current_code) {
                         if let Some(slice) = current_code.get(start..end) {
                             if diag_or_span_contains(&val, sp, "expected `&str`, found `String`") {
                                 if !slice.starts_with('&') {
@@ -800,13 +801,17 @@ fn string_as_error_spans(val: &Value, target_file: &str, code: &str) -> Vec<(usi
     out
 }
 
-/// Where a span is in the snippet: for a span inside a macro, the call of that macro.
-fn span_in_snippet(sp: &Value, target_file: &str, code: &str) -> Option<(usize, usize)> {
+/// The span in the script: for a span inside a macro, the call of that macro.
+pub fn span_in_script<'a>(sp: &'a Value, target_file: &str) -> Option<&'a Value> {
     let mut cur = sp;
     while !span_matches_target(cur, target_file) {
         cur = cur.get("expansion")?.get("span")?;
     }
-    span_valid_range(cur, code).filter(|(s, e)| s < e)
+    Some(cur)
+}
+
+fn span_in_snippet(sp: &Value, target_file: &str, code: &str) -> Option<(usize, usize)> {
+    span_valid_range(span_in_script(sp, target_file)?, code).filter(|(s, e)| s < e)
 }
 
 fn diag_or_span_contains(val: &Value, sp: &Value, needle: &str) -> bool {

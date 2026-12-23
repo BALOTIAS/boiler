@@ -793,7 +793,7 @@ impl StdioSession {
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
 
-        let mut child = cmd
+        let mut child = crate::runner::without_other_pipes(&mut cmd)
             .spawn()
             .with_context(|| format!("failed to spawn upstream MCP command `{resolved_cmd}`"))?;
         let stdin = BufWriter::new(

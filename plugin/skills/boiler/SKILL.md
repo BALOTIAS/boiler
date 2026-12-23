@@ -122,13 +122,15 @@ src/app.js
 >>>>>>> REPLACE
 ```
 
+With `dry_run: true`, a call shows what its edits would change and gives a `run_id`. Send that `run_id` without `dry_run` to write the same edits and run the `code`.
+
 When some edits do not match, no file changes and boiler keeps the edits and the `code`. Send the `run_id` of the error with only the edits it names, corrected and in the same order. When the result says that the edits are written and only the code failed, repeat with `run_id` and without the edits.
 
 Merge conflicts need no regex: `resolve_conflicts(p, |ours, theirs| ...)?` calls the closure for each conflict block and writes the text it returns. Keep both sides with `format!("{ours}{theirs}")`, or decide by the text of each side.
 
 If the text itself has a line of seven `=`, write all three markers of that block longer, with the same length.
 
-`sh`, `sh_strict`, `checks` and `mutate` (one run of the command per edit, plus one) wait as long as the run's `timeout_secs` (default 30): raise it for a slow command. A subagent does not use boiler unless its brief says so; paste this line into the brief: "Use the boiler MCP tools (`boiler_run`, `boiler_mem`) for scripts, file edits and data questions, not python3, node or jq."
+`sh`, `sh_strict`, `checks` and `mutate` (one run of the command per edit, plus one) wait as long as the run's `timeout_secs` (default 30): raise it for a slow command. A subagent does not use boiler unless its brief says so; paste this line into the brief: "Use the boiler MCP tools (`boiler_run`, `boiler_mem`) for scripts, file edits and data questions, not python3, node or jq." Several agents can use boiler at the same time. Only `boiler_mem` calls and scripts with `mem_` helpers wait for each other, because they share one memory.
 
 ## SQL with no compile (`boiler_mem` / `boiler mem sql`)
 
@@ -148,7 +150,7 @@ If the text itself has a line of seven `=`, write all three markers of that bloc
 - `sql` may hold several statements: they run in order and the call returns the rows of the last statement that returns rows, or `affected=<n>` when none does (`CREATE TEMP TABLE t AS ...; SELECT * FROM t` returns the SELECT).
 - FTS5 and ATTACH work (bundled SQLite). FTS5: `CREATE VIRTUAL TABLE ft USING fts5(name, content); INSERT INTO ft SELECT name, content FROM docs; SELECT name, snippet(ft,1,'[',']','...',8) FROM ft WHERE ft MATCH 'term' ORDER BY rank`. ATTACH: `ATTACH DATABASE 'ext.db' AS ext` then `JOIN ext.price`; the attachment lasts for the session (MCP, and CLI `boiler mem [--session <name>] sql` calls, which store its absolute path and re-attach); a relative path resolves from the working dir of the ATTACH call; `DETACH ext` forgets it; `'file:ext.db?mode=ro'` attaches read-only.
 - Reports: `queries={"by_svc": "SELECT ...", "slow": "SELECT ..."}` + `out="report.json"` writes one JSON object keyed by query, in the order the queries were given (row columns in `SELECT` order, `json_object` keys as written); 1-column results become arrays, a 1-row 1-column JSON object/array (e.g. `json_group_object`) is emitted parsed, and so is any 1-row 1-column JSON value when the SQL calls a JSON function (`SELECT json(round(AVG(x), 1))` gives `671.6`, not `[671.6]`). A failing query does not stop the others: without `out` the rest return and its error (with the tables and columns) is under `errors`; with `out` nothing is written and the call returns the errors. `out` also takes `.jsonl`, `.csv`, or `.svg` (+ `title`) for a 2-column bar chart. The reply gives the file's `bytes` and a `preview` of it (whole up to 1500 bytes, else the first 1000; none for `.svg`).
-- Inline rows cap at 200 for `sql` and for each inline query (`max_rows=0` = all); a capped result says `truncated` and `total_rows`. A report written with `out` is never capped. Errors carry the SQLite reason plus the loaded tables and columns. Tables persist for the session.
+- Inline rows cap at 200 for `sql` and for each inline query (`max_rows=0` = all); a capped result says `truncated` and `total_rows`. A report written with `out` is never capped. Errors carry the SQLite reason, the columns of the tables in the query, and the names of the other tables. Tables persist for the session.
 
 ## Shell only (no MCP)
 
@@ -169,5 +171,5 @@ boiler exec -- cargo test      # compact noisy CLI output when rtk is not instal
 - Saved plates & starter bundles (`plate` primary, `tool` alias): `boiler_plate(action="search", query=...)`; `boiler_run(save_as="name")` saves one; `boiler plate install <bundle>` installs `starter`, `repo`, `ops`, `data`, `security`, or `web`. A workspace's own plates become `boiler_user_*` tools, and its project upstreams and packs are used, only after a person runs `boiler trust` there; `boiler_plate(action="run")` works either way.
 - Named memory sessions: `boiler mem --session <name> ...` isolates SQLite/KV state across workflows (`boiler mem sessions` lists them).
 - Python only for PyPI/ML: `boiler_run(lang="python", py_packages=["numpy"])` or `boiler --py --with numpy`.
-- Shell script with quotes or `#`: `boiler_run(lang="sh", code=...)` takes the text as it is, with no Rust string around it. It runs in `bash` with `pipefail`; `args` are `$1`, `$2`. To leave a process running, redirect its output (`cmd >/dev/null 2>&1 &`), or the run waits for it until the time limit and stops it.
+- Shell script with quotes or `#`: `boiler_run(lang="sh", code=...)` takes the text as it is, with no Rust string around it. It runs in `bash` with `pipefail`; `args` are `$1`, `$2`. Color codes are removed from the output, and a last `grep` without a match or a `diff` with a difference is no error. To leave a process running, redirect its output (`cmd >/dev/null 2>&1 &`), or the run waits for it until the time limit and stops it.
 - Full list (74 crates, 202 helpers), packs, and `mcp_call`: [references/helpers.md](references/helpers.md).

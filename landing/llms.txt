@@ -66,7 +66,7 @@ boiler exec -- cargo test
 - `boiler pack`: Share helper functions and extra crates between scripts. Helpers can use everything a script can.
 - `boiler trust`: Let boiler use the plates, packs and MCP servers that come with this project.
 - `boiler init`: Create the .boiler folders of a project, or connect the AI assistants on this machine.
-- `boiler mcp`: Start the MCP server on stdin and stdout. Your assistant starts it for you.
+- `boiler mcp`: Start the MCP server on stdin and stdout. Your assistant starts it for you. Several agents can use it at the same time.
 - `boiler upstream`: Register other MCP servers, so that scripts can call their tools with mcp_call().
 - `boiler hook`: Claude Code hooks: one shortens the output of noisy shell commands, one gives a tip when the agent writes an inline script. Hooks of other tools stay as they are.
 - `boiler setup`: Download the compiler bundle of this version and check its SHA 256 checksum.

@@ -1,7 +1,7 @@
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
-use std::io::{BufRead, BufReader, ErrorKind, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 #[cfg(unix)]
@@ -156,6 +156,12 @@ pub fn default_daemon_socket_path(prelude_dir: &Path) -> PathBuf {
     daemon_socket_path_for(prelude_dir, &cwd, &scope)
 }
 
+const PING: &str = "{\"id\":0,\"op\":\"ping\"}\n";
+
+/// A query has no time limit. When its call is cancelled, it has this time to end by itself,
+/// because the tables of the session are gone when its worker is stopped.
+const CANCELLED_QUERY_GRACE: Duration = Duration::from_secs(10);
+
 /// Lines of worker stderr kept to explain why a worker died.
 const STDERR_TAIL_LINES: usize = 12;
 
@@ -234,6 +240,18 @@ impl WarmWorker {
         find_worker_bin().is_some()
     }
 
+    /// True when the shared daemon works for another client now.
+    pub fn is_busy(&self) -> bool {
+        #[cfg(unix)]
+        if let Transport::Daemon { sock_path } = &self.transport {
+            return UnixStream::connect(sock_path).is_ok_and(|mut s| {
+                let _ = s.set_read_timeout(Some(Duration::from_millis(200)));
+                s.write_all(PING.as_bytes()).is_ok() && s.read(&mut [0]).is_err()
+            });
+        }
+        false
+    }
+
     pub fn prewarm(&mut self) {
         if self.is_available() {
             let _ = self.ensure_started();
@@ -272,7 +290,7 @@ impl WarmWorker {
                 bail!("warm worker disabled via BOILER_NO_WORKER=1");
             }
             let bin = find_worker_bin().ok_or_else(|| anyhow!("boiler_worker binary not found"))?;
-            let mut spawned = Command::new(&bin)
+            let mut spawned = crate::runner::without_other_pipes(&mut Command::new(&bin))
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -313,7 +331,7 @@ impl WarmWorker {
             }));
             *child = Some(spawned);
             let pong = c_stdin
-                .write_all(b"{\"id\":0,\"op\":\"ping\"}\n")
+                .write_all(PING.as_bytes())
                 .and_then(|()| c_stdin.flush())
                 .is_ok()
                 && match c_rx.recv_timeout(Duration::from_secs(30)) {
@@ -407,8 +425,10 @@ impl WarmWorker {
     }
 
     fn send_and_recv(&mut self, req: &Value, timeout_secs: u64) -> Result<Value> {
+        crate::runner::stop_if_cancelled()?;
         let mut line = serde_json::to_string(req)?;
         line.push('\n');
+        let limit = crate::runner::time_limit(timeout_secs);
 
         match &mut self.transport {
             Transport::Stdio { .. } => {
@@ -430,10 +450,11 @@ impl WarmWorker {
                     let r = rx
                         .as_ref()
                         .context("boiler_worker stdout receiver missing")?;
-                    if timeout_secs == 0 {
-                        r.recv().map_err(|_| RecvTimeoutError::Disconnected)
-                    } else {
-                        r.recv_timeout(Duration::from_secs(timeout_secs))
+                    match crate::runner::recv_or_cancel(r, limit) {
+                        Err(RecvTimeoutError::Timeout) if req["op"] == "mem" => {
+                            r.recv_timeout(CANCELLED_QUERY_GRACE)
+                        }
+                        res => res,
                     }
                 };
 
@@ -462,40 +483,46 @@ impl WarmWorker {
             }
             #[cfg(unix)]
             Transport::Daemon { sock_path } => {
-                let mut stream = connect_or_spawn_daemon(sock_path)?;
-                if timeout_secs > 0 {
-                    let _ = stream.set_read_timeout(Some(Duration::from_secs(timeout_secs)));
-                } else {
-                    let _ = stream.set_read_timeout(None);
-                }
-                stream
-                    .write_all(line.as_bytes())
-                    .and_then(|()| stream.flush())
-                    .context("failed writing request to boiler_worker daemon")?;
-
-                let mut reader = BufReader::new(stream);
+                let mut reader = BufReader::new(connect_or_spawn_daemon(sock_path)?);
                 let mut resp_line = String::new();
-                match reader.read_line(&mut resp_line) {
-                    Ok(0) => {
-                        bail!(
-                            "boiler_worker daemon closed connection unexpectedly{}",
-                            daemon_log_tail(sock_path)
-                        );
+                // The daemon works for one client at a time. It answers the ping when it is our
+                // turn, and only then our time limit starts. It stops the daemon, so it must not
+                // end while the run of another client is there.
+                for (msg, limit) in [(PING, None), (line.as_str(), limit)] {
+                    let stream = reader.get_mut();
+                    let _ = stream.set_read_timeout(limit);
+                    stream
+                        .write_all(msg.as_bytes())
+                        .and_then(|()| stream.flush())
+                        .context("failed writing request to boiler_worker daemon")?;
+                    resp_line.clear();
+                    match reader.read_line(&mut resp_line) {
+                        Ok(0) => {
+                            bail!(
+                                "boiler_worker daemon closed connection unexpectedly{}",
+                                daemon_log_tail(sock_path)
+                            );
+                        }
+                        Ok(_) => {}
+                        Err(e)
+                            if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
+                        {
+                            let running = kill_daemon_by_pidfile(sock_path);
+                            return Ok(json!({
+                                "exit_code": 124,
+                                "stdout": "",
+                                "stderr": crate::runner::timeout_message_for(timeout_secs, &running),
+                                "exec_ms": timeout_secs as f64 * 1000.0,
+                            }));
+                        }
+                        Err(e) => {
+                            return Err(e)
+                                .context("failed reading response from boiler_worker daemon")
+                        }
                     }
-                    Ok(_) => serde_json::from_str(&resp_line).with_context(|| {
-                        format!("invalid JSON from boiler_worker daemon: {resp_line}")
-                    }),
-                    Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-                        let running = kill_daemon_by_pidfile(sock_path);
-                        Ok(json!({
-                            "exit_code": 124,
-                            "stdout": "",
-                            "stderr": crate::runner::timeout_message_for(timeout_secs, &running),
-                            "exec_ms": timeout_secs as f64 * 1000.0,
-                        }))
-                    }
-                    Err(e) => Err(e).context("failed reading response from boiler_worker daemon"),
                 }
+                serde_json::from_str(&resp_line)
+                    .with_context(|| format!("invalid JSON from boiler_worker daemon: {resp_line}"))
             }
         }
     }

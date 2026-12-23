@@ -73,7 +73,7 @@ boiler exec -- cargo test
 - `boiler update`: Install the latest release over this one. boiler also asks once a day in a terminal.
 - `boiler doctor`: Check the compiler, the helpers, the worker, uv, a test run and a pack build. It also names files that a stopped mutate left changed, and MCP servers that still run an older version.
 - `boiler info`: Show paths, crates, helpers, saved plates and cache sizes.
-- `boiler docs`: Search commands, helpers, crates and environment variables, with examples.
+- `boiler docs`: Search commands, helpers, crates and environment variables, with examples. A name works, and so do your own words.
 - `boiler cache`: Show or delete compiled scripts.
 - `boiler daemon`: Control the background worker that makes repeated runs fast. It starts on its own.
 <!-- commands:end -->
@@ -135,8 +135,8 @@ Boiler brings 202 helpers. `boiler docs <words>` shows their signatures and exam
 - `toml_str`: Reads TOML from text.
 - `toml_set`: Changes one value in TOML and keeps the comments.
 - `dotenv_file`: Reads the settings of an env file.
-- `csv_rows`: Reads CSV text as rows.
-- `csv_records`: Reads CSV text as records named after the header row.
+- `csv_rows`: Reads CSV text as rows, also with a semicolon or a tab as the separator.
+- `csv_records`: Reads CSV text as records named after the header row, and keeps the values of a row that is too long.
 - `xml_texts`: Takes the text out of all XML elements with a given name.
 
 ### Excel, Word, PowerPoint and PDF
@@ -155,7 +155,7 @@ Boiler brings 202 helpers. `boiler docs <words>` shows their signatures and exam
 ### SQL on your data
 
 - `mem_sql_load_file`: Loads a file as a table, whatever its format.
-- `mem_sql_load_csv`: Loads a CSV file as a table.
+- `mem_sql_load_csv`: Loads a CSV file as a table, and warns when rows have too many values.
 - `mem_sql_load_jsonl`: Loads a JSONL file as a table.
 - `mem_sql_load_xlsx`: Loads an Excel sheet as a table.
 - `mem_sql_query`: Answers a question in SQL.

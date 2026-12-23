@@ -1517,19 +1517,30 @@ let header: Vec<String> = parsed[0].iter().map(|s| s.trim().to_string()).collect
 let mut seen: HashSet<Vec<String>> = HashSet::new();
 let mut clean_rows: Vec<Vec<String>> = vec![header];
 let mut bad_width = 0usize;
+let mut too_long = 0usize;
 let mut dupes = 0usize;
 for row in parsed.into_iter().skip(1) {
     let mut trimmed: Vec<String> = row.into_iter().map(|c| c.trim().to_string()).collect();
     if trimmed.iter().all(|c| c.is_empty()) { continue; }
     if trimmed.len() != expected_cols {
         bad_width += 1;
+        let extra = trimmed.iter().skip(expected_cols).join(",");
         trimmed.resize(expected_cols, String::new());
+        if !extra.trim_matches(',').is_empty() {
+            too_long += 1;
+            trimmed.push(extra);
+        }
     }
     if !seen.insert(trimmed.clone()) {
         dupes += 1;
         continue;
     }
     clean_rows.push(trimmed);
+}
+if too_long > 0 {
+    clean_rows[0].push("_extra".to_string());
+    for r in &mut clean_rows { r.resize(expected_cols + 1, String::new()); }
+    eprintln!("too_long={too_long}: values without a header are in `_extra`, and the other values of these rows can stand in the wrong columns");
 }
 if let Some(out) = out_path {
     if out.ends_with(".xlsx") {

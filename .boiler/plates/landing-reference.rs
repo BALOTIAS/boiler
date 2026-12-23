@@ -166,8 +166,8 @@ toml_file | Reads a TOML file.
 toml_str | Reads TOML from text.
 toml_set | Changes one value in TOML and keeps the comments.
 dotenv_file | Reads the settings of an env file.
-csv_rows | Reads CSV text as rows.
-csv_records | Reads CSV text as records named after the header row.
+csv_rows | Reads CSV text as rows, also with a semicolon or a tab as the separator.
+csv_records | Reads CSV text as records named after the header row, and keeps the values of a row that is too long.
 xml_texts | Takes the text out of all XML elements with a given name.
 # Excel, Word, PowerPoint and PDF | Read office files without an office program
 xlsx_sheets | Lists the sheets of a workbook.
@@ -182,7 +182,7 @@ pdf_text | Reads the text of a PDF.
 pdf_pages | Counts the pages of a PDF.
 # SQL on your data | Load files as tables and ask questions
 mem_sql_load_file | Loads a file as a table, whatever its format.
-mem_sql_load_csv | Loads a CSV file as a table.
+mem_sql_load_csv | Loads a CSV file as a table, and warns when rows have too many values.
 mem_sql_load_jsonl | Loads a JSONL file as a table.
 mem_sql_load_xlsx | Loads an Excel sheet as a table.
 mem_sql_query | Answers a question in SQL.

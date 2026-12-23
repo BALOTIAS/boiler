@@ -264,7 +264,7 @@ fn tools_schema_with_dynamic(dynamic: &[ToolMeta]) -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "query": { "type": "string", "description": "Helpers, SQL functions, loaders, crates." }
+                    "query": { "type": "string", "description": "Name, or the need in your words (helpers, SQL functions, loaders, crates)." }
                 }
             }
         }),

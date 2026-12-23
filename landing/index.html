@@ -1589,10 +1589,11 @@ boiler upstream &lt;list | test name | rm name&gt;</code></pre>
             <details class="ref-item" id="cmd-docs">
               <summary><code>docs</code><span class="ref-sum">Search commands, helpers, crates and environment variables, with examples</span><span class="drawer-plus" aria-hidden="true">+</span></summary>
               <div class="ref-body">
+                <p>A name works, and so do your own words.</p>
                 <pre class="code-block"><code data-lang="sh">boiler docs [words]
 boiler docs --json</code></pre>
                 <dl class="param-list">
-                  <div><dt><code>words</code></dt><dd>Show only entries with this text. Without it, list everything.</dd></div>
+                  <div><dt><code>words</code></dt><dd>A name or a part of it, or what you need, such as <code>contact sheet</code>. Without words, list everything.</dd></div>
                   <div><dt><code>--json</code></dt><dd>Print commands, helpers and crates as JSON.</dd></div>
                 </dl>
                 <p class="ref-label">Example</p>
@@ -1711,8 +1712,8 @@ boiler docs --json</code></pre>
                   <div><dt><code>toml_str</code></dt><dd>Reads TOML from text.</dd></div>
                   <div><dt><code>toml_set</code></dt><dd>Changes one value in TOML and keeps the comments.</dd></div>
                   <div><dt><code>dotenv_file</code></dt><dd>Reads the settings of an env file.</dd></div>
-                  <div><dt><code>csv_rows</code></dt><dd>Reads CSV text as rows.</dd></div>
-                  <div><dt><code>csv_records</code></dt><dd>Reads CSV text as records named after the header row.</dd></div>
+                  <div><dt><code>csv_rows</code></dt><dd>Reads CSV text as rows, also with a semicolon or a tab as the separator.</dd></div>
+                  <div><dt><code>csv_records</code></dt><dd>Reads CSV text as records named after the header row, and keeps the values of a row that is too long.</dd></div>
                   <div><dt><code>xml_texts</code></dt><dd>Takes the text out of all XML elements with a given name.</dd></div>
                 </dl>
               </div>
@@ -1739,7 +1740,7 @@ boiler docs --json</code></pre>
               <div class="ref-body">
                 <dl class="param-list">
                   <div><dt><code>mem_sql_load_file</code></dt><dd>Loads a file as a table, whatever its format.</dd></div>
-                  <div><dt><code>mem_sql_load_csv</code></dt><dd>Loads a CSV file as a table.</dd></div>
+                  <div><dt><code>mem_sql_load_csv</code></dt><dd>Loads a CSV file as a table, and warns when rows have too many values.</dd></div>
                   <div><dt><code>mem_sql_load_jsonl</code></dt><dd>Loads a JSONL file as a table.</dd></div>
                   <div><dt><code>mem_sql_load_xlsx</code></dt><dd>Loads an Excel sheet as a table.</dd></div>
                   <div><dt><code>mem_sql_query</code></dt><dd>Answers a question in SQL.</dd></div>

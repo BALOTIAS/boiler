@@ -1,3 +1,5 @@
+use std::collections::{HashMap, HashSet};
+
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub const BUNDLED_CRATES: &[&str] = &[
@@ -331,7 +333,7 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
         category: "File, Repo & Mmap",
         name: "walk_files",
         signature: "walk_files(dir, exts: &[&str]) -> Vec<PathBuf>",
-        summary: "Walk a directory recursively and filter files by suffix. Prints one line to stderr when it cannot read a folder.",
+        summary: "List the files of a directory and its subfolders, filtered by suffix. Prints one line to stderr when it cannot read a folder.",
         example: r#"let logs = walk_files("storage/logs", &[".log"]);"#,
     },
     DocEntry {
@@ -401,7 +403,7 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
         category: "File, Repo & Mmap",
         name: "args",
         signature: "args() -> Vec<String>",
-        summary: "Return CLI arguments passed to the script (excluding argv[0]).",
+        summary: "The command line arguments of the script, without the name of the script.",
         example: r#"let a = args();"#,
     },
     DocEntry {
@@ -493,14 +495,14 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
         category: "Structured Data",
         name: "csv_rows",
         signature: "csv_rows(text) -> Vec<Vec<String>>",
-        summary: "Parse RFC 4180 CSV text into rows of fields.",
+        summary: "Parse CSV text into rows of fields. The separator is a comma, or `;`, a tab or `|` when the rows show it. One line alone is always split at the comma.",
         example: r#"let rows = csv_rows(&read("data.csv")?);"#,
     },
     DocEntry {
         category: "Structured Data",
         name: "csv_records",
         signature: "csv_records(text) -> Vec<HashMap<String, String>>",
-        summary: "Parse RFC 4180 CSV text keyed by the first header row.",
+        summary: "Parse CSV text keyed by the first header row, with the separator that csv_rows finds. When a row has more values than the header, the rest is in the key `_extra`, and a line on stderr says so.",
         example: r#"let recs = csv_records("name,role\nada,admin\n");"#,
     },
     DocEntry {
@@ -536,7 +538,7 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
         category: "HTTP & HTML",
         name: "http_post_json",
         signature: "async fn http_post_json(url, &Value) -> Result<Value>",
-        summary: "Async HTTP POST with JSON body returning JSON Value.",
+        summary: "Send an async HTTP POST with a JSON body and return the JSON response.",
         example: r#"let res = http_post_json(url, &json!({"ok": true})).await?;"#,
     },
     DocEntry {
@@ -735,7 +737,7 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
         category: "Crypto, Diff & Utilities",
         name: "diff_text",
         signature: "diff_text(old, new) -> String",
-        summary: "Produce a unified line diff between two strings.",
+        summary: "Produce a unified line diff between two strings, such as the texts of two files.",
         example: r#"print!("{}", diff_text("a\nold\n", "a\nnew\n"));"#,
     },
     DocEntry {
@@ -892,7 +894,7 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
         category: "Images, QR, Cron & Tables",
         name: "img_info",
         signature: "img_info(path) -> Result<(u32, u32, String)>",
-        summary: "Read (width, height, format) header metadata without decoding pixels.",
+        summary: "Read the dimensions and the format of an image from its header, without decoding pixels: (width, height, format).",
         example: r#"let (w, h, fmt) = img_info("hero.png")?;"#,
     },
     DocEntry {
@@ -920,7 +922,7 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
         category: "Images, QR, Cron & Tables",
         name: "img_tile",
         signature: "img_tile(&[paths], columns, dst) -> Result<(u32, u32)>",
-        summary: "Join images into one grid image for a side by side view. Each cell has the size of the largest image, on white. Returns the size of the result.",
+        summary: "Join images into one grid image (a contact sheet) for a side by side view. Each cell has the size of the largest image, on white. Returns the size of the result.",
         example: r#"img_tile(&["before.png", "after.png"], 2, "compare.png")?;"#,
     },
     DocEntry {
@@ -1018,7 +1020,7 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
         category: "File, Repo & Mmap",
         name: "read_text_auto",
         signature: "read_text_auto(path) -> Result<String>",
-        summary: "Read a file with BOM/encoding auto-detection (UTF-8, UTF-16 BOM, or Windows-1252 fallback).",
+        summary: "Read a file whose encoding is not known, for example when umlauts or accents look broken: UTF-8, UTF-16 with a BOM, else Windows-1252.",
         example: r#"let txt = read_text_auto("export.csv")?;"#,
     },
     DocEntry {
@@ -1062,6 +1064,13 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
         signature: "xml_texts(xml, tag) -> Result<Vec<String>>",
         summary: "Extract trimmed non-empty text of all XML elements matching tag via roxmltree.",
         example: r#"let titles = xml_texts(&xml, "title")?;"#,
+    },
+    DocEntry {
+        category: "Images, QR, Cron & Tables",
+        name: "chrono",
+        signature: "chrono::{DateTime, NaiveDate, NaiveDateTime, Utc} (crate, in scope)",
+        summary: "Dates and times: today, the days between two dates, and how to parse and format a timestamp.",
+        example: r#"let days = (Utc::now().date_naive() - NaiveDate::parse_from_str("31.01.2026", "%d.%m.%Y")?).num_days(); println!("{} {days}", Utc::now().format("%Y-%m-%d %H:%M"));"#,
     },
     DocEntry {
         category: "Images, QR, Cron & Tables",
@@ -1109,7 +1118,7 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
         category: "File, Repo & Mmap",
         name: "checks",
         signature: "checks(&[cmd]) -> Result<()>",
-        summary: "Run every shell command with pipefail and print one line per command (ok or FAIL, exit code, time) plus its last output lines. All commands run; the result is an error if one failed, so a later step such as a commit does not run.",
+        summary: "Run every shell command, such as the tests and a linter, with pipefail and print one line per command (ok or FAIL, exit code, time) plus its last output lines. All commands run; the result is an error if one failed, so a later step such as a commit does not run.",
         example: r#"edit_file("src/a.rs", &[("old", "new")])?; checks(&["cargo fmt --check", "cargo test -q 2>&1"])?; sh("git commit -qam 'fix a'")?;"#,
     },
     DocEntry {
@@ -1130,7 +1139,7 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
         category: "File, Repo & Mmap",
         name: "edit_file",
         signature: "edit_file(path, &[(from, to)]) -> Result<()>",
-        summary: "Apply literal (from, to) edits to a file; each must match exactly once. Nothing is written unless all apply. Multi-line texts work as they are: use r#\"...\"# literals. To insert after a line, replace the anchor with anchor + new text.",
+        summary: "Apply literal (from, to) edits to a file, to replace, insert or delete text; each must match exactly once. Nothing is written unless all apply. Multi-line texts work as they are: use r#\"...\"# literals. To insert after a line, replace the anchor with anchor + new text.",
         example: r##"edit_file("app/Shape.php", &[("array{id: int}", "array{id: int, name: string}"), ("    // tail\n", "    // tail\n    // added\n")])?;"##,
     },
     DocEntry {
@@ -1172,7 +1181,7 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
         category: "File, Repo & Mmap",
         name: "stage_hunks",
         signature: "stage_hunks(path, pattern) -> Result<(usize, usize)>",
-        summary: "git add -p without a terminal: stage only the changes of a file that have an added or removed line matching the regex (\"\" takes all). A change is a group of touching lines, as in git diff -U0. The file on disk stays as it is. Returns (staged, left); no match is an error.",
+        summary: "Stage only a part of a file for a commit, as git add -p does, but without a terminal: the changes that have an added or removed line matching the regex (\"\" takes all). A change is a group of touching lines, as in git diff -U0. The file on disk stays as it is. Returns (staged, left); no match is an error.",
         example: r#"let (staged, left) = stage_hunks("src/app.js", "parseDate|formatDate")?; sh("git commit -m 'fix dates'")?; println!("{staged} staged, {left} left");"#,
     },
     DocEntry {
@@ -1242,7 +1251,7 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
         category: "File, Repo & Mmap",
         name: "glob_files",
         signature: "glob_files(pattern) -> Result<Vec<PathBuf>>",
-        summary: "Walk and return sorted file paths matching a glob pattern (e.g. src/**/*.rs).",
+        summary: "The files whose path and name match a glob pattern (e.g. src/**/*.rs), sorted.",
         example: r#"for p in glob_files("crates/**/*.rs")? { println!("{}", p.display()); }"#,
     },
     DocEntry {
@@ -1382,21 +1391,21 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
         category: "Live Session Memory & SQLite",
         name: "mem_sql_query",
         signature: "mem_sql_query(sql) -> Result<Vec<Value>>",
-        summary: "Run a SELECT query against the live session SQLite DB (supports `percentile`, `percentile_nearest`, `median`, `stddev`, `stddev_pop`, `REGEXP`/`regexp`, `sha256`, `html_select`, `html_select_all`, `html_attr`, `html_attr_all`, `html_count`) and return JSON row objects.",
+        summary: "Run a SELECT query against the live session SQLite DB, for example to sum a column, group rows or join tables (supports `percentile`, `percentile_nearest`, `median`, `stddev`, `stddev_pop`, `REGEXP`/`regexp`, `sha256`, `html_select`, `html_select_all`, `html_attr`, `html_attr_all`, `html_count`) and return JSON row objects.",
         example: r#"let rows = mem_sql_query("SELECT percentile(ms, 95) AS p95 FROM events")?;"#,
     },
     DocEntry {
         category: "Live Session Memory & SQLite",
         name: "mem_sql_load_csv",
         signature: "mem_sql_load_csv(table, path) -> Result<usize>",
-        summary: "Bulk-load a CSV/TSV file (with header and automatic numeric typing) into a session SQLite table in one transaction.",
+        summary: "Bulk-load a CSV/TSV file (with header and automatic numeric typing) into a session SQLite table in one transaction. The separator is found as in csv_rows. When a row has more values than the header, the rest is in the column `_extra`. A line on stderr says so, and also when numbers have a comma and stay text.",
         example: r#"let n = mem_sql_load_csv("sales", "data/sales.csv")?;"#,
     },
     DocEntry {
         category: "Live Session Memory & SQLite",
         name: "mem_sql_load_jsonl",
         signature: "mem_sql_load_jsonl(table, path) -> Result<usize>",
-        summary: "Bulk-load a JSONL file (parallel JSON parse) into a session SQLite table in one transaction.",
+        summary: "Bulk-load a JSONL file (parallel JSON parse) into a session SQLite table in one transaction. A bad line fails with its file and line number.",
         example: r#"let n = mem_sql_load_jsonl("events", "events.jsonl")?;"#,
     },
     DocEntry {
@@ -1650,21 +1659,21 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
         category: "Code, Git & Ergonomics",
         name: "git_status / git_diff_files",
         signature: "git_status() -> Result<Vec<Value>> | git_diff_files(rev_range) -> Result<Vec<Value>>",
-        summary: "Structured git working tree status and per-file diff insertions/deletions.",
+        summary: "The files changed since the last commit (git status), and the added and removed lines per file (git diff), as structured data.",
         example: r#"for f in git_diff_files(Some("HEAD~1..HEAD"))? { println!("{f}"); }"#,
     },
     DocEntry {
         category: "Code, Git & Ergonomics",
         name: "git_log / git_blame_lines / git_hot_files",
         signature: "git_log(n, path) | git_blame_lines(path) | git_hot_files(days, limit)",
-        summary: "Read-only structured git commits, line blame, and churn hotspots.",
+        summary: "Read-only structured git commits, who changed each line last (blame), and the files with the most changes.",
         example: r#"for (p, n) in git_hot_files(30, 10)? { println!("{n:>3}x {p}"); }"#,
     },
     DocEntry {
         category: "Code, Git & Ergonomics",
         name: "code_symbols / code_imports / code_outline / code_find_refs",
         signature: "code_symbols(p) | code_imports(p) | code_outline(dir, exts) | code_find_refs(dir, sym, exts)",
-        summary: "Comment- and string-aware symbol outlines (with parent), multi-line imports, and reference search across Rust/TS/JS/Vue/Svelte/Py/Go/PHP/Java/C#/Kotlin/Ruby/Swift.",
+        summary: "The functions, classes and other symbols of source files (with parent), multi-line imports, and reference search, without hits in comments and strings, across Rust/TS/JS/Vue/Svelte/Py/Go/PHP/Java/C#/Kotlin/Ruby/Swift.",
         example: r#"for hit in code_find_refs("src", "compile", &["rs"])? { println!("{hit}"); }"#,
     },
     DocEntry {
@@ -1692,7 +1701,7 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
         category: "HTTP & HTML",
         name: "html_tables",
         signature: "html_tables(html: &str) -> Vec<Vec<Vec<String>>>",
-        summary: "Extract every <table> from HTML as 2D rows/cells.",
+        summary: "The rows and cells of every <table> of a web page (HTML).",
         example: r#"for t in html_tables(&html) { println!("rows={}", t.len()); }"#,
     },
     DocEntry {
@@ -1934,20 +1943,158 @@ pub fn to_json() -> serde_json::Value {
         "helpers": BUNDLED_HELPERS, "crates": BUNDLED_CRATES})
 }
 
-/// The entries that answer `q` (lower case), best first: the query as the name, in the name, in
-/// the signature, then in the other text, and a whole word before a part of one ("lock" is also in
-/// "blocking"). When the query as a whole is nowhere, its words count, in any order: someone who
-/// does not know the name describes the need ("git file version" is `git_show`). Then the result
-/// is the entries with the most of these words.
-fn search_entries(q: &str) -> Vec<&'static DocEntry> {
+/// Words with one meaning: the entries use one of them, and people ask with another.
+const SAME_MEANING: &[&str] = &[
+    "xlsx excel spreadsheet workbook",
+    "pptx powerpoint presentation",
+    "image img picture photo screenshot png jpg jpeg",
+    "folder directory dir",
+    "cmd command",
+    "env environment dotenv",
+    "args argument flag parameter",
+    "hash checksum digest",
+    "clip shorten truncate",
+    "http request url download website web",
+    "sql sqlite database query",
+    "store remember persist save",
+    "count counter frequency frequent common",
+    "top most",
+    "tile grid montage collage",
+    "temp temporary tmp",
+    "size large largest big biggest",
+    "check verify validate",
+    "regex regexp pattern",
+    "delete remove",
+    "symbol function method class",
+    "diff differ difference compare",
+    "secret password credential",
+    "zip unzip archive",
+    "chart graph plot",
+    "decimal money",
+    "mean average",
+    "cidr subnet",
+];
+
+/// Words that do not say what someone needs.
+const FILLER: &[&str] = &[
+    "a", "an", "and", "any", "all", "are", "as", "at", "be", "by", "can", "do", "does", "each",
+    "find", "for", "from", "get", "give", "how", "i", "if", "in", "into", "is", "it", "its",
+    "make", "me", "my", "need", "no", "not", "of", "on", "one", "or", "per", "some", "take",
+    "that", "the", "this", "to", "two", "use", "want", "was", "what", "when", "where", "which",
+    "with",
+];
+
+/// A word without its ending, so that `images` and `resizing` find `image` and `resize`.
+fn stem(word: &str) -> &str {
+    let mut stem = word;
+    for endings in [&["ies", "s"][..], &["ing", "ed", "ion"], &["e", "y"]] {
+        let cut = endings.iter().find_map(|e| stem.strip_suffix(e));
+        stem = cut.filter(|c| c.len() > 2).unwrap_or(stem);
+    }
+    stem
+}
+
+/// The entries that answer `q` (lower case), best first, and the words of `q` that no entry has.
+///
+/// One word is mostly a name or a part of it. Everything else describes the need of someone who
+/// does not know the name ("git file version" is `git_show`), see `search_words`.
+fn search_entries(q: &str) -> (Vec<&'static DocEntry>, Vec<&str>) {
+    if !q.contains(char::is_whitespace) {
+        let hits = search_name(q);
+        if !hits.is_empty() {
+            return (hits, Vec::new());
+        }
+    }
+    search_words(q)
+}
+
+/// The entries with a word of `q`, or a word with the same meaning. A word counts more when few
+/// entries have it, and more in a name than in an example. A text with all of `q` counts like one
+/// more word. The result is the best 3 to 8 entries, without those far behind the first.
+fn search_words(q: &str) -> (Vec<&'static DocEntry>, Vec<&str>) {
+    const WEIGHTS: [f64; 4] = [3.0, 2.0, 1.0, 0.5];
+    const CUT: f64 = 0.5;
+    let mut same: HashMap<&str, &str> = HashMap::new();
+    for group in SAME_MEANING {
+        let first = group.split(' ').next().unwrap_or(group);
+        same.extend(group.split(' ').map(|w| (stem(w), stem(first))));
+    }
+    let key = |word: &str| {
+        let stem = stem(word);
+        same.get(stem).copied().unwrap_or(stem).to_string()
+    };
+    let not_word = |c: char| !c.is_alphanumeric();
+    let texts: Vec<[String; 4]> = DOC_ENTRIES
+        .iter()
+        .map(|e| [e.name, e.summary, e.signature, e.example].map(str::to_lowercase))
+        .collect();
+    let words: Vec<[Vec<String>; 4]> = texts
+        .iter()
+        .map(|fields| {
+            fields
+                .each_ref()
+                .map(|t| t.split(not_word).map(key).collect())
+        })
+        .collect();
+    let mut scores = vec![0.0; DOC_ENTRIES.len()];
+    // Adds what each entry has of one word, and tells whether any entry has it.
+    let mut add = |part: &dyn Fn(usize, usize) -> f64| {
+        let found: Vec<f64> = (0..scores.len())
+            .map(|e| (0..4).map(|f| WEIGHTS[f] * part(e, f)).fold(0.0, f64::max))
+            .collect();
+        let hits = found.iter().filter(|s| **s > 0.0).count();
+        let rare = (1.0 + found.len() as f64 / hits.max(1) as f64).ln();
+        for (score, s) in scores.iter_mut().zip(&found) {
+            *score += rare * s;
+        }
+        hits > 0
+    };
+    if q.contains(char::is_whitespace) {
+        add(&|e, f| f64::from(u8::from(texts[e][f].contains(q))));
+    }
+    let mut unknown = Vec::new();
+    let mut seen = HashSet::new();
+    for word in q.split(not_word) {
+        let k = key(word);
+        if word.is_empty() || FILLER.contains(&word) || !seen.insert(k.clone()) {
+            continue;
+        }
+        let part = |e: usize, f: usize| {
+            let words: &[String] = &words[e][f];
+            if words.contains(&k) {
+                1.0
+            } else if k.len() > 3 && words.iter().any(|w| w.starts_with(&k)) {
+                0.5
+            } else {
+                0.0
+            }
+        };
+        if !add(&part) {
+            unknown.push(word);
+        }
+    }
+    let best = scores.iter().copied().fold(0.0, f64::max);
+    let mut hits: Vec<(f64, &DocEntry)> = scores.into_iter().zip(DOC_ENTRIES).collect();
+    hits.retain(|(score, _)| *score > 0.0);
+    hits.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let near = hits
+        .iter()
+        .filter(|(score, _)| *score >= CUT * best)
+        .count();
+    hits.truncate(near.clamp(3, 8));
+    (hits.into_iter().map(|(_, e)| e).collect(), unknown)
+}
+
+/// The entries with the text `q`: as the name, in the name, in the signature, then in the other
+/// text, and a whole word before a part of one. None when no name has it and no signature has it as
+/// a whole word ("lock" is only in "blocking").
+fn search_name(q: &str) -> Vec<&'static DocEntry> {
+    const PART_OF_SIGNATURE: usize = 4;
     fn whole(text: &str, q: &str) -> bool {
         text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
             .any(|w| w == q)
     }
-    // "a" and "of" are in every entry.
-    let words: Vec<&str> = q.split_whitespace().filter(|w| w.len() > 2).collect();
     let mut hits: Vec<(usize, &DocEntry)> = Vec::new();
-    let mut by_words: Vec<(usize, &DocEntry)> = Vec::new();
     for e in DOC_ENTRIES {
         let name = e.name.to_ascii_lowercase();
         let fields = [
@@ -1959,19 +2106,15 @@ fn search_entries(q: &str) -> Vec<&'static DocEntry> {
             hits.push((0, e));
         } else if let Some(at) = fields.iter().position(|f| f.contains(q)) {
             hits.push((1 + 2 * at + usize::from(!whole(&fields[at], q)), e));
-        } else {
-            let found = words
-                .iter()
-                .filter(|w| fields.iter().any(|f| f.contains(**w)));
-            by_words.push((words.len() - found.count(), e));
         }
     }
-    if hits.is_empty() {
-        let best = by_words.iter().map(|(missing, _)| *missing).min();
-        hits = by_words;
-        hits.retain(|(missing, _)| Some(*missing) == best && *missing < words.len());
-    }
     hits.sort_by_key(|(rank, _)| *rank);
+    if hits
+        .first()
+        .is_some_and(|(rank, _)| *rank >= PART_OF_SIGNATURE)
+    {
+        return Vec::new();
+    }
     hits.into_iter().map(|(_, e)| e).collect()
 }
 
@@ -1979,7 +2122,7 @@ fn search_entries(q: &str) -> Vec<&'static DocEntry> {
 pub fn format_docs_brief(query: &str) -> String {
     const MAX: usize = 15;
     let q = query.trim().to_ascii_lowercase();
-    let hits = search_entries(&q);
+    let (hits, unknown) = search_entries(&q);
     let crates: Vec<&str> = BUNDLED_CRATES
         .iter()
         .copied()
@@ -2002,10 +2145,19 @@ pub fn format_docs_brief(query: &str) -> String {
     if hits.len() > MAX {
         out.push_str(&format!("(+{} more; narrow the query)\n", hits.len() - MAX));
     }
+    out.push_str(&not_found_line(&unknown));
     if !crates.is_empty() {
         out.push_str(&format!("crates: {}\n", crates.join(", ")));
     }
     out
+}
+
+/// Without this line, the entries for the other words look like the answer.
+fn not_found_line(unknown: &[&str]) -> String {
+    if unknown.is_empty() {
+        return String::new();
+    }
+    format!("(no entry has: {})\n", unknown.join(", "))
 }
 
 /// The help of a command, for a query such as `pack` or `boiler pack`.
@@ -2041,7 +2193,7 @@ pub fn format_docs(query: Option<&str>) -> String {
         }
         Some(raw_q) => {
             let q = raw_q.to_ascii_lowercase();
-            let matching_entries = search_entries(&q);
+            let (matching_entries, unknown) = search_entries(&q);
 
             let matching_crates: Vec<&&str> = BUNDLED_CRATES
                 .iter()
@@ -2065,6 +2217,9 @@ pub fn format_docs(query: Option<&str>) -> String {
                     out.push_str(&format!("  sig:     {}\n", e.signature));
                     out.push_str(&format!("  summary: {}\n", e.summary));
                     out.push_str(&format!("  example: {}\n", e.example));
+                }
+                if !unknown.is_empty() {
+                    out.push_str(&format!("\n{}", not_found_line(&unknown)));
                 }
             }
             if !matching_crates.is_empty() {
@@ -2148,16 +2303,15 @@ mod tests {
             text.find(part)
                 .unwrap_or_else(|| panic!("`{part}` is not in:\n{text}"))
         };
-        // A whole word before a part of a word: "lock" is also in "blocking".
+        // A whole word and not a part of one: "lock" is also in "blocking".
         let lock = format_docs_brief("lock");
+        assert!(lock.starts_with("path=\"deps:"), "{lock}");
+        assert!(!lock.contains("http_get_sync("), "{lock}");
+        // In a name, a part counts too, after the whole word.
+        let clip = format_docs_brief("text");
         assert!(
-            at(&lock, "path=\"deps:") < at(&lock, "http_get_sync("),
-            "{lock}"
-        );
-        let lock = format_docs(Some("lock"));
-        assert!(
-            at(&lock, "] deps:") < at(&lock, "] http_get_sync"),
-            "{lock}"
+            at(&clip, "path=\"text:") < at(&clip, "write_text("),
+            "{clip}"
         );
         // An agent describes what it needs and does not know the name: every word counts, in
         // any order and any place.
@@ -2184,12 +2338,51 @@ mod tests {
         // Also when only one word of the query is left.
         let one = format_docs_brief("of screenshots");
         assert!(one.contains("img_diff("), "{one}");
-        assert!(one.lines().count() < 6, "{one}");
+        assert!(one.lines().count() <= 8, "{one}");
         // Not every word is known: the entries with the most of them, and no long list.
         let part = format_docs_brief("compare screenshots pixelwise");
-        assert!(part.contains("img_diff("), "{part}");
-        assert!(part.lines().count() < 6, "{part}");
-        assert!(format_docs_brief("zzz_nonexistent qqq_nothing").starts_with("No "));
-        assert!(format_docs(Some("zzz_nonexistent qqq_nothing")).contains("No prelude docs"));
+        assert!(part.starts_with("img_diff("), "{part}");
+        assert!(part.lines().count() <= 6, "{part}");
+        // The answer names the unknown words, or the other entries look like the answer.
+        assert!(part.ends_with("(no entry has: pixelwise)\n"), "{part}");
+        let full = format_docs(Some("rename class in all files"));
+        assert!(full.contains("\n(no entry has: rename)\n"), "{full}");
+        // A guess at a name.
+        let guess = format_docs_brief("read_xlsx");
+        assert!(guess.starts_with("xlsx_rows("), "{guess}");
+        assert!(format_docs_brief("zzz_nonexistent qqq_nowhere").starts_with("No "));
+        assert!(format_docs(Some("zzz_nonexistent qqq_nowhere")).contains("No prelude docs"));
+    }
+
+    #[test]
+    fn test_docs_search_answers_everyday_questions() {
+        // People and agents ask in their own words. Each line has a question and the entries that
+        // answer it.
+        let names = |e: &'static DocEntry| e.name.trim_end_matches(" (SQL)").split(" / ");
+        let mut missed = String::new();
+        for line in include_str!("../tests/search_questions.txt").lines() {
+            let (question, answers) = line.split_once(" = ").unwrap();
+            for answer in answers.split(' ') {
+                let known = DOC_ENTRIES.iter().flat_map(names).any(|n| n == answer);
+                assert!(known, "`{answer}` is no entry: {line}");
+            }
+            let (hits, _) = search_entries(question);
+            assert!(hits.len() <= 8 || !question.contains(' '), "{question}");
+            let first: Vec<&str> = hits.into_iter().take(5).flat_map(names).collect();
+            if !answers.split(' ').any(|a| first.contains(&a)) {
+                missed += &format!("\n{line}\n  found: {}", first.join(", "));
+            }
+        }
+        assert!(
+            missed.is_empty(),
+            "no answer in the first 5 entries. Use the words of the question in the summary, or add the new answer:{missed}"
+        );
+        let mut seen = HashSet::new();
+        for group in SAME_MEANING {
+            assert!(!search_words(group).0.is_empty(), "no entry has: {group}");
+            for word in group.split(' ') {
+                assert!(seen.insert(stem(word)), "`{word}` is in two groups");
+            }
+        }
     }
 }

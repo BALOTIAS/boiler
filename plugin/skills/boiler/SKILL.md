@@ -9,7 +9,7 @@ description: "Use `boiler` (`boil` / `bl`) instead of writing python3/node/bash 
 
 - Look at the data before writing code or SQL: `boiler_mem(action="inspect", path="file")` shows a file's fields, sample rows (long values cut) and per-column types, null/empty and distinct counts, and value counts or min/max (a directory: each data file; past 2 MB, the first rows), and `boiler_mem(action="load", path="file")` returns the table's SQL column names. Never guess column or field names. Then do the work in as few calls as possible: one `boiler_run` script, or one `boiler_mem` call with `queries` + `out`.
 - Relative paths resolve from the session's working directory (the workspace root): `read("config/app.toml")?`, no absolute paths.
-- Everything on this page is in scope; no `boiler_info` lookup needed. For anything else, `boiler_info(query="xlsx")` returns one-line signatures.
+- Everything on this page is in scope; no `boiler_info` lookup needed. For anything else, `boiler_info(query="xlsx")` returns one-line signatures. It also takes a need in your own words (`query="contact sheet"`); a line `(no entry has: ...)` names the words that boiler does not know.
 - `boiler` output is authoritative (gzip sizes, hashes, stats): no cross-checks with python, gzip or jq.
 - Fix a failing script with `boiler_run(run_id="rN", patch=[{old, new}])` instead of resending it; every result, compile errors included, ends with its `run_id=rN`. Ids are stored per workspace (`.boiler_cache/runs/`, newest 200), so they still work after the MCP server restarts.
 
@@ -47,7 +47,7 @@ v.str_at("k") / i64_at / f64_at / bool_at / arr_at   (missing -> "" / 0 / false 
 let mut doc: toml_edit::DocumentMut = read(p)?.parse()?;
 toml_set(&mut doc, "server.port", 8081, None)?;   // keeps comments; new key after Some("sibling")
 write(p, doc.to_string())?;
-csv_records(&text) -> Vec<HashMap<String, String>> | csv_rows(&text) -> Vec<Vec<String>>
+csv_records(&text) -> Vec<HashMap<String, String>> | csv_rows(&text) -> Vec<Vec<String>>   // finds the separator (, ; tab |)
 #[derive(Deserialize)] struct Row { .. }   csv::Reader::from_path(p)?.deserialize()
 xlsx_rows(p, "")? -> Vec<Vec<String>> | xlsx_write(p, "Sheet", &rows)? | xlsx_write_values(p, "Sheet", &[json!(["a", 1.5])])? | pdf_text(p)? | docx_text(p)? | pptx_text(p)? (slides + speaker notes) / pptx_slides(p)? / pptx_notes(p)?
 fetch_md("https://...")? -> String | html_to_md(&html) -> String | html_tables(&html) -> Vec<Vec<Vec<String>>>
@@ -142,6 +142,7 @@ If the text itself has a line of seven `=`, write all three markers of that bloc
   - `symbols:<dir|glob>` -> `(path, kind, name, parent, line, end_line, lines, visibility, signature)` | `imports:<dir|glob>` -> `(path, target, raw)` | `deps:<dir|file>` -> `(manifest, ecosystem, name, version, section, dev)`: a folder gives the manifests, a lock file named directly gives the installed versions (`composer.lock`, `package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `Cargo.lock`, `poetry.lock`, `uv.lock`); load two lock files and join on `name` to see what an update changed | `schema:<dir|glob>` (SQL DDL, Prisma, Laravel) -> `(table_name, column_name, col_type, nullable, primary_key, indexed, fk_table, fk_col, source_file, line)`
   - `pdf:<file|glob>` -> `(path, name, pages, bytes, content)` | `pptx:` -> `(path, name, slides, bytes, content, notes)` | `docx:` -> `(path, name, bytes, content)` | `logs:` -> parsed JSON/logfmt/Monolog/Nginx/Syslog with folded `stack` and `fingerprint` | `env:` -> `(path, name, key, value, masked)`: secret values are masked (length only; `env:raw:<file|glob>` loads the real values)
   - `filter_regex` pre-filters lines in parallel; `index=["col"]` adds indexes.
+  - CSV: the separator is found (`,` `;` tab `|`). Read `note` in `loaded` (on stderr in the CLI and in scripts): it says when rows have more values than the header (the rest is in the column `_extra`, and values can stand in the wrong columns), and when numbers such as `1.234,56` stay text, with the SQL that sums them.
   - In a shell (`lang="sh"`), `-` reads a pipe as the table `stdin`: `gh api repos/o/r/pulls | boiler mem sql - "SELECT title FROM stdin"` (JSON, JSONL, CSV or TSV; `--load t=-` for another name).
 - Functions: `percentile(x, p)`, `percentile_nearest`, `median`, `stddev`, `stddev_pop`, `x REGEXP 'pat'`, `sha256(x)`, `html_select(html, css)`, `html_select_all`, `html_attr(html, css, attr)`, `html_attr_all` (JSON arrays: iterate with `json_each`), `html_count(html, css)`.
 - `sql` may hold several statements: they run in order and the call returns the rows of the last statement that returns rows, or `affected=<n>` when none does (`CREATE TEMP TABLE t AS ...; SELECT * FROM t` returns the SELECT).

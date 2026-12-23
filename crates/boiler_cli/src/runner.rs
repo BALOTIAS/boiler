@@ -2448,7 +2448,7 @@ pub fn run_shell_snippet(
     };
     cmd.args(pass_args);
     let res = run_foreign(cmd, timeout_secs, max_output, stdin_data, true);
-    let failed = fs::read_to_string(&failed_file).unwrap_or_default();
+    let failed = last_failures(&failed_file).unwrap_or_default();
     let _ = fs::remove_file(&failed_file);
     let res = res?;
     if res.timed_out {
@@ -2468,6 +2468,24 @@ pub fn run_shell_snippet(
         exit => failed.last().and_then(|f| failed_command_note(code, f, exit)),
     };
     Ok((res, note, no_failure))
+}
+
+/// The end of the file that the ERR trap wrote. A long loop can write very many failures, and the
+/// last ones are enough.
+fn last_failures(file: &Path) -> std::io::Result<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    const MAX: u64 = 64 * 1024;
+    let mut f = fs::File::open(file)?;
+    let skip = f.metadata()?.len().saturating_sub(MAX);
+    f.seek(SeekFrom::Start(skip))?;
+    let mut bytes = Vec::new();
+    f.read_to_end(&mut bytes)?;
+    let text = String::from_utf8_lossy(&bytes);
+    Ok(match text.split_once('\0') {
+        // The first one is cut.
+        Some((_, rest)) if skip > 0 => rest.to_string(),
+        _ => text.into_owned(),
+    })
 }
 
 /// What the ERR trap of `run_shell_snippet` wrote about one failed command.
@@ -2540,7 +2558,7 @@ impl<'a> ShellFailure<'a> {
         let program = |part: &str| {
             let mut words = part
                 .split_whitespace()
-                .skip_while(|w| w.contains('=') || matches!(*w, "command" | "env" | "time"));
+                .skip_while(|w| w.contains('=') || matches!(*w, "env" | "time"));
             let word = words.next().unwrap_or("");
             let name = word.rsplit('/').next().unwrap_or("");
             match name {
@@ -2576,14 +2594,27 @@ fn only_no_match(code: &str, failed: &ShellFailure) -> bool {
 }
 
 /// Name a command that failed in the middle of a script with exit code 0. `None` for searches and
-/// comparisons, and when the script itself looks at the exit code.
+/// comparisons, and when the script itself handles the failure.
 fn hidden_failure_note(code: &str, failed: &[ShellFailure]) -> Option<String> {
     let lines: Vec<&str> = code.lines().collect();
     let word = regex::Regex::new(r"\b(?:e|f|z|p)?grep\b|\brg\b|\bdiff\b|\bcmp\b").ok()?;
+    let quiet = [
+        SEARCHES,
+        &[
+            "diff", "cmp", "test", "[", "[[", "pgrep", "pkill", "which", "type", "command",
+        ],
+    ]
+    .concat();
     let expected = |f: &ShellFailure| {
+        // A failure in `$(...)` counts when the whole command fails too, and not when the script
+        // handles it, as in `x=$(cmd) || x=none`. And `wait` gives a code above 128 for a program
+        // that a signal stopped, mostly the `kill` of the script.
+        let stopped = f.status > 128 && f.command.split(' ').next() == Some("wait");
+        if f.in_subshell || stopped {
+            return true;
+        }
         let at = f.line_in(&lines);
         let line = at.map_or(f.command, |at| lines[at]);
-        let quiet = [SEARCHES, &["diff", "cmp", "test", "[", "[["]].concat();
         // `x=$(grep ...)` and the like: too unclear for a note.
         let unclear = f.status == 1 && line.contains(['(', '{', '`']) && word.is_match(line);
         let asked = at.is_some_and(|at| lines[at..].iter().take(2).any(|l| l.contains("$?")));

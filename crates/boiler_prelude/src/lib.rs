@@ -441,29 +441,32 @@ fn command(prog: impl AsRef<std::ffi::OsStr>) -> Command {
 fn git_command() -> Command {
     #[cfg(target_os = "macos")]
     {
-        static REAL: OnceLock<Option<PathBuf>> = OnceLock::new();
-        let real = REAL.get_or_init(|| {
-            let path = env::var_os("PATH")?;
-            let first = env::split_paths(&path)
-                .map(|d| d.join("git"))
-                .find(|p| p.is_file())?;
-            if first != Path::new("/usr/bin/git") {
-                return None;
+        // Each call looks at PATH, because the runs of one worker can have different ones.
+        let path = env::var_os("PATH").unwrap_or_default();
+        let mut on_path = env::split_paths(&path).map(|d| d.join("git"));
+        if on_path.find(|p| p.is_file()).as_deref() == Some(Path::new("/usr/bin/git")) {
+            let real = developer_dir().map(|d| d.join("usr/bin/git"));
+            if let Some(real) = real.filter(|p| p.is_file()) {
+                return command(real);
             }
-            let dir = env::var_os("DEVELOPER_DIR")
-                .map(PathBuf::from)
-                .or_else(|| {
-                    let out = command("/usr/bin/xcode-select").arg("-p").output().ok()?;
-                    let dir = String::from_utf8(out.stdout).ok()?;
-                    Some(PathBuf::from(dir.trim_end()))
-                })?;
-            Some(dir.join("usr/bin/git")).filter(|p| p.is_file())
-        });
-        if let Some(real) = real {
-            return command(real);
         }
     }
     command("git")
+}
+
+/// The folder with Apple's developer tools.
+#[cfg(target_os = "macos")]
+fn developer_dir() -> Option<PathBuf> {
+    static SELECTED: OnceLock<Option<PathBuf>> = OnceLock::new();
+    if let Some(dir) = env::var_os("DEVELOPER_DIR") {
+        return Some(dir.into());
+    }
+    let selected = SELECTED.get_or_init(|| {
+        let out = command("/usr/bin/xcode-select").arg("-p").output().ok()?;
+        let dir = String::from_utf8(out.stdout).ok()?;
+        Some(PathBuf::from(dir.trim_end())).filter(|d| d.is_dir())
+    });
+    selected.clone()
 }
 
 /// Run a shell command via `sh -c` and return trimmed stdout, or bail with the last 20 output lines
@@ -636,8 +639,110 @@ pub fn check_quotes<P: AsRef<Path>, S: AsRef<str>>(quotes: &[(P, usize, S)]) -> 
     wrong
 }
 
-/// Parse RFC 4180 CSV text into rows of fields (supports quoted fields, `""` escapes, and embedded newlines).
+/// Parse CSV text into rows of fields (supports quoted fields, `""` escapes, and embedded newlines).
+/// The separator is a comma, or `;`, a tab or `|` when the rows show it (see `csv_separator`). A byte
+/// order mark at the start is left out.
 pub fn csv_rows(text: &str) -> Vec<Vec<String>> {
+    csv_parse(text).0
+}
+
+/// The rows of a CSV text, and its separator.
+fn csv_parse(text: &str) -> (Vec<Vec<String>>, char) {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let sep = csv_separator(text);
+    (csv_split(text, sep), sep)
+}
+
+/// The separator of a CSV text. It is a comma unless commas do not fit and `;` (Excel in many
+/// countries), a tab or `|` does. A separator fits when the header and most of the first rows
+/// contain it. Commas must also give most rows as many fields as the header, and a header that has
+/// a space after each comma has them in its text, as in `Name, first name;City`. One row alone
+/// shows nothing, so a script can still parse a file line by line.
+fn csv_separator(text: &str) -> char {
+    const SAMPLE: usize = 64 * 1024;
+    let sample = &text[..text.floor_char_boundary(SAMPLE)];
+    if !sample.contains([';', '\t', '|']) {
+        return ',';
+    }
+    let header = sample.lines().next().unwrap_or("");
+    let commas_are_text = header.split(',').skip(1).all(|s| s.starts_with(' '));
+    let mut best = (0, 0, ',');
+    for sep in [',', ';', '\t', '|'] {
+        // The end of the sample can cut the last row, which is one row of many.
+        let mut rows = csv_split(sample, sep);
+        rows.retain(|r| !is_blank_line(r));
+        let Some((header, data)) = rows.split_first() else {
+            continue;
+        };
+        let fields = header.len();
+        let split = data.iter().filter(|r| r.len() > 1).count();
+        let same = data.iter().filter(|r| r.len() == fields).count();
+        if fields < 2 || 2 * split <= data.len() {
+            continue;
+        }
+        if sep != ',' {
+            if (same, fields) > (best.0, best.1) {
+                best = (same, fields, sep);
+            }
+        } else if 2 * same > data.len() && !commas_are_text {
+            return ',';
+        }
+    }
+    best.2
+}
+
+fn is_blank_line(row: &[String]) -> bool {
+    row.len() == 1 && row[0].is_empty()
+}
+
+/// CSV rows as a table: without blank lines, and with the values that have no header in one more
+/// column `_extra`, because a text with an unquoted separator makes its row too long. The note
+/// says so, for whoever reads the table.
+fn csv_table(mut rows: Vec<Vec<String>>, sep: char) -> (Vec<Vec<String>>, Option<String>) {
+    rows.retain(|r| !is_blank_line(r));
+    let Some((header, data)) = rows.split_first_mut() else {
+        return (rows, None);
+    };
+    let width = header.len();
+    let (mut long, mut first) = (0, 0);
+    for (i, row) in data.iter_mut().enumerate() {
+        // A separator at the end of each line is common and loses nothing.
+        if row.iter().skip(width).any(|v| !v.trim().is_empty()) {
+            let extra = row.split_off(width).join(&sep.to_string());
+            row.push(extra);
+            long += 1;
+            if long == 1 {
+                first = i + 1;
+            }
+        }
+    }
+    if long == 0 {
+        return (rows, None);
+    }
+    let mut name = "_extra".to_string();
+    while header.contains(&name) {
+        name.push('_');
+    }
+    let note = format!(
+        "{long} of {} rows have more values than the header, the first is data row {first}. Their values can stand in the wrong columns, and the rest is in `{name}`. A common cause is a text with `{}` and no quotes.",
+        data.len(),
+        sep.escape_debug()
+    );
+    header.push(name);
+    (rows, Some(note))
+}
+
+fn csv_split(text: &str, sep: char) -> Vec<Vec<String>> {
+    // With a separator that is not a constant, the loop takes 10 % longer.
+    match sep {
+        ';' => csv_split_at::<';'>(text),
+        '\t' => csv_split_at::<'\t'>(text),
+        '|' => csv_split_at::<'|'>(text),
+        _ => csv_split_at::<','>(text),
+    }
+}
+
+fn csv_split_at<const SEP: char>(text: &str) -> Vec<Vec<String>> {
     let mut rows: Vec<Vec<String>> = Vec::new();
     let mut row: Vec<String> = Vec::new();
     let mut field = String::new();
@@ -661,7 +766,7 @@ pub fn csv_rows(text: &str) -> Vec<Vec<String>> {
                 '"' if field.is_empty() => {
                     in_quotes = true;
                 }
-                ',' => {
+                c if c == SEP => {
                     row.push(std::mem::take(&mut field));
                 }
                 '\r' => {
@@ -687,21 +792,26 @@ pub fn csv_rows(text: &str) -> Vec<Vec<String>> {
     rows
 }
 
-/// Parse RFC 4180 CSV text using the first row as header keys.
+/// Parse CSV text using the first row as header keys, with the separator that `csv_rows` finds.
+/// Values of a row that is longer than the header are in `_extra`, and a line on stderr says so.
 pub fn csv_records(text: &str) -> Vec<HashMap<String, String>> {
-    let mut rows = csv_rows(text).into_iter();
+    let (rows, sep) = csv_parse(text);
+    let (rows, note) = csv_table(rows, sep);
+    if let Some(note) = note {
+        eprintln!("boiler: csv_records: {note}");
+    }
+    let mut rows = rows.into_iter();
     let Some(headers) = rows.next() else {
         return Vec::new();
     };
-    rows.filter(|r| !(r.len() == 1 && r[0].is_empty()))
-        .map(|r| {
-            headers
-                .iter()
-                .enumerate()
-                .map(|(i, h)| (h.clone(), r.get(i).cloned().unwrap_or_default()))
-                .collect()
-        })
-        .collect()
+    rows.map(|r| {
+        headers
+            .iter()
+            .enumerate()
+            .map(|(i, h)| (h.clone(), r.get(i).cloned().unwrap_or_default()))
+            .collect()
+    })
+    .collect()
 }
 
 /// Compute lowercase hex SHA-256 digest of bytes.
@@ -2659,17 +2769,22 @@ pub fn jsonl_file(path: impl AsRef<Path>) -> Result<Vec<Value>> {
         .enumerate()
         .filter(|(_, l)| !l.trim().is_empty())
         .collect();
-    let parsed: Vec<serde_json::Result<Value>> = lines
+    let parsed: Vec<Result<Value>> = lines
         .par_iter()
-        .map(|(_, l)| serde_json::from_str(l))
+        .map(|(i, l)| json_line(p, i + 1, l.as_bytes()))
         .collect();
-    parsed
-        .into_iter()
-        .zip(&lines)
-        .map(|(r, (i, _))| {
-            r.with_context(|| format!("{}:{}: invalid JSON line", p.display(), i + 1))
-        })
-        .collect()
+    parsed.into_iter().collect()
+}
+
+/// One line of a JSON Lines file. The error names the file and the line.
+fn json_line(path: &Path, line_no: usize, line: &[u8]) -> Result<Value> {
+    // Some Windows programs put a byte order mark in front of the first line.
+    let line = line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(line);
+    serde_json::from_slice(line).map_err(|e| {
+        // serde counts from the start of this text, so its "line 1" would mislead.
+        let e = e.to_string().replace(" at line 1 column ", " at column ");
+        anyhow!("{}:{line_no}: invalid JSON line: {e}", path.display())
+    })
 }
 
 /// Mean and standard deviation. `ddof` is numpy's delta degrees of freedom: `0` = population
@@ -2979,7 +3094,8 @@ fn mem_session_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(".boiler_cache/session"))
 }
 
-type LoadedFileEntry = (PathBuf, Option<String>, u64, u128, usize);
+/// Path, sheet, size, time of change, rows and note.
+type LoadedFileEntry = (PathBuf, Option<String>, u64, u128, usize, Option<String>);
 
 static WORKER_KV: OnceLock<Mutex<BTreeMap<String, Vec<u8>>>> = OnceLock::new();
 static WORKER_SQL: OnceLock<Mutex<rusqlite::Connection>> = OnceLock::new();
@@ -4059,15 +4175,26 @@ fn insert_tabular_rows(table: &str, cols: &[String], data_rows: &[Vec<String>]) 
 }
 
 /// Bulk-load a CSV or TSV file (with header row and automatic numeric typing) into a session SQLite table inside one transaction.
+/// The separator is found as in `csv_rows`. Values of a row that is longer than the header are in the
+/// column `_extra`, and a line on stderr says so.
 pub fn mem_sql_load_csv(table: &str, path: impl AsRef<Path>) -> Result<usize> {
-    mem_sql_load_csv_filtered(table, path, None)
+    let (count, note) = mem_sql_load_csv_filtered(table, path, None)?;
+    print_load_note(table, note);
+    Ok(count)
+}
+
+/// A script gets only the row count of a load, so what it has to know about the data goes to stderr.
+fn print_load_note(table: &str, note: Option<String>) {
+    if let Some(note) = note {
+        eprintln!("boiler: table `{table}`: {note}");
+    }
 }
 
 fn mem_sql_load_csv_filtered(
     table: &str,
     path: impl AsRef<Path>,
     filter_regex: Option<&str>,
-) -> Result<usize> {
+) -> Result<(usize, Option<String>)> {
     validate_sql_ident(table)?;
     let p = path.as_ref();
     let text = read_text_auto(p)?;
@@ -4075,28 +4202,78 @@ fn mem_sql_load_csv_filtered(
         .extension()
         .and_then(|s| s.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("tsv"));
-    let rows = parse_delimited(&text, is_tsv)?;
+    let (rows, note) = parse_delimited(&text, is_tsv)?;
     if rows.is_empty() {
         bail!("CSV/TSV file is empty");
     }
     let cols = sanitize_sql_columns(&rows[0]);
+    let filtered: Vec<Vec<String>>;
+    let mut data = &rows[1..];
     if let Some(pat) = filter_regex.map(str::trim).filter(|s| !s.is_empty()) {
         let re = regex_cached(pat)?;
-        let filtered: Vec<Vec<String>> = rows[1..]
+        filtered = data
             .par_iter()
             .filter(|r| re.is_match(&r.join(",")))
             .cloned()
             .collect();
-        insert_tabular_rows(table, &cols, &filtered)
-    } else {
-        insert_tabular_rows(table, &cols, &rows[1..])
+        data = &filtered;
     }
+    let count = insert_tabular_rows(table, &cols, data)?;
+    let notes = [note, comma_number_note(&cols, data)];
+    let notes: Vec<String> = notes.into_iter().flatten().collect();
+    Ok((count, Some(notes.join(" ")).filter(|n| !n.is_empty())))
 }
 
-/// CSV (`csv_rows`) or TSV rows, header included, as the SQL loader reads them.
-fn parse_delimited(text: &str, is_tsv: bool) -> Result<Vec<Vec<String>>> {
+/// SQLite keeps `1.234,56` as text, and SUM reads only the part before the comma. The note names
+/// the columns in which most values are numbers, and some of them with a comma.
+fn comma_number_note(cols: &[String], data: &[Vec<String>]) -> Option<String> {
+    let is_number = |v: &str| {
+        v.starts_with(|c: char| c.is_ascii_digit() || "+-".contains(c))
+            && v.bytes()
+                .all(|b| b.is_ascii_digit() || b".,+-".contains(&b))
+    };
+    let has_comma_numbers = |at: usize| {
+        let values = || data.iter().filter_map(|r| r.get(at)).map(|v| v.trim());
+        if !values().any(|v| v.contains(',')) {
+            return false;
+        }
+        let (mut filled, mut numbers, mut commas) = (0, 0, 0);
+        for v in values().filter(|v| !v.is_empty()) {
+            // Without a unit, as in `3,50 €`.
+            let number = v.trim_end_matches(|c: char| !c.is_ascii_digit());
+            filled += 1;
+            if is_number(number) {
+                numbers += 1;
+                commas += usize::from(number.contains(','));
+            }
+            if filled == 100 && 2 * numbers <= filled {
+                return false; // a column of text
+            }
+        }
+        commas > 0 && 2 * numbers > filled
+    };
+    let found: Vec<&str> = (0..cols.len())
+        .into_par_iter()
+        .filter(|at| has_comma_numbers(*at))
+        .map(|at| cols[at].as_str())
+        .collect();
+    let first = found.first()?;
+    let more = match found.len() {
+        0..=5 => String::new(),
+        n => format!(" and {} more", n - 5),
+    };
+    Some(format!(
+        "Numbers with a comma are text, and SUM reads only the part before the comma: `{}`{more}. For a decimal comma use SUM(REPLACE(REPLACE({first}, '.', ''), ',', '.')), else SUM(REPLACE({first}, ',', '')).",
+        found[..found.len().min(5)].join("`, `")
+    ))
+}
+
+/// The rows of a CSV or TSV text with the header, as the SQL loader stores them, and what to know
+/// about them (see `csv_table`).
+fn parse_delimited(text: &str, is_tsv: bool) -> Result<(Vec<Vec<String>>, Option<String>)> {
     if !is_tsv {
-        return Ok(csv_rows(text));
+        let (rows, sep) = csv_parse(text);
+        return Ok(csv_table(rows, sep));
     }
     let mut rdr = csv::ReaderBuilder::new()
         .delimiter(b'\t')
@@ -4108,7 +4285,7 @@ fn parse_delimited(text: &str, is_tsv: bool) -> Result<Vec<Vec<String>>> {
         let rec = rec.context("invalid TSV row")?;
         out.push(rec.iter().map(str::to_string).collect());
     }
-    Ok(out)
+    Ok(csv_table(out, '\t'))
 }
 
 fn json_to_rusqlite_value(v: &Value) -> rusqlite::types::Value {
@@ -4217,14 +4394,16 @@ fn mem_sql_load_jsonl_filtered(
         (None, Some(v)) => v.as_slice(),
         _ => &[],
     };
-    let lines: Vec<&[u8]> = raw_bytes
+    let lines: Vec<(usize, &[u8])> = raw_bytes
         .split(|&b| b == b'\n')
         .map(|l| l.strip_suffix(b"\r").unwrap_or(l).trim_ascii())
-        .filter(|l| !l.is_empty())
+        .enumerate()
+        .filter(|(_, l)| !l.is_empty())
         .collect();
-    let parsed: Result<Vec<Option<serde_json::Map<String, Value>>>> = lines
+    // All results first: the error is then the first bad line of the file, not of any thread.
+    let parsed: Vec<Result<Option<serde_json::Map<String, Value>>>> = lines
         .par_iter()
-        .map(|line| {
+        .map(|(i, line)| {
             if let Some(ref re) = re_opt {
                 if let Ok(s) = std::str::from_utf8(line) {
                     if !re.is_match(s) {
@@ -4232,14 +4411,19 @@ fn mem_sql_load_jsonl_filtered(
                     }
                 }
             }
-            let val: Value = serde_json::from_slice(line).context("invalid JSONL row")?;
-            match val {
+            match json_line(p, i + 1, line)? {
                 Value::Object(map) => Ok(Some(map)),
-                _ => bail!("expected JSON object per JSONL line"),
+                _ => bail!(
+                    "{}:{}: expected a JSON object in each line",
+                    p.display(),
+                    i + 1
+                ),
             }
         })
         .collect();
-    let maps: Vec<serde_json::Map<String, Value>> = parsed?.into_iter().flatten().collect();
+    let maps: Vec<Option<serde_json::Map<String, Value>>> =
+        parsed.into_iter().collect::<Result<_>>()?;
+    let maps: Vec<_> = maps.into_iter().flatten().collect();
     insert_json_objects(table, &maps)
 }
 
@@ -6112,7 +6296,8 @@ pub fn mem_sql_load_file(table: &str, path: impl AsRef<Path>) -> Result<usize> {
         return Ok(n);
     }
     let (actual_path, sheet) = split_sql_path_and_sheet(path.as_ref());
-    let n = load_file_with_sheet(table, &actual_path, sheet.as_deref())?;
+    let (n, note) = load_file_with_opts(table, &actual_path, sheet.as_deref(), None)?;
+    print_load_note(table, note);
     register_sql_source_aliases(table, &raw, sheet.as_deref());
     Ok(n)
 }
@@ -6146,20 +6331,21 @@ fn load_structured_items(
     insert_json_objects(table, &maps)
 }
 
+/// Load a file by its extension. Returns the row count, and a note when the data needs attention.
 fn load_file_with_opts(
     table: &str,
     path: &Path,
     sheet: Option<&str>,
     filter_regex: Option<&str>,
-) -> Result<usize> {
+) -> Result<(usize, Option<String>)> {
     let ext = path
         .extension()
         .and_then(|s| s.to_str())
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_default();
-    match ext.as_str() {
+    let count = match ext.as_str() {
         "jsonl" | "ndjson" => mem_sql_load_jsonl_filtered(table, path, filter_regex),
-        "csv" | "tsv" => mem_sql_load_csv_filtered(table, path, filter_regex),
+        "csv" | "tsv" => return mem_sql_load_csv_filtered(table, path, filter_regex),
         "xlsx" | "xls" | "ods" => mem_sql_load_xlsx(table, path, sheet),
         "json" => {
             // One JSON value or several back to back; `sheet` (`file.json@a.b`) picks nested rows.
@@ -6195,17 +6381,14 @@ fn load_file_with_opts(
             "unsupported SQL load extension `.{other}` for `{}` (expected one of: {SQL_LOAD_SOURCES})",
             path.display()
         ),
-    }
+    }?;
+    Ok((count, None))
 }
 
 /// Every extension `load_file_with_opts` matches and every prefix `mem_sql_load_file` strips;
 /// `test_sql_load_sources_listed` fails when one is missing.
 const SQL_LOAD_SOURCES: &str =
     "jsonl, ndjson, csv, tsv, xlsx, xls, ods, json, yaml, yml, toml, pdf, docx, pptx, html, htm, md, sqlite, db, fs:, text:, lines:, pdf:, docx:, pptx:, logs:, env:, git:, symbols:, imports:, deps:, schema:";
-
-fn load_file_with_sheet(table: &str, path: &Path, sheet: Option<&str>) -> Result<usize> {
-    load_file_with_opts(table, path, sheet, None)
-}
 
 #[doc(hidden)]
 pub fn derive_sql_table_name(path: &Path) -> String {
@@ -6332,10 +6515,12 @@ pub fn mem_sql_load_cached(
     table: &str,
     path: impl AsRef<Path>,
     sheet: Option<&str>,
-) -> Result<(usize, bool, Vec<String>)> {
+) -> Result<Value> {
     mem_sql_load_cached_opts(table, path, sheet, None, &[])
 }
 
+/// Load a source and describe the table for the `loaded` list of `boiler mem`: `cached` is true when
+/// the table was still there, and `note` says what to know about the data.
 #[doc(hidden)]
 pub fn mem_sql_load_cached_opts(
     table: &str,
@@ -6343,100 +6528,61 @@ pub fn mem_sql_load_cached_opts(
     sheet: Option<&str>,
     filter_regex: Option<&str>,
     indexes: &[String],
-) -> Result<(usize, bool, Vec<String>)> {
+) -> Result<Value> {
     validate_sql_ident(table)?;
     let filter_norm = filter_regex.map(str::trim).filter(|s| !s.is_empty());
     let raw_str = path.as_ref().to_string_lossy();
-    if let Some(spec) = raw_str.strip_prefix("fs:") {
-        let count = mem_sql_load_fs(table, spec)?;
+    let describe = |rows: usize, cached: bool, cols: Vec<String>, note: Option<String>| {
+        let mut v = json!({"table": table, "rows": rows, "cached": cached, "columns": cols});
+        if let Some(note) = note {
+            v["note"] = note.into();
+        }
+        v
+    };
+    let loaded = |rows: usize| -> Result<Value> {
         create_table_indexes(table, indexes)?;
         register_sql_source_aliases(table, &raw_str, None);
         let (_, cols) = with_mem_conn(|conn| sqlite_table_columns(conn, table))?;
-        return Ok((count, false, cols));
+        Ok(describe(rows, false, cols, None))
+    };
+    if let Some(spec) = raw_str.strip_prefix("fs:") {
+        return loaded(mem_sql_load_fs(table, spec)?);
     }
     if let Some(spec) = raw_str.strip_prefix("text:") {
-        let count = mem_sql_load_text(table, spec)?;
-        create_table_indexes(table, indexes)?;
-        register_sql_source_aliases(table, &raw_str, None);
-        let (_, cols) = with_mem_conn(|conn| sqlite_table_columns(conn, table))?;
-        return Ok((count, false, cols));
+        return loaded(mem_sql_load_text(table, spec)?);
     }
     if let Some(spec) = raw_str.strip_prefix("lines:") {
-        let count = mem_sql_load_lines(table, spec, filter_norm)?;
-        create_table_indexes(table, indexes)?;
-        register_sql_source_aliases(table, &raw_str, None);
-        let (_, cols) = with_mem_conn(|conn| sqlite_table_columns(conn, table))?;
-        return Ok((count, false, cols));
+        return loaded(mem_sql_load_lines(table, spec, filter_norm)?);
     }
     if let Some(spec) = raw_str.strip_prefix("pdf:") {
-        let count = mem_sql_load_pdf(table, spec)?;
-        create_table_indexes(table, indexes)?;
-        register_sql_source_aliases(table, &raw_str, None);
-        let (_, cols) = with_mem_conn(|conn| sqlite_table_columns(conn, table))?;
-        return Ok((count, false, cols));
+        return loaded(mem_sql_load_pdf(table, spec)?);
     }
     if let Some(spec) = raw_str.strip_prefix("docx:") {
-        let count = mem_sql_load_docx(table, spec)?;
-        create_table_indexes(table, indexes)?;
-        register_sql_source_aliases(table, &raw_str, None);
-        let (_, cols) = with_mem_conn(|conn| sqlite_table_columns(conn, table))?;
-        return Ok((count, false, cols));
+        return loaded(mem_sql_load_docx(table, spec)?);
     }
     if let Some(spec) = raw_str.strip_prefix("pptx:") {
-        let count = mem_sql_load_pptx(table, spec)?;
-        create_table_indexes(table, indexes)?;
-        register_sql_source_aliases(table, &raw_str, None);
-        let (_, cols) = with_mem_conn(|conn| sqlite_table_columns(conn, table))?;
-        return Ok((count, false, cols));
+        return loaded(mem_sql_load_pptx(table, spec)?);
     }
     if let Some(spec) = raw_str.strip_prefix("logs:") {
-        let count = mem_sql_load_logs(table, spec, filter_norm)?;
-        create_table_indexes(table, indexes)?;
-        register_sql_source_aliases(table, &raw_str, None);
-        let (_, cols) = with_mem_conn(|conn| sqlite_table_columns(conn, table))?;
-        return Ok((count, false, cols));
+        return loaded(mem_sql_load_logs(table, spec, filter_norm)?);
     }
     if let Some(spec) = raw_str.strip_prefix("env:") {
-        let count = mem_sql_load_env(table, spec)?;
-        create_table_indexes(table, indexes)?;
-        register_sql_source_aliases(table, &raw_str, None);
-        let (_, cols) = with_mem_conn(|conn| sqlite_table_columns(conn, table))?;
-        return Ok((count, false, cols));
+        return loaded(mem_sql_load_env(table, spec)?);
     }
     if let Some(spec) = raw_str.strip_prefix("git:") {
-        let count = mem_sql_load_git(table, spec)?;
-        create_table_indexes(table, indexes)?;
-        register_sql_source_aliases(table, &raw_str, None);
-        let (_, cols) = with_mem_conn(|conn| sqlite_table_columns(conn, table))?;
-        return Ok((count, false, cols));
+        return loaded(mem_sql_load_git(table, spec)?);
     }
     if let Some(spec) = raw_str.strip_prefix("symbols:") {
-        let count = mem_sql_load_symbols(table, spec)?;
-        create_table_indexes(table, indexes)?;
-        register_sql_source_aliases(table, &raw_str, None);
-        let (_, cols) = with_mem_conn(|conn| sqlite_table_columns(conn, table))?;
-        return Ok((count, false, cols));
+        return loaded(mem_sql_load_symbols(table, spec)?);
     }
     if let Some(spec) = raw_str.strip_prefix("imports:") {
-        let count = mem_sql_load_imports(table, spec)?;
-        create_table_indexes(table, indexes)?;
-        register_sql_source_aliases(table, &raw_str, None);
-        let (_, cols) = with_mem_conn(|conn| sqlite_table_columns(conn, table))?;
-        return Ok((count, false, cols));
+        return loaded(mem_sql_load_imports(table, spec)?);
     }
     if let Some(spec) = raw_str.strip_prefix("deps:") {
-        let count = mem_sql_load_deps(table, spec)?;
-        create_table_indexes(table, indexes)?;
-        register_sql_source_aliases(table, &raw_str, None);
-        let (_, cols) = with_mem_conn(|conn| sqlite_table_columns(conn, table))?;
-        return Ok((count, false, cols));
+        return loaded(mem_sql_load_deps(table, spec)?);
     }
     if let Some(spec) = raw_str.strip_prefix("schema:") {
-        let count = mem_sql_load_schema(table, spec)?;
-        create_table_indexes(table, indexes)?;
-        register_sql_source_aliases(table, &raw_str, None);
-        let (_, cols) = with_mem_conn(|conn| sqlite_table_columns(conn, table))?;
-        return Ok((count, false, cols));
+        return loaded(mem_sql_load_schema(table, spec)?);
     }
     if let Some(kind) = auto_sql_loader_kind(&raw_str) {
         let has_glob = raw_str.contains('*') || raw_str.contains('?') || raw_str.contains('[');
@@ -6470,7 +6616,7 @@ pub fn mem_sql_load_cached_opts(
                 _ => unreachable!(),
             };
             register_sql_source_aliases(table, &raw_str, None);
-            return Ok((count, false, cols));
+            return Ok(describe(count, false, cols, None));
         }
     }
     let (actual_path, path_sheet) = split_sql_path_and_sheet(path.as_ref());
@@ -6497,7 +6643,7 @@ pub fn mem_sql_load_cached_opts(
                 .map_err(|_| anyhow!("loaded-file cache lock poisoned"))?;
             guard.get(table).cloned()
         };
-        if let Some((c_path, c_sheet, c_len, c_mtime, c_rows)) = cached_entry {
+        if let Some((c_path, c_sheet, c_len, c_mtime, c_rows, c_note)) = cached_entry {
             if c_path == canon
                 && c_sheet == effective_sheet
                 && c_len == len
@@ -6507,13 +6653,14 @@ pub fn mem_sql_load_cached_opts(
                 if exists {
                     create_table_indexes(table, indexes)?;
                     register_sql_source_aliases(table, &raw_str, effective_sheet.as_deref());
-                    return Ok((c_rows, true, cols));
+                    return Ok(describe(c_rows, true, cols, c_note));
                 }
             }
         }
     }
 
-    let count = load_file_with_opts(table, &actual_path, effective_sheet.as_deref(), filter_norm)?;
+    let (count, note) =
+        load_file_with_opts(table, &actual_path, effective_sheet.as_deref(), filter_norm)?;
     create_table_indexes(table, indexes)?;
     register_sql_source_aliases(table, &raw_str, effective_sheet.as_deref());
     let (_, cols) = with_mem_conn(|conn| sqlite_table_columns(conn, table))?;
@@ -6521,11 +6668,18 @@ pub fn mem_sql_load_cached_opts(
         if let Ok(mut guard) = worker_loaded_files().lock() {
             guard.insert(
                 table.to_string(),
-                (canon, effective_sheet, len, mtime_nanos, count),
+                (
+                    canon,
+                    effective_sheet,
+                    len,
+                    mtime_nanos,
+                    count,
+                    note.clone(),
+                ),
             );
         }
     }
-    Ok((count, false, cols))
+    Ok(describe(count, false, cols, note))
 }
 
 #[doc(hidden)]
@@ -7140,47 +7294,39 @@ fn inspect_single_file(p: &Path) -> Value {
             }
         }
         "csv" | "tsv" => {
-            if let Ok(file) = fs::File::open(p) {
-                let mut rdr = BufReader::new(file);
-                let mut first = String::new();
-                let mut lines_buf = Vec::new();
-                for _ in 0..3 {
-                    first.clear();
-                    if rdr.read_line(&mut first).unwrap_or(0) == 0 {
-                        break;
+            if let Ok(mm) = mmap_file(p) {
+                let line_count = mm[..].iter().filter(|&&b| b == b'\n').count();
+                info.insert(
+                    "approx_rows".to_string(),
+                    serde_json::json!(line_count.saturating_sub(1)),
+                );
+                let whole = mm.len() <= PROFILE_MAX_BYTES;
+                let head = if whole {
+                    &mm[..]
+                } else {
+                    let cut = mm[..PROFILE_MAX_BYTES].iter().rposition(|&b| b == b'\n');
+                    &mm[..cut.map_or(0, |i| i + 1)]
+                };
+                let text = decode_text_auto(head);
+                let samples: Vec<String> = text
+                    .lines()
+                    .skip(1)
+                    .take(2)
+                    .map(|l| cut_chars(l, 2 * SAMPLE_VALUE_CHARS))
+                    .collect();
+                info.insert("sample_lines".to_string(), serde_json::json!(samples));
+                if let Ok((mut rows, note)) = parse_delimited(&text, ext == "tsv") {
+                    if !whole && rows.len() > 1 {
+                        rows.pop(); // the cut may split the last row
                     }
-                    lines_buf.push(first.trim_end_matches(&['\r', '\n'][..]).to_string());
-                }
-                if !lines_buf.is_empty() {
-                    let delim = if ext == "tsv" { '\t' } else { ',' };
-                    let cols: Vec<String> = lines_buf[0].split(delim).map(str::to_string).collect();
-                    info.insert("columns".to_string(), serde_json::json!(cols));
-                    let samples: Vec<String> = lines_buf[1..]
-                        .iter()
-                        .map(|l| cut_chars(l, 2 * SAMPLE_VALUE_CHARS))
-                        .collect();
-                    info.insert("sample_lines".to_string(), serde_json::json!(samples));
-                }
-                if let Ok(mm) = mmap_file(p) {
-                    let line_count = mm[..].iter().filter(|&&b| b == b'\n').count();
-                    info.insert(
-                        "approx_rows".to_string(),
-                        serde_json::json!(line_count.saturating_sub(1)),
-                    );
-                    let whole = mm.len() <= PROFILE_MAX_BYTES;
-                    let head = if whole {
-                        &mm[..]
-                    } else {
-                        let cut = mm[..PROFILE_MAX_BYTES].iter().rposition(|&b| b == b'\n');
-                        &mm[..cut.map_or(0, |i| i + 1)]
-                    };
-                    if let Ok(mut rows) = parse_delimited(&decode_text_auto(head), ext == "tsv") {
-                        if !whole && rows.len() > 1 {
-                            rows.pop(); // the cut may split the last row
-                        }
-                        if let Some(profile) = tabular_profile(&rows, whole) {
-                            info.insert("profile".to_string(), profile);
-                        }
+                    if let Some(header) = rows.first() {
+                        info.insert("columns".to_string(), serde_json::json!(header));
+                    }
+                    if let Some(note) = note {
+                        info.insert("note".to_string(), note.into());
+                    }
+                    if let Some(profile) = tabular_profile(&rows, whole) {
+                        info.insert("profile".to_string(), profile);
                     }
                 }
             }
@@ -11987,9 +12133,27 @@ mod tests {
 
         let bad = dir.join("bad.jsonl");
         write(&bad, "{\"a\":1}\n\n{\"a\":2}\n{oops\n[not closed\n").unwrap();
+        let place = "bad.jsonl:4: invalid JSON line: key must be a string at column 2";
         let err = format!("{:#}", jsonl_file(&bad).unwrap_err());
-        assert!(err.contains("bad.jsonl:4:"), "{err}");
+        assert!(err.ends_with(place), "{err}");
         assert!(jsonl_file(dir.join("missing.jsonl")).is_err());
+        // The SQL loader names the same place, and it wants objects.
+        let load_err = |path: &Path| {
+            let err = mem_sql_load_jsonl("t_bad_jsonl", path).unwrap_err();
+            format!("{err:#}")
+        };
+        let err = load_err(&bad);
+        assert!(err.ends_with(place), "{err}");
+        write(&bad, "{\"a\":1}\n\n[1]\n2\n").unwrap();
+        let err = load_err(&bad);
+        assert!(
+            err.ends_with("bad.jsonl:3: expected a JSON object in each line"),
+            "{err}"
+        );
+        // A byte order mark at the start is no error.
+        write(&bad, "\u{feff}{\"a\":1}\n{\"a\":2}\n").unwrap();
+        assert_eq!(jsonl_file(&bad).unwrap()[0].i64_at("a"), 1);
+        assert_eq!(mem_sql_load_jsonl("t_bad_jsonl", &bad).unwrap(), 2);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -12197,6 +12361,114 @@ mod tests {
         assert_eq!(fnv1a_hex(""), "cbf29ce484222325");
         assert_eq!(fnv1a_hex("boiler"), fnv1a_hex("boiler"));
         assert_ne!(fnv1a_hex("boiler"), fnv1a_hex("python"));
+    }
+
+    #[test]
+    fn test_csv_finds_the_separator() {
+        // The text, and its row 1 (the first below the header).
+        let long = format!("id;note\n{}", "1;\"x; y\n, z\"\n".repeat(9000));
+        for (text, row) in [
+            ("id;name\n1;a\n2;b\n", vec!["1", "a"]),
+            ("\u{feff}id;name\r\n1;a\r\n", vec!["1", "a"]),
+            ("id\tname\n1\ta, b\n2\tc, d\n", vec!["1", "a, b"]),
+            ("id|name\n1|a\n", vec!["1", "a"]),
+            // Two separators fit: the one with more fields.
+            ("a;b|c|d\n1;2|3|4\n", vec!["1;2", "3", "4"]),
+            // A decimal comma, a comma in the header, a separator in quotes, and one at the end.
+            (
+                "day;sum\n1.2.;1.234,56\n2.2.;3,50\n",
+                vec!["1.2.", "1.234,56"],
+            ),
+            ("day;sum, net\n1.2.;3,50\n", vec!["1.2.", "3,50"]),
+            ("Name, first;City\nLee, Ann;Ulm\n", vec!["Lee, Ann", "Ulm"]),
+            ("a;b\n\"x;y\";2\n", vec!["x;y", "2"]),
+            ("a;b\n1;2;\n\n3;4;\n", vec!["1", "2", ""]),
+            // Longer than the part that decides, which then ends in the middle of a row.
+            (&long, vec!["1", "x; y\n, z"]),
+            // These stay with the comma: other separators are only in the text, or in one line.
+            ("id,box(x;y;w)\n1,0;0;5\n2,1;1;6\n", vec!["1", "0;0;5"]),
+            ("a,b\n1,x;y\n", vec!["1", "x;y"]),
+            ("a;b,c;d\n1;2,3;4\n", vec!["1;2", "3;4"]),
+            ("a,b,c\n1;2\n3\n4;5\n", vec!["1;2"]),
+            (
+                "note (short; plain)\nhello\ngood; bad\nend\n",
+                vec!["hello"],
+            ),
+        ] {
+            assert_eq!(csv_rows(text)[1], row, "{}", clip(text, 80));
+        }
+        assert_eq!(csv_rows("\u{feff}id;name\n1;a\n")[0], ["id", "name"]);
+        assert!(csv_rows(&long).iter().all(|r| r.len() == 2));
+        // A script that parses a file line by line gets the same as before.
+        assert_eq!(csv_rows("1;2;3"), [["1;2;3"]]);
+        assert_eq!(csv_records("\u{feff}id;n\n7;a\n")[0]["id"], "7");
+    }
+
+    #[test]
+    fn test_csv_keeps_the_values_of_long_rows() {
+        let recs = csv_records("a,b\n1,2\n\n4,5,6,7\n");
+        assert_eq!(recs.len(), 2);
+        assert_eq!(recs[0]["_extra"], "");
+        assert_eq!(
+            ["a", "b", "_extra"].map(|k| &*recs[1][k]),
+            ["4", "5", "6,7"]
+        );
+        // A separator at the end of each line loses nothing, and a name is not used twice.
+        assert!(!csv_records("a,b\n1,2,\n3,4,\n")[0].contains_key("_extra"));
+        assert_eq!(csv_records("_extra;b\n1;2;3\n")[0]["_extra_"], "3");
+
+        let dir = std::env::temp_dir().join(format!("boiler_prelude_csv_{}", std::process::id()));
+        let load = |name: &str, text: &str| {
+            let path = dir.join(name);
+            write(&path, text).unwrap();
+            let table = name.replace('.', "_");
+            let info = mem_sql_load_cached(&table, &path, None).unwrap();
+            (
+                info,
+                mem_sql_query(&format!("SELECT * FROM {table}")).unwrap(),
+            )
+        };
+        for (name, sep) in [("long.csv", ','), ("long.tsv", '\t'), ("semi.csv", ';')] {
+            let text = "id,note\n\n1,plain\n2,hello, world\n".replace(',', &sep.to_string());
+            let (info, rows) = load(name, &text);
+            assert_eq!(info["columns"], json!(["id", "note", "_extra"]), "{name}");
+            let want = json!([{"id": 1, "note": "plain", "_extra": null},
+                {"id": 2, "note": "hello", "_extra": " world"}]);
+            assert_eq!(json!(rows), want, "{name}");
+            let note = info.str_at("note");
+            assert!(note.starts_with("1 of 2 rows have more values"), "{note}");
+            assert!(note.contains("the first is data row 2."), "{note}");
+        }
+        let text = "id,note\n1,\"a, b\"\n2,\"1, 2 or 3\"\n3\n4,\"1,5\"\n";
+        let (info, _) = load("fine.csv", text);
+        assert!(info.get("note").is_none(), "{info}");
+
+        // Numbers with a comma: the note names the column, and its SQL gives the right sum.
+        let text = "day;price;n;note\n1.2.26;1.234,56 €;1;a, b\n2.2.26;3,50 €;2;5\n3.2.26;-;3;c\n";
+        let (info, _) = load("money.csv", text);
+        let note = info.str_at("note");
+        assert!(note.contains("before the comma: `price`. "), "{note}");
+        let sum = |sql: &str| {
+            let rows = mem_sql_query(&format!("SELECT {sql} AS s FROM money_csv")).unwrap();
+            rows[0].f64_at("s")
+        };
+        let sql = note.split("decimal comma use ").nth(1).unwrap();
+        assert_eq!(sum(sql.split(", else").next().unwrap()), 1238.06);
+        assert_ne!(sum("SUM(price)"), 1238.06);
+        let (_, _) = load("money.csv", "price,n\n\"1,234.5\",1\n\"10\",2\n");
+        assert_eq!(sum("SUM(REPLACE(price, ',', ''))"), 1244.5);
+
+        // Inspect reads the header the same way.
+        let path = dir.join("look.csv");
+        write(&path, b"\xef\xbb\xbfid;\"full; name\"\n1;a\n2;b;c\n").unwrap();
+        let info = mem_inspect_path(&path).unwrap();
+        assert_eq!(info["columns"], json!(["id", "full; name", "_extra"]));
+        assert_eq!(info["sample_lines"], json!(["1;a", "2;b;c"]));
+        assert!(info.str_at("note").contains("row 2"), "{info}");
+        write(&path, b"name,ort\nM\xfcller,K\xf6ln\n").unwrap();
+        let info = mem_inspect_path(&path).unwrap();
+        assert_eq!(info["sample_lines"], json!(["Müller,Köln"]));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -12950,9 +13222,9 @@ mod tests {
         assert!(todo[1].str_at("path").ends_with("util.js"));
         assert_eq!(todo[1].i64_at("line_no"), 3);
         assert_eq!(todo[1].str_at("line"), "  let a; // TODO two");
-        let (kept, _, cols) =
-            mem_sql_load_cached_opts("code_todo", &spec, None, Some("TODO"), &[]).unwrap();
-        assert_eq!((kept, cols.join(",")), (2, "path,line_no,line".to_string()));
+        let kept = mem_sql_load_cached_opts("code_todo", &spec, None, Some("TODO"), &[]).unwrap();
+        assert_eq!(kept["rows"], 2);
+        assert_eq!(kept["columns"], json!(["path", "line_no", "line"]));
 
         let glob_pages = format!("text:{}/*.html", pages_dir.display());
         assert_eq!(mem_sql_load_file("site_pages", &glob_pages).unwrap(), 2);
@@ -12994,7 +13266,7 @@ mod tests {
         assert_eq!(erows[0].i64_at("ok"), 1);
         assert_eq!(erows[1].str_at("tag"), "x");
 
-        let (fn_rows, fn_hit, _) = mem_sql_load_cached_opts(
+        let filtered = mem_sql_load_cached_opts(
             "events_co",
             &jsonl_path,
             None,
@@ -13002,8 +13274,7 @@ mod tests {
             &["id".to_string()],
         )
         .unwrap();
-        assert_eq!(fn_rows, 2);
-        assert!(!fn_hit);
+        assert!(filtered["rows"] == 2 && filtered["cached"] == false);
 
         let chart_svg = dir.join("svc_counts.svg");
         let svg_rows = mem_sql_write_query_opts(
@@ -13148,17 +13419,15 @@ mod tests {
         TEST_WORKER_MODE_OVERRIDE.with(|c| c.set(Some(true)));
         mem_set("ram_only", &json!({"fast": true})).unwrap();
         assert!(mem_get("ram_only").unwrap().bool_at("fast"));
-        let (n1, hit1, cols1) = mem_sql_load_cached("ram_items", &csv_path, None).unwrap();
-        assert_eq!(n1, 2);
-        assert!(!hit1);
-        assert_eq!(cols1, vec!["name".to_string(), "qty".to_string()]);
-        let (n2, hit2, _) = mem_sql_load_cached("ram_items", &csv_path, None).unwrap();
-        assert_eq!(n2, 2);
-        assert!(hit2);
+        let load = || mem_sql_load_cached("ram_items", &csv_path, None).unwrap();
+        let want =
+            json!({"table": "ram_items", "rows": 2, "cached": false, "columns": ["name", "qty"]});
+        assert_eq!(load(), want);
+        let again = load();
+        assert!(again["rows"] == 2 && again["cached"] == true, "{again}");
         write(&csv_path, b"name,qty\napple,10\nbanana,20\ncherry,30\n").unwrap();
-        let (n3, hit3, _) = mem_sql_load_cached("ram_items", &csv_path, None).unwrap();
-        assert_eq!(n3, 3);
-        assert!(!hit3);
+        let third = load();
+        assert!(third["rows"] == 3 && third["cached"] == false, "{third}");
         let rrows =
             mem_sql_query("SELECT COUNT(*) AS c, median(qty) AS med FROM ram_items").unwrap();
         assert_eq!(rrows[0].i64_at("c"), 3);

@@ -64,9 +64,10 @@ if docs_crates != landing_crates {
 }
 
 // 4. Verify crate & helper counts across docs and landing page
-let re_crates_n = regex_cached(r"(?i)\b(\d+)\s+(?:bundled\s+|precompiled\s+)?crates?\b")?;
+// The number can stand in code marks: `74` bundled crates.
+let re_crates_n = regex_cached(r"(?i)\b(\d+)`?\s+(?:bundled\s+|precompiled\s+)?crates?\b")?;
 let re_crates_paren = regex_cached(r"(?i)crates?\s*\((\d+)\)")?;
-let re_helpers_n = regex_cached(r"(?i)\b(\d+)\s+(?:prelude\s+)?helpers?\b")?;
+let re_helpers_n = regex_cached(r"(?i)\b(\d+)`?\s+(?:prelude\s+)?helpers?\b")?;
 
 let count_files = [
     "README.md",

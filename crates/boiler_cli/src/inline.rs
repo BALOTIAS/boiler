@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// The shell code of `cmd` without comments, heredoc bodies and quoted text, so that a commit
 /// message about `python3 -c` is no script. `$(...)` in double quotes is code and stays, and so
 /// does a quoted word without spaces and shell characters, such as a path.
-fn shell_skeleton(cmd: &str) -> String {
+pub fn shell_skeleton(cmd: &str) -> String {
     let c: Vec<char> = cmd.chars().collect();
     let mut out = String::new();
     // `)` for each open `$(`, `"` for each open double quote.
@@ -138,6 +138,8 @@ struct Patterns {
     written: [regex::Regex; 2],
     /// Packages that boiler has no replacement for.
     packages: regex::Regex,
+    /// A module name that a node script loads, without `node:` names.
+    loads: regex::Regex,
 }
 
 fn patterns() -> &'static Patterns {
@@ -155,6 +157,9 @@ fn patterns() -> &'static Patterns {
         ],
         packages: regex(
             r#"(?m)(?:^|[;'"\s])(?:import|from|require\(|import\()\s*['"]?(?:numpy|pandas|scipy|matplotlib|sklearn|torch|tensorflow|transformers|PIL|cv2|bs4|requests|httpx|selenium|playwright|@playwright|puppeteer|django|flask|sqlalchemy|boto3|openpyxl|docx|pptx)\b"#,
+        ),
+        loads: regex(
+            r#"(?:\brequire\(|\bimport\(|\bimport|\bfrom)\s*\\?['"]([@\w./$-]+)\\?['"]"#,
         ),
     })
 }
@@ -192,7 +197,64 @@ pub fn inline_script(cmd: &str) -> Option<&'static str> {
     if cmd.contains("# no-boiler") || p.packages.is_match(cmd) {
         return None;
     }
+    if found == "node" && uses_npm_package(cmd) {
+        return None;
+    }
     Some(found)
+}
+
+/// True when a node script loads a package that is not part of node, by name or from
+/// `node_modules`.
+fn uses_npm_package(cmd: &str) -> bool {
+    const BUILT_IN: &[&str] = &[
+        "assert",
+        "async_hooks",
+        "buffer",
+        "child_process",
+        "cluster",
+        "console",
+        "constants",
+        "crypto",
+        "dgram",
+        "diagnostics_channel",
+        "dns",
+        "domain",
+        "events",
+        "fs",
+        "http",
+        "http2",
+        "https",
+        "inspector",
+        "module",
+        "net",
+        "os",
+        "path",
+        "perf_hooks",
+        "process",
+        "punycode",
+        "querystring",
+        "readline",
+        "repl",
+        "stream",
+        "string_decoder",
+        "sys",
+        "timers",
+        "tls",
+        "tty",
+        "url",
+        "util",
+        "v8",
+        "vm",
+        "wasi",
+        "worker_threads",
+        "zlib",
+    ];
+    let loads = &patterns().loads;
+    cmd.contains("node_modules/")
+        || loads.captures_iter(cmd).any(|c| {
+            let name = c[1].split('/').next().unwrap_or("");
+            !name.is_empty() && !name.starts_with(['.', '$']) && !BUILT_IN.contains(&name)
+        })
 }
 
 /// The answer of a Claude Code `PreToolUse` hook for a shell command with an inline script. It only
@@ -402,6 +464,11 @@ mod tests {
             ("node -e 'console.log(1)'", "node"),
             ("node --input-type=module -e \"let a\"", "node"),
             ("node -p '1+1'", "node"),
+            (
+                "node -e \"require('fs/promises'); require('./a.js')\"",
+                "node",
+            ),
+            ("node -e \"import fs from 'node:fs'\"", "node"),
             ("node - <<'JS'\nlet a\nJS", "node"),
             ("perl -pi -e 's/a/b/' f", "perl"),
             ("perl -0pi -e 's/a/b/' f", "perl"),
@@ -447,6 +514,9 @@ mod tests {
             "python3 -c 'import pandas as pd; print(1)'",
             "python3 - <<'EOF'\nfrom playwright.sync_api import x\nEOF",
             "node -e \"const { chromium } = require('playwright')\"",
+            "node -e \"const p = require('postcss'); p()\"",
+            "node --input-type=module -e \"import x from '@scope/y'\"",
+            "node -e \"require('./node_modules/x/y.js')\"",
             "python3 -c 'print(1)' # no-boiler: needs this interpreter",
         ] {
             assert_eq!(inline_script(cmd), None, "{cmd}");

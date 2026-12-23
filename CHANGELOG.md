@@ -6,6 +6,29 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- **`line_refs(text, root)`** lists every `path:line` of a report, a review or a documentation page with the code that stands there now, or `None` when the file or the line does not exist.
+- **`check_quotes(&[(path, line, quote)])`** makes sure that each quote occurs exactly once in its file and on the given line, and names the right line when it does not.
+- **`show_lines(&[(path, from, to)])`** gives numbered line ranges of several files as one text. Boiler now has **202 helpers**.
+- **A shell script with exit code 0 names a command that failed before the end.** Searches, comparisons and commands whose failure the script handles get no note.
+- **CSV files with `;`, a tab or `|` as the separator load like other CSV files**, in `boiler mem`, `csv_rows` and `csv_records`. Excel writes `;` in many countries. Before, such a file became one column.
+- **A note for numbers with a comma:** SQLite keeps `1.234,56` as text and sums only the part before the comma. The note names the columns and gives the SQL that sums them.
+
+### Changed
+- **`boiler docs` and `boiler_info` understand everyday words:** `contact sheet` finds `img_tile`, and `compare images` finds `img_diff`. A line names the words that no entry has. A test asks 139 such questions.
+- **A last `grep` or `rg` without a match is no error any more** in a `lang="sh"` run of MCP `boiler_run`, and neither is a pipe that `head` closed early. The exit code still stands in the result. A failed command in front of `grep`, such as `npm test | grep FAIL`, stays an error.
+- **A compile error for `v.str_at("k").unwrap()` explains the fix**, and `v.str_at("k").as_str()` is repaired.
+- The parameter list of `boiler_run` says that `read_only`, `no_net` and `dry_run` are for Rust only.
+
+### Fixed
+- **A CSV row with more values than the header loses nothing:** the rest goes to a column `_extra`, and a note names the first such row. Before, `boiler mem` and `csv_records` dropped these values without a word, and the plate `csv-clean` only counted such rows.
+- **A bad line in a JSONL file is named with its file and line number** when `boiler mem` loads it. A byte order mark at the start of a JSONL or CSV file is no longer part of the first value.
+- **Blank lines in a CSV file are no rows any more** in `boiler mem`, as in `csv_records` and in TSV files.
+- **`boiler mem` calls that start at the same time in a new session no longer fail** with "database is locked". This concerned named sessions, runs without the background worker, and every command line call on Windows.
+- **`git_show` and the other git helpers are fast in a `read_only` run on macOS:** about 5 ms per call, before 800 ms. The git wrapper of Apple looked for the real git again on each call.
+- **Programs that a Rust script starts no longer get the internal variables of the run.** `cargo test` of a program that uses boiler failed because of them.
+- **Fewer wrong tips:** no `edits` tip for a script that uses `edit_file`, and no hook tip for a node script that loads an npm package.
+
 ## [0.3.4] - 2026-12-22
 
 ### Added

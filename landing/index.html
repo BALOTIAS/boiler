@@ -7,7 +7,7 @@
   <title>Boiler, local speed for everyday AI work</title>
   <meta name="description" content="Boiler gives your AI assistant ready tools for spreadsheets, PDFs, logs, and code, and shortens noisy build output. Runs on your machine. MIT licensed.">
   <meta property="og:title" content="Boiler, local speed for everyday AI work">
-  <meta property="og:description" content="Ready tools for spreadsheets, PDFs, logs, and code, shorter build and test output, and an MCP server with 74 crates and 199 helpers. Runs on your machine.">
+  <meta property="og:description" content="Ready tools for spreadsheets, PDFs, logs, and code, shorter build and test output, and an MCP server with 74 crates and 202 helpers. Runs on your machine.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://boiler.sh/">
   <meta property="og:image" content="https://boiler.sh/assets/og-image.png">
@@ -17,7 +17,7 @@
   <meta property="og:image:alt" content="Boiler, local speed for everyday AI work.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Boiler, local speed for everyday AI work">
-  <meta name="twitter:description" content="Ready tools for spreadsheets, PDFs, logs, and code, shorter build and test output, and an MCP server with 74 crates and 199 helpers. Runs on your machine.">
+  <meta name="twitter:description" content="Ready tools for spreadsheets, PDFs, logs, and code, shorter build and test output, and an MCP server with 74 crates and 202 helpers. Runs on your machine.">
   <meta name="twitter:image" content="https://boiler.sh/assets/og-image.png">
   <meta name="twitter:image:alt" content="Boiler, local speed for everyday AI work.">
   <link rel="icon" type="image/svg+xml" href="assets/logo.svg">
@@ -1589,10 +1589,11 @@ boiler upstream &lt;list | test name | rm name&gt;</code></pre>
             <details class="ref-item" id="cmd-docs">
               <summary><code>docs</code><span class="ref-sum">Search commands, helpers, crates and environment variables, with examples</span><span class="drawer-plus" aria-hidden="true">+</span></summary>
               <div class="ref-body">
+                <p>A name works, and so do your own words.</p>
                 <pre class="code-block"><code data-lang="sh">boiler docs [words]
 boiler docs --json</code></pre>
                 <dl class="param-list">
-                  <div><dt><code>words</code></dt><dd>Show only entries with this text. Without it, list everything.</dd></div>
+                  <div><dt><code>words</code></dt><dd>A name or a part of it, or what you need, such as <code>contact sheet</code>. Without words, list everything.</dd></div>
                   <div><dt><code>--json</code></dt><dd>Print commands, helpers and crates as JSON.</dd></div>
                 </dl>
                 <p class="ref-label">Example</p>
@@ -1650,7 +1651,7 @@ boiler docs --json</code></pre>
     <section id="helpers" class="band band-stone">
       <div class="container">
         <h2 class="band-title">Helpers that come with it.</h2>
-        <p class="band-lead">Boiler brings 199 helpers for everyday jobs, so your assistant calls one instead of writing it again. Open a topic to see what each one does. How to call them is in the <a class="prose-link" href="https://github.com/BALOTIAS/boiler/blob/main/plugin/skills/boiler/references/helpers.md" target="_blank" rel="noopener noreferrer">repository</a>.</p>
+        <p class="band-lead">Boiler brings 202 helpers for everyday jobs, so your assistant calls one instead of writing it again. Open a topic to see what each one does. How to call them is in the <a class="prose-link" href="https://github.com/BALOTIAS/boiler/blob/main/plugin/skills/boiler/references/helpers.md" target="_blank" rel="noopener noreferrer">repository</a>.</p>
         <!-- helpers:start -->
           <div class="ref-list">
             <details class="ref-item" id="helpers-1">
@@ -1673,6 +1674,9 @@ boiler docs --json</code></pre>
                   <div><dt><code>glob_files</code></dt><dd>Finds files by a name pattern.</dd></div>
                   <div><dt><code>files</code></dt><dd>Finds files by a name pattern and skips what git ignores.</dd></div>
                   <div><dt><code>walk_files</code></dt><dd>Lists all files under a folder, filtered by ending.</dd></div>
+                  <div><dt><code>show_lines</code></dt><dd>Prints chosen line ranges of several files, with line numbers.</dd></div>
+                  <div><dt><code>line_refs</code></dt><dd>Finds every file and line that a text names, and shows what stands there now.</dd></div>
+                  <div><dt><code>check_quotes</code></dt><dd>Makes sure that each quoted text stands in its file once and on the right line.</dd></div>
                   <div><dt><code>walk_repo</code></dt><dd>Lists the files of a repository and skips what git ignores.</dd></div>
                   <div><dt><code>rel_path</code></dt><dd>Gives the path from one folder to another.</dd></div>
                   <div><dt><code>grep</code></dt><dd>Finds the lines of a file that match a pattern.</dd></div>
@@ -1708,8 +1712,8 @@ boiler docs --json</code></pre>
                   <div><dt><code>toml_str</code></dt><dd>Reads TOML from text.</dd></div>
                   <div><dt><code>toml_set</code></dt><dd>Changes one value in TOML and keeps the comments.</dd></div>
                   <div><dt><code>dotenv_file</code></dt><dd>Reads the settings of an env file.</dd></div>
-                  <div><dt><code>csv_rows</code></dt><dd>Reads CSV text as rows.</dd></div>
-                  <div><dt><code>csv_records</code></dt><dd>Reads CSV text as records named after the header row.</dd></div>
+                  <div><dt><code>csv_rows</code></dt><dd>Reads CSV text as rows, also with a semicolon or a tab as the separator.</dd></div>
+                  <div><dt><code>csv_records</code></dt><dd>Reads CSV text as records named after the header row, and keeps the values of a row that is too long.</dd></div>
                   <div><dt><code>xml_texts</code></dt><dd>Takes the text out of all XML elements with a given name.</dd></div>
                 </dl>
               </div>
@@ -1736,7 +1740,7 @@ boiler docs --json</code></pre>
               <div class="ref-body">
                 <dl class="param-list">
                   <div><dt><code>mem_sql_load_file</code></dt><dd>Loads a file as a table, whatever its format.</dd></div>
-                  <div><dt><code>mem_sql_load_csv</code></dt><dd>Loads a CSV file as a table.</dd></div>
+                  <div><dt><code>mem_sql_load_csv</code></dt><dd>Loads a CSV file as a table, and warns when rows have too many values.</dd></div>
                   <div><dt><code>mem_sql_load_jsonl</code></dt><dd>Loads a JSONL file as a table.</dd></div>
                   <div><dt><code>mem_sql_load_xlsx</code></dt><dd>Loads an Excel sheet as a table.</dd></div>
                   <div><dt><code>mem_sql_query</code></dt><dd>Answers a question in SQL.</dd></div>

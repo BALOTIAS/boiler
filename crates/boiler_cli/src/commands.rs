@@ -362,10 +362,10 @@ pub const COMMANDS: &[CommandDoc] = &[
     CommandDoc {
         group: CARE,
         name: "docs",
-        summary: "Search commands, helpers, crates and environment variables, with examples.",
+        summary: "Search commands, helpers, crates and environment variables, with examples. A name works, and so do your own words.",
         usage: &["docs [words]", "docs --json"],
         params: &[
-            ("words", "Show only entries with this text. Without it, list everything."),
+            ("words", "A name or a part of it, or what you need, such as `contact sheet`. Without words, list everything."),
             ("--json", "Print commands, helpers and crates as JSON."),
         ],
         example: "boiler docs xlsx",

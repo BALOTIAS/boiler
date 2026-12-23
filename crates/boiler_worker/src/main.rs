@@ -158,7 +158,7 @@ mod unix_worker {
                     .collect(),
                 _ => Vec::new(),
             };
-            let (rows, cached, cols) = boiler_prelude::mem_sql_load_cached_opts(
+            let info = boiler_prelude::mem_sql_load_cached_opts(
                 &table,
                 path,
                 sheet,
@@ -166,12 +166,7 @@ mod unix_worker {
                 &indexes,
             )
             .map_err(|e| format!("{e:#}"))?;
-            loaded.push(json!({
-                "table": table,
-                "rows": rows,
-                "cached": cached,
-                "columns": cols,
-            }));
+            loaded.push(info);
         }
         Ok(loaded)
     }

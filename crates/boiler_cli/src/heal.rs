@@ -198,6 +198,21 @@ pub fn collect_heuristic_fixes(
             "E0382" => {
                 collect_e0382_clone_fixes(&val, target_file, current_code, &mut fixes);
             }
+            // `v.str_at("k").as_str()`: the value is a `&str` already.
+            "E0658" if message.contains("`str_as_str`") => {
+                for &(start, end, _) in &primary_spans {
+                    if &current_code[start..end] == "as_str"
+                        && current_code[..start].ends_with('.')
+                        && current_code[end..].starts_with("()")
+                    {
+                        fixes.push(FixSpan {
+                            byte_start: start - 1,
+                            byte_end: end + "()".len(),
+                            replacement: String::new(),
+                        });
+                    }
+                }
+            }
             // `v.str_at("k").unwrap_or_default()` / `v.i64_at("k").unwrap_or(0)`: the `*_at`
             // helpers already return a plain value with that default, so drop the unwrap.
             "E0599"

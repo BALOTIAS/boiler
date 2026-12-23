@@ -1381,6 +1381,18 @@ fn load_piped_input(specs: &mut [Value]) -> Result<()> {
 }
 
 fn print_mem_sql_response(res: &Value) -> Result<()> {
+    let only_rows = res.get("rows").is_some() || res.get("affected").is_some();
+    if only_rows && res.get("written_path").is_none() {
+        // `loaded` with its notes is not printed then, and stdout must stay plain JSON.
+        for l in res["loaded"].as_array().into_iter().flatten() {
+            if let Some(note) = l["note"].as_str() {
+                eprintln!(
+                    "boiler: table `{}`: {note}",
+                    l["table"].as_str().unwrap_or("")
+                );
+            }
+        }
+    }
     if res.get("written_path").is_some() {
         println!("{}", serde_json::to_string_pretty(res)?);
     } else if let Some(rows) = res.get("rows") {
@@ -1765,8 +1777,7 @@ if let Some(arr) = specs.as_array() {
     for (spec, tbl) in arr.iter().zip(derived.into_iter()) {
         let p = spec.str_at("path");
         let sh_opt = spec.get("sheet").and_then(|v| v.as_str()).map(str::to_string);
-        let (rows, cached, cols) = mem_sql_load_cached(&tbl, &p, sh_opt.as_deref())?;
-        loaded.push(json!({"table": tbl, "rows": rows, "cached": cached, "columns": cols}));
+        loaded.push(mem_sql_load_cached(&tbl, &p, sh_opt.as_deref())?);
     }
 }
 if action == "load" {
@@ -1788,6 +1799,9 @@ if let Some(out_path) = env_var("BOILER_MEM_OUT").filter(|s| !s.trim().is_empty(
     obj.extend(mem_written_info(&out_path));
     println!("{}", serde_json::to_string_pretty(&Value::Object(obj))?);
     return Ok(());
+}
+for l in &loaded {
+    if let Some(note) = l["note"].as_str() { eprintln!("boiler: table `{}`: {note}", l.str_at("table")); }
 }
 let res = mem_sql_run(&q)?;
 match res.get("rows") {

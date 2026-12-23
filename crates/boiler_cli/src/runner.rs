@@ -814,6 +814,34 @@ pub fn format_remapped_diagnostics(
             out.push(format!("{display_name}: error{code_tag}: {msg}"));
         }
 
+        // Not repaired: `unwrap` asks for a stop when the key is missing, and `str_at` gives "".
+        let option_call = [
+            "unwrap",
+            "expect",
+            "is_some",
+            "is_none",
+            "ok_or",
+            "ok_or_else",
+        ]
+        .iter()
+        .any(|m| msg.starts_with(&format!("no method named `{m}` found for")));
+        let on_plain_value = [
+            "`&str`",
+            "`i64`",
+            "`f64`",
+            "`bool`",
+            "`&[boiler_prelude::Value]`",
+        ]
+        .iter()
+        .any(|t| msg.contains(t));
+        if code == "E0599"
+            && option_call
+            && on_plain_value
+            && out.last().is_some_and(|l| l.contains("_at("))
+        {
+            out.push("  = help: `str_at`, `i64_at`, `f64_at`, `bool_at` and `arr_at` return the plain value, and an empty one when the key is missing. Leave the call after them out, or use `v[\"key\"].as_str().context(\"key\")?` to stop on a missing key".to_string());
+        }
+
         if let Some(children) = val.get("children").and_then(|c| c.as_array()) {
             for ch in children {
                 let ch_level = ch.get("level").and_then(|v| v.as_str()).unwrap_or("");
@@ -2378,14 +2406,15 @@ pub fn run_python_snippet(
 
 /// Run a shell script with `bash` (or `sh` where there is none) and `pipefail`, so a failing part
 /// of a pipeline is not hidden. `$1`... are `pass_args`. The second value says which command
-/// failed (see `failed_command_note`).
+/// failed (see `failed_command_note`). The third is true when the exit code is no failure (see
+/// `only_no_match`).
 pub fn run_shell_snippet(
     code: &str,
     pass_args: &[String],
     timeout_secs: u64,
     max_output: usize,
     stdin_data: Option<Vec<u8>>,
-) -> Result<(RunResult, Option<String>)> {
+) -> Result<(RunResult, Option<String>, bool)> {
     let failed_file = env::temp_dir().join(format!(
         "boiler_failed_{}_{}",
         std::process::id(),
@@ -2398,11 +2427,12 @@ pub fn run_shell_snippet(
         .is_ok_and(|o| o.status.success());
     let mut cmd = if has_bash {
         // The trap stands on the first line of the script, so it moves no line numbers. It
-        // writes the exit code, line, subshell level, options, bash version, function and command.
+        // adds the exit code, line, subshell level, options, exit codes of the pipe, bash version,
+        // function and command, with a zero byte at the end.
         let quote = |s: &str| format!("'{}'", s.replace('\'', r"'\''"));
         let file = failed_file.to_string_lossy().replace('\\', "/");
         let trap = format!(
-            r#"{{ printf '%s\n' "$?" "$LINENO" "$BASH_SUBSHELL" "$-" "$BASH_VERSINFO" "${{FUNCNAME:-}}" "$BASH_COMMAND" >|{}; }} 2>/dev/null"#,
+            r#"{{ printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\0' "$?" "$LINENO" "$BASH_SUBSHELL" "$-" "${{PIPESTATUS[*]}}" "$BASH_VERSINFO" "${{FUNCNAME:-}}" "$BASH_COMMAND" >>{}; }} 2>/dev/null"#,
             quote(&file)
         );
         // Without the last line, bash 3 replaces itself with the last command and runs no trap.
@@ -2418,60 +2448,202 @@ pub fn run_shell_snippet(
     };
     cmd.args(pass_args);
     let res = run_foreign(cmd, timeout_secs, max_output, stdin_data, true);
-    let failed = fs::read_to_string(&failed_file).unwrap_or_default();
+    let failed = last_failures(&failed_file).unwrap_or_default();
     let _ = fs::remove_file(&failed_file);
     let res = res?;
-    let note = (res.exit_code != 0 && !res.timed_out)
-        .then(|| failed_command_note(code, &failed, res.exit_code))
-        .flatten();
-    Ok((res, note))
+    if res.timed_out {
+        return Ok((res, None, false));
+    }
+    let failed: Vec<ShellFailure> = failed.split('\0').filter_map(ShellFailure::parse).collect();
+    let no_failure = failed
+        .last()
+        .is_some_and(|f| f.status == res.exit_code && only_no_match(code, f));
+    let note = match res.exit_code {
+        0 => hidden_failure_note(code, &failed),
+        1 if no_failure => Some(
+            "[boiler note: exit 1 only means that the last search found no match, so this run is no error]"
+                .to_string(),
+        ),
+        _ if no_failure => None,
+        exit => failed.last().and_then(|f| failed_command_note(code, f, exit)),
+    };
+    Ok((res, note, no_failure))
+}
+
+/// The end of the file that the ERR trap wrote. A long loop can write very many failures, and the
+/// last ones are enough.
+fn last_failures(file: &Path) -> std::io::Result<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    const MAX: u64 = 64 * 1024;
+    let mut f = fs::File::open(file)?;
+    let skip = f.metadata()?.len().saturating_sub(MAX);
+    f.seek(SeekFrom::Start(skip))?;
+    let mut bytes = Vec::new();
+    f.read_to_end(&mut bytes)?;
+    let text = String::from_utf8_lossy(&bytes);
+    Ok(match text.split_once('\0') {
+        // The first one is cut.
+        Some((_, rest)) if skip > 0 => rest.to_string(),
+        _ => text.into_owned(),
+    })
+}
+
+/// What the ERR trap of `run_shell_snippet` wrote about one failed command.
+struct ShellFailure<'a> {
+    status: i32,
+    line_no: usize,
+    in_subshell: bool,
+    stops: bool,
+    /// The exit code of each part of the pipe.
+    pipe: Vec<&'a str>,
+    version: u32,
+    in_function: bool,
+    command: &'a str,
+}
+
+impl<'a> ShellFailure<'a> {
+    fn parse(record: &'a str) -> Option<Self> {
+        let mut parts = record.splitn(8, '\n');
+        let mut next = || parts.next();
+        Some(Self {
+            status: next()?.parse().ok()?,
+            line_no: next()?.parse().ok()?,
+            in_subshell: next()? != "0",
+            stops: next()?.contains('e'),
+            pipe: next()?.split(' ').collect(),
+            version: next()?.parse().ok()?,
+            in_function: !next()?.is_empty(),
+            command: Some(next()?.trim()).filter(|c| !c.is_empty())?,
+        })
+    }
+
+    /// The line of the script (from 0) with the command.
+    fn line_in(&self, lines: &[&str]) -> Option<usize> {
+        let has = |at: usize| lines.get(at).is_some_and(|l| l.contains(self.command));
+        // Bash 3 counts the lines of `-c` from 0, and in a function it gives the line where the
+        // function starts. So the text decides, and the number only between equal lines.
+        let hint = match self.version {
+            0..=3 if self.in_function => None,
+            0..=3 => Some(self.line_no),
+            _ => self.line_no.checked_sub(1),
+        };
+        if hint.is_some_and(has) {
+            return hint;
+        }
+        let mut same = (0..lines.len()).filter(|&at| has(at));
+        same.next().filter(|_| same.next().is_none())
+    }
+
+    /// `line 3: ` and the command, for a note.
+    fn place(&self, lines: &[&str]) -> String {
+        // The source line shows a whole pipe, `BASH_COMMAND` only its last part.
+        let at = self.line_in(lines);
+        let first = self.command.lines().next().unwrap_or(self.command);
+        let shown = cut_command(at.map_or(first, |at| lines[at].trim()), 120);
+        let line = at.map_or(String::new(), |at| format!("line {}: ", at + 1));
+        format!("{line}`{shown}` (exit {})", self.status)
+    }
+
+    /// True when each failed part of the pipe is one of `programs` with exit 1 (nothing found), or
+    /// was stopped by a reader such as `head` (141). `line` ends with the pipe. What is not clear,
+    /// such as a command in brackets, is false.
+    fn is_only(&self, line: &str, programs: &[&str]) -> bool {
+        let shell = crate::inline::shell_skeleton(line);
+        if shell.contains(['(', '{', '`']) || shell.contains("||") {
+            return false;
+        }
+        let pipe = shell.rsplit([';', '\n']).next().unwrap_or("");
+        let pipe = pipe.rsplit("&&").next().unwrap_or("");
+        let parts: Vec<&str> = pipe.split('|').collect();
+        let program = |part: &str| {
+            let mut words = part
+                .split_whitespace()
+                .skip_while(|w| w.contains('=') || matches!(*w, "env" | "time"));
+            let word = words.next().unwrap_or("");
+            let name = word.rsplit('/').next().unwrap_or("");
+            match name {
+                "git" => words.next().unwrap_or("").to_string(),
+                _ => name.to_string(),
+            }
+        };
+        parts.len() == self.pipe.len()
+            && parts
+                .iter()
+                .zip(&self.pipe)
+                .all(|(part, code)| match *code {
+                    "0" | "141" => true,
+                    "1" => programs.contains(&program(part).as_str()),
+                    _ => false,
+                })
+    }
+}
+
+const SEARCHES: &[&str] = &["grep", "egrep", "fgrep", "zgrep", "rg"];
+
+/// True when the script ended with a search that found nothing, or with a pipe that a reader such
+/// as `head` closed early. Exit 1 of any other command, also in a pipe before `grep`, is a failure.
+fn only_no_match(code: &str, failed: &ShellFailure) -> bool {
+    let last = code
+        .lines()
+        .map(str::trim)
+        .rfind(|l| !l.is_empty() && !l.starts_with('#'));
+    let Some(last) = last else { return false };
+    // An earlier search can have the same exit code. Bash writes the command with other spaces.
+    let packed = |s: &str| s.split_whitespace().collect::<String>();
+    packed(last).ends_with(&packed(failed.command)) && failed.is_only(last, SEARCHES)
+}
+
+/// Name a command that failed in the middle of a script with exit code 0. `None` for searches and
+/// comparisons, and when the script itself handles the failure.
+fn hidden_failure_note(code: &str, failed: &[ShellFailure]) -> Option<String> {
+    let lines: Vec<&str> = code.lines().collect();
+    let word = regex::Regex::new(r"\b(?:e|f|z|p)?grep\b|\brg\b|\bdiff\b|\bcmp\b").ok()?;
+    let quiet = [
+        SEARCHES,
+        &[
+            "diff", "cmp", "test", "[", "[[", "pgrep", "pkill", "which", "type", "command",
+        ],
+    ]
+    .concat();
+    let expected = |f: &ShellFailure| {
+        // A failure in `$(...)` counts when the whole command fails too, and not when the script
+        // handles it, as in `x=$(cmd) || x=none`. And `wait` gives a code above 128 for a program
+        // that a signal stopped, mostly the `kill` of the script.
+        let stopped = f.status > 128 && f.command.split(' ').next() == Some("wait");
+        if f.in_subshell || stopped {
+            return true;
+        }
+        let at = f.line_in(&lines);
+        let line = at.map_or(f.command, |at| lines[at]);
+        // `x=$(grep ...)` and the like: too unclear for a note.
+        let unclear = f.status == 1 && line.contains(['(', '{', '`']) && word.is_match(line);
+        let asked = at.is_some_and(|at| lines[at..].iter().take(2).any(|l| l.contains("$?")));
+        f.status == 141 || unclear || asked || f.is_only(line, &quiet)
+    };
+    let f = failed.iter().rfind(|f| !expected(f))?;
+    Some(format!(
+        "[boiler note: exit 0, but a command before the end failed: {}]",
+        f.place(&lines)
+    ))
 }
 
 /// Name the command that failed last in a shell script, from what its ERR trap wrote. `None` when
 /// the script ended with another exit code, because then the command was not the reason.
-fn failed_command_note(code: &str, failed: &str, exit_code: i32) -> Option<String> {
-    let mut parts = failed.splitn(7, '\n');
-    let mut next = || parts.next();
-    let status: i32 = next()?.parse().ok()?;
-    let line_no: usize = next()?.parse().ok()?;
-    let in_subshell = next()? != "0";
-    let stops = next()?.contains('e');
-    let version: u32 = next()?.parse().ok()?;
-    let in_function = !next()?.is_empty();
-    let command = next()?.trim();
-    if status != exit_code || command.is_empty() {
+fn failed_command_note(code: &str, failed: &ShellFailure, exit_code: i32) -> Option<String> {
+    if failed.status != exit_code {
         return None;
     }
     let lines: Vec<&str> = code.lines().collect();
-    let has = |at: usize| lines.get(at).is_some_and(|l| l.contains(command));
-    // Bash 3 counts the lines of `-c` from 0, and in a function it gives the line where the
-    // function starts. So the text decides, and the number only between equal lines.
-    let hint = match version {
-        0..=3 if in_function => None,
-        0..=3 => Some(line_no),
-        _ => line_no.checked_sub(1),
-    };
-    let at = if hint.is_some_and(has) {
-        hint
-    } else {
-        let mut same = (0..lines.len()).filter(|&at| has(at));
-        same.next().filter(|_| same.next().is_none())
-    };
-    // The source line shows a whole pipe, `BASH_COMMAND` only its last part.
-    let shown = cut_command(
-        at.map_or(command.lines().next().unwrap_or(command), |at| {
-            lines[at].trim()
-        }),
-        120,
+    let at = failed.line_in(&lines);
+    let mut note = format!(
+        "[boiler note: the last command that failed was {}",
+        failed.place(&lines)
     );
-    let place = at.map_or(String::new(), |at| format!("line {}: ", at + 1));
-    let mut note =
-        format!("[boiler note: the last command that failed was {place}`{shown}` (exit {status})");
     let is_last = at.is_some_and(|at| {
         let mut rest = lines[at + 1..].iter().map(|l| l.trim());
         rest.all(|l| l.is_empty() || l.starts_with('#'))
     });
-    if stops && !in_subshell && !is_last {
+    if failed.stops && !failed.in_subshell && !is_last {
         note.push_str(". The script stopped there, so the commands after it did not run");
     }
     note.push(']');

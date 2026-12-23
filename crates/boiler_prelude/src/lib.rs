@@ -420,6 +420,52 @@ pub fn toml_str(s: &str) -> Result<toml::Value> {
     toml::from_str(s).context("failed to parse TOML")
 }
 
+/// A command without the variables that boiler sets for this run only. A program that is itself
+/// boiler, or a test of it, would take them for its own.
+fn command(prog: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut c = Command::new(prog);
+    for name in [
+        "BOILER_WORKER_MODE",
+        "BOILER_WORKER_ARGS_JSON",
+        "BOILER_WORKER_STDIN_FILE",
+        "BOILER_TELEMETRY_FILE",
+    ] {
+        c.env_remove(name);
+    }
+    c
+}
+
+/// `git`, on macOS without the wrapper `/usr/bin/git`. The wrapper looks for the real program and
+/// keeps the answer in a file. In a read-only run it cannot write that file, so every call took
+/// 0.7 s.
+fn git_command() -> Command {
+    #[cfg(target_os = "macos")]
+    {
+        static REAL: OnceLock<Option<PathBuf>> = OnceLock::new();
+        let real = REAL.get_or_init(|| {
+            let path = env::var_os("PATH")?;
+            let first = env::split_paths(&path)
+                .map(|d| d.join("git"))
+                .find(|p| p.is_file())?;
+            if first != Path::new("/usr/bin/git") {
+                return None;
+            }
+            let dir = env::var_os("DEVELOPER_DIR")
+                .map(PathBuf::from)
+                .or_else(|| {
+                    let out = command("/usr/bin/xcode-select").arg("-p").output().ok()?;
+                    let dir = String::from_utf8(out.stdout).ok()?;
+                    Some(PathBuf::from(dir.trim_end()))
+                })?;
+            Some(dir.join("usr/bin/git")).filter(|p| p.is_file())
+        });
+        if let Some(real) = real {
+            return command(real);
+        }
+    }
+    command("git")
+}
+
 /// Run a shell command via `sh -c` and return trimmed stdout, or bail with the last 20 output lines
 /// (stdout and stderr) on non-zero exit. For stdout and the exit code: `cmd_status("sh", &["-c", cmd])`.
 pub fn sh(cmd: impl AsRef<str>) -> Result<String> {
@@ -427,7 +473,7 @@ pub fn sh(cmd: impl AsRef<str>) -> Result<String> {
     if is_read_only() || is_dry_run() {
         bail!("blocked by safety mode: sh({cmd})");
     }
-    let out = Command::new("sh")
+    let out = command("sh")
         .arg("-c")
         .arg(cmd)
         .output()
@@ -495,6 +541,99 @@ pub fn around(
         found.push((m.start(), text[from..shown_to].to_string()));
     }
     Ok(found)
+}
+
+/// Numbered lines of several files as one text: `(path, first line, last line)`, counted from 1.
+/// A range may end after the last line of the file, but must start in it.
+pub fn show_lines<P: AsRef<Path>>(ranges: &[(P, usize, usize)]) -> Result<String> {
+    let mut out = String::new();
+    for (path, from, to) in ranges {
+        let p = path.as_ref();
+        let text = read(p)?;
+        let count = text.lines().count();
+        let from = (*from).max(1);
+        if from > count || *to < from {
+            bail!(
+                "show_lines: no lines {from} to {to} in {} ({count} lines)",
+                p.display()
+            );
+        }
+        let to = (*to).min(count);
+        let width = to.to_string().len();
+        out.push_str(&format!("== {}:{from}-{to}\n", p.display()));
+        for (i, line) in text.lines().enumerate().take(to).skip(from - 1) {
+            out.push_str(&format!("{:>width$}  {line}\n", i + 1));
+        }
+    }
+    Ok(out)
+}
+
+/// Every `path:line`, `path:from-to` and `path#Lline` in a text with the current text of these
+/// lines, or `None` when the file or one of the lines does not exist. Relative paths start at
+/// `root`. Each reference is listed once. A file name needs an extension, and URLs are left out.
+pub fn line_refs(text: &str, root: impl AsRef<Path>) -> Result<Vec<(String, Option<String>)>> {
+    let re = regex_cached(r"([\w$+~@./-]+\.[A-Za-z]\w*)(?::|#L)(\d+)(?:-L?(\d+))?")?;
+    let mut files: HashMap<&str, Option<String>> = HashMap::new();
+    let mut seen = HashSet::new();
+    let mut found = Vec::new();
+    for c in re.captures_iter(text) {
+        let (all, path) = (c.get(0).map_or("", |m| m.as_str()), c.get(1));
+        let path = path.map_or("", |m| m.as_str());
+        if path.starts_with("//") || !seen.insert(all) {
+            continue;
+        }
+        let from: usize = c[2].parse().unwrap_or(0);
+        let to = c.get(3).map_or(from, |m| m.as_str().parse().unwrap_or(0));
+        let file = files
+            .entry(path)
+            .or_insert_with(|| read(root.as_ref().join(path)).ok());
+        let lines = file.as_deref().filter(|_| from > 0 && to >= from);
+        let lines = lines.and_then(|t| {
+            let lines: Vec<&str> = t.lines().skip(from - 1).take(to - from + 1).collect();
+            (lines.len() == to - from + 1).then(|| lines.join("\n"))
+        });
+        found.push((all.to_string(), lines));
+    }
+    Ok(found)
+}
+
+/// Check quotes of files: `(path, line, quote)`. Each quote must occur exactly once in its file and
+/// start on that line (0 when the line is not known). Returns one sentence per wrong quote, so an
+/// empty list means that all are right. A file that does not exist is also such a sentence.
+pub fn check_quotes<P: AsRef<Path>, S: AsRef<str>>(quotes: &[(P, usize, S)]) -> Vec<String> {
+    let mut files: HashMap<&Path, Option<String>> = HashMap::new();
+    let mut wrong = Vec::new();
+    for (i, (path, line, quote)) in quotes.iter().enumerate() {
+        let (path, quote) = (path.as_ref(), quote.as_ref());
+        let text = files.entry(path).or_insert_with(|| read(path).ok());
+        let problem = match text {
+            None => "the file cannot be read".to_string(),
+            Some(_) if quote.is_empty() => "the quote is empty".to_string(),
+            Some(text) => {
+                let at: Vec<usize> = text
+                    .match_indices(quote)
+                    .map(|(at, _)| text[..at].matches('\n').count() + 1)
+                    .collect();
+                match at[..] {
+                    [] => "not found".to_string(),
+                    [one] if *line == 0 || one == *line => continue,
+                    [one] => format!("on line {one}, not {line}"),
+                    _ => format!(
+                        "occurs {} times, on lines {}",
+                        at.len(),
+                        at.iter().join(", ")
+                    ),
+                }
+            }
+        };
+        let shown: String = quote.chars().take(60).collect();
+        wrong.push(format!(
+            "{}. {}: {problem}: {shown:?}",
+            i + 1,
+            path.display()
+        ));
+    }
+    wrong
 }
 
 /// Parse RFC 4180 CSV text into rows of fields (supports quoted fields, `""` escapes, and embedded newlines).
@@ -2210,7 +2349,7 @@ pub fn cmd(prog: &str, args: &[&str]) -> Result<String> {
     if is_read_only() || is_dry_run() {
         bail!("blocked by safety mode: cmd({prog})");
     }
-    let out = Command::new(prog)
+    let out = command(prog)
         .args(args)
         .output()
         .with_context(|| format!("failed to execute `{prog}`"))?;
@@ -2230,7 +2369,7 @@ pub fn cmd_status(prog: &str, args: &[&str]) -> Result<(i32, String, String)> {
     if is_read_only() || is_dry_run() {
         bail!("blocked by safety mode: cmd_status({prog})");
     }
-    let out = Command::new(prog)
+    let out = command(prog)
         .args(args)
         .output()
         .with_context(|| format!("failed to execute `{prog}`"))?;
@@ -2291,7 +2430,7 @@ pub fn cmd_compact(prog: &str, args: &[&str]) -> Result<String> {
     if is_read_only() || is_dry_run() {
         bail!("blocked by safety mode: cmd_compact({prog})");
     }
-    let out = Command::new(prog)
+    let out = command(prog)
         .args(args)
         .output()
         .with_context(|| format!("failed to execute `{prog}`"))?;
@@ -7541,14 +7680,14 @@ pub fn py_run(code: &str, packages: &[&str]) -> Result<String> {
 
 fn py_run_with_stdin(code: &str, packages: &[&str], input_json: Option<&str>) -> Result<String> {
     let mut command = if packages.is_empty() {
-        let mut c = Command::new("python3");
+        let mut c = command("python3");
         c.arg("-c").arg(code);
         c
     } else {
         let uv_bin = env_var("BOILER_UV_BIN")
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| "uv".to_string());
-        let mut c = Command::new(uv_bin);
+        let mut c = command(uv_bin);
         c.arg("run").arg("--no-project");
         for pkg in packages {
             c.arg("--with").arg(pkg);
@@ -7878,7 +8017,7 @@ pub fn summarize_json(val: &Value) -> Value {
 }
 
 fn run_git_read_only(args: &[&str]) -> Result<String> {
-    let out = Command::new("git")
+    let out = git_command()
         .args(args)
         .output()
         .context("failed to spawn git")?;
@@ -10003,18 +10142,18 @@ pub fn append(path: impl AsRef<Path>, data: impl AsRef<[u8]>) -> Result<()> {
 fn pipefail_output(cmd: &str) -> Result<std::process::Output> {
     static HAS_BASH: OnceLock<bool> = OnceLock::new();
     let has_bash = *HAS_BASH.get_or_init(|| {
-        Command::new("bash")
+        command("bash")
             .args(["-c", "exit 0"])
             .output()
             .map(|o| o.status.success())
             .unwrap_or(false)
     });
     let mut c = if has_bash {
-        let mut c = Command::new("bash");
+        let mut c = command("bash");
         c.args(["-o", "pipefail", "-c", cmd]);
         c
     } else {
-        let mut c = Command::new("sh");
+        let mut c = command("sh");
         c.arg("-c").arg(format!("set -o pipefail; {cmd}"));
         c
     };
@@ -10275,7 +10414,7 @@ pub fn mutate(cmd: &str, edits: &[(&str, &str, &str)]) -> Result<()> {
 
 /// Run git in `dir` (the current directory when empty) and return stdout.
 fn git_in(dir: &Path, args: &[&str]) -> Result<String> {
-    let mut c = Command::new("git");
+    let mut c = git_command();
     if !dir.as_os_str().is_empty() {
         c.arg("-C").arg(dir);
     }
@@ -10310,7 +10449,7 @@ fn git_dir_and_name(path: &Path) -> Result<(PathBuf, String)> {
 
 /// Run git in `dir` with `input` on stdin and return stdout, which must be UTF-8.
 fn git_text(dir: &Path, args: &[&str], input: Option<&str>) -> Result<String> {
-    let mut c = Command::new("git");
+    let mut c = git_command();
     if !dir.as_os_str().is_empty() {
         c.arg("-C").arg(dir);
     }
@@ -10572,7 +10711,7 @@ pub fn new_findings(path: impl AsRef<Path>, base: Option<&str>, cmd: &str) -> Re
     let cmd = cmd.replace("{file}", &shell_quote(&p.to_string_lossy()));
     let lint = |text: String| -> Result<Vec<String>> {
         with_temp_file(".txt", text, |input| {
-            let out = Command::new("sh")
+            let out = command("sh")
                 .args(["-c", &cmd])
                 .stdin(fs::File::open(input)?)
                 .output()
@@ -10943,7 +11082,7 @@ fn git_blame_rows(dir: &Path, words: &[String]) -> Result<Vec<Vec<rusqlite::type
         .with_context(|| format!("git:blame: `{rev}` is not a git version or a path"))?;
     }
     // `git grep` with an empty pattern lists the files that are not empty and not binary.
-    let mut c = Command::new("git");
+    let mut c = git_command();
     if !dir.as_os_str().is_empty() {
         c.arg("-C").arg(dir);
     }
@@ -13924,6 +14063,51 @@ RX4MzusreyKRGdvr2IN2gYCDPOgOiqp3YKkOnXV8/pya1KSGrT51fEYTdUrjJ6dr\n\
         c.execute("DETACH one", []).unwrap();
         remember_session_dbs(&c, &both, &list);
         assert_eq!(read_session_dbs(&list), both[1..]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_line_helpers_show_and_check_lines() {
+        let dir = test_dir("line_helpers");
+        let f = dir.join("a.rs");
+        fs::write(&f, "one\ntwo\nthree\ntwo\n").unwrap();
+        let shown = show_lines(&[(&f, 2, 3), (&f, 4, 99)]).unwrap();
+        assert!(shown.contains("2  two\n3  three\n=="), "{shown}");
+        assert!(shown.ends_with(":4-4\n4  two\n"), "{shown}");
+        assert!(show_lines(&[(&f, 5, 9)]).is_err());
+        assert!(show_lines(&[(&f, 3, 2)]).is_err());
+
+        let text = "(a.rs:1), a.rs:2-3, a.rs#L3 a.rs:1 \"a.rs:9\" b.rs:1 a.rs:0 a.rs:3-2 \
+                    http://x.de:80 at 12:30";
+        let got = line_refs(text, &dir).unwrap();
+        let got: Vec<_> = got
+            .iter()
+            .map(|(r, l)| (r.as_str(), l.as_deref()))
+            .collect();
+        let want = [
+            ("a.rs:1", Some("one")),
+            ("a.rs:2-3", Some("two\nthree")),
+            ("a.rs#L3", Some("three")),
+            ("a.rs:9", None),
+            ("b.rs:1", None),
+            ("a.rs:0", None),
+            ("a.rs:3-2", None),
+        ];
+        assert_eq!(got, want);
+
+        assert!(check_quotes(&[(&f, 1, "one"), (&f, 0, "three"), (&f, 2, "two\nth")]).is_empty());
+        let gone = dir.join("gone.rs");
+        let wrong = check_quotes(&[
+            (&f, 2, "one"),
+            (&f, 2, "two"),
+            (&f, 1, "x"),
+            (&gone, 1, "x"),
+        ]);
+        assert_eq!(wrong.len(), 4, "{wrong:?}");
+        assert!(wrong[0].contains("on line 1, not 2"), "{wrong:?}");
+        assert!(wrong[1].contains("2 times, on lines 2, 4"), "{wrong:?}");
+        assert!(wrong[2].contains("not found"), "{wrong:?}");
+        assert!(wrong[3].contains("cannot be read"), "{wrong:?}");
         let _ = fs::remove_dir_all(&dir);
     }
 

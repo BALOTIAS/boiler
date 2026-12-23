@@ -1210,7 +1210,7 @@ fn test_cli_version_info_json_and_docs() {
     let parsed: Value = serde_json::from_slice(&info_json.stdout).unwrap();
     assert_eq!(parsed["boiler_version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(parsed["crates"].as_array().unwrap().len(), 74);
-    assert_eq!(parsed["helpers"].as_array().unwrap().len(), 199);
+    assert_eq!(parsed["helpers"].as_array().unwrap().len(), 202);
 
     let docs_all = boiler_cmd(&dir).arg("docs").output().unwrap();
     assert!(docs_all.status.success());
@@ -3968,7 +3968,7 @@ fn test_mcp_token_cuts_row_cap_and_info_query() {
         "expected compact boiler_info JSON"
     );
     let full_info: Value = serde_json::from_str(full_info_txt).unwrap();
-    assert_eq!(full_info["helpers"].as_array().unwrap().len(), 199);
+    assert_eq!(full_info["helpers"].as_array().unwrap().len(), 202);
     let filt_info_txt = resps[3]["result"]["content"][0]["text"].as_str().unwrap();
     assert!(
         filt_info_txt.contains("sqlite_open(path) -> Result<rusqlite::Connection>  // ")
@@ -7597,7 +7597,7 @@ fn test_mcp_shell_run_names_what_hung_and_explains_exit_141() {
         "{}",
         text(1)
     );
-    assert!(failed(2) && text(2).starts_with("y\ny\n"), "{}", text(2));
+    assert!(!failed(2) && text(2).starts_with("y\ny\n"), "{}", text(2));
     assert!(text(2).contains("exit=141"), "{}", text(2));
     assert!(
         text(2).contains("141") && text(2).contains("closed the pipe"),
@@ -7773,7 +7773,7 @@ fn test_mcp_shell_run_names_the_command_that_failed() {
         &[
             run("set -e\necho a\nls /nope-x 2>/dev/null | cat\necho no"),
             run("set -e\nf() {\n  echo in\n  grep zz /dev/null\n}\nf\necho no"),
-            run("echo a\ngrep zz /dev/null"),
+            run("echo a\nfalse"),
             run("set -e\necho a\nfalse"),
             run("false\necho a"),
             run("false\nexit 7"),
@@ -7785,7 +7785,7 @@ fn test_mcp_shell_run_names_the_command_that_failed() {
             run("echo ok # comment"),
             run("(exit 9)"),
             // Two equal lines: the right one, or none where bash 3 does not know it.
-            run("grep zz /dev/null || true\necho a\ngrep zz /dev/null"),
+            run("false || true\necho a\nfalse"),
             run("set -e\nf() { grep zz /dev/null || true\n  grep zz /dev/null\n}\nf"),
             // The script did not stop at these commands.
             run("grep zz /dev/null\nexit 1"),
@@ -7801,7 +7801,7 @@ fn test_mcp_shell_run_names_the_command_that_failed() {
     has(1, "failed was line 4: `grep zz /dev/null` (exit 1)");
     has(1, "did not run");
     // Without `set -e`, or on the last line, nothing was left out.
-    has(2, "failed was line 2: `grep zz /dev/null` (exit 1)");
+    has(2, "failed was line 2: `false` (exit 1)");
     not(2, "did not run");
     has(3, "failed was line 3: `false`");
     not(3, "did not run");
@@ -7816,13 +7816,118 @@ fn test_mcp_shell_run_names_the_command_that_failed() {
     assert!(text(9).starts_with("in $?\n[boiler"), "{}", text(9));
     assert!(text(10).starts_with("ok\n[boiler"), "{}", text(10));
     has(11, "exit=9");
-    has(12, "failed was line 3: `grep zz /dev/null` (exit 1)");
+    has(12, "failed was line 3: `false` (exit 1)");
     has(13, "that failed was ");
     not(13, "line 2");
     for i in [14, 15] {
         has(i, "failed was line 1: ");
         not(i, "did not run");
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn test_mcp_shell_run_knows_which_exit_codes_are_failures() {
+    let dir = TempDir::new("sh_no_match");
+    fs::write(dir.path().join("a.txt"), "one\ntwo\n").unwrap();
+    // The script, whether it is an error, and a part of the note ("" for no note).
+    let no_match = "found no match";
+    let hidden = "before the end failed: line ";
+    let cases = [
+        ("echo a\ngrep zz a.txt", false, no_match),
+        (
+            "grep zz a.txt 2>/dev/null | head -5\n# end",
+            false,
+            no_match,
+        ),
+        ("cat a.txt | grep 'z;|z' | sort", false, no_match),
+        ("cd . && LC_ALL=C grep -c zz a.txt", false, no_match),
+        ("yes | head -1", false, "closed the pipe"),
+        // The command before `grep` failed, `grep` itself had an error, or another command failed.
+        ("false | grep zz a.txt", true, "that failed was"),
+        ("(echo two; exit 1) | grep two", true, "that failed was"),
+        (
+            "sh -c 'echo two; exit 1' | grep two",
+            true,
+            "that failed was",
+        ),
+        ("grep zz /nope-x 2>/dev/null", true, "exit=2"),
+        ("grep zz a.txt\nexit 1", true, "that failed was"),
+        ("grep zz a.txt\nfalse && grep yy a.txt", true, "exit=1"),
+        ("false || grep zz a.txt", true, "that failed was"),
+        ("set -e\ngrep zz a.txt\necho no", true, "did not run"),
+        // Exit 0 with a failure in the middle.
+        ("echo a\nsh -c 'exit 3'\necho b", false, hidden),
+        ("sh -c 'exit 3'\ngrep zz a.txt\necho b", false, hidden),
+        (
+            "grep zz a.txt\ndiff a.txt /dev/null >/dev/null\nx=$(grep zz a.txt)\necho b",
+            false,
+            "",
+        ),
+        ("yes | head -1\necho b", false, ""),
+        ("sh -c 'exit 3'; echo \"exit $?\"", false, ""),
+        (
+            "sh -c 'exit 3' || echo no\nif false; then :; fi\necho b",
+            false,
+            "",
+        ),
+    ];
+    let calls: Vec<_> = cases
+        .iter()
+        .map(|(code, _, _)| {
+            (
+                "boiler_run",
+                serde_json::json!({"lang": "sh", "code": code}),
+            )
+        })
+        .collect();
+    let got = mcp_calls(&dir, &calls);
+    for ((code, error, note), res) in cases.iter().zip(&got) {
+        let text = result_text(res);
+        assert_eq!(res["isError"] == true, *error, "{code}: {text}");
+        assert!(text.contains(note), "{code}: {text}");
+        if note.is_empty() {
+            assert!(!text.contains("[boiler note"), "{code}: {text}");
+        }
+    }
+}
+
+#[test]
+fn test_mcp_run_hides_its_variables_and_explains_plain_values() {
+    let dir = TempDir::new("own_variables");
+    let got = mcp_calls(
+        &dir,
+        &[
+            (
+                "boiler_run",
+                serde_json::json!({"args": ["x"], "stdin": "in", "code": r#"let (_, out, _) = cmd_status(if cfg!(windows) { "cmd" } else { "env" }, if cfg!(windows) { &["/c", "set"] } else { &[] })?;
+for l in out.lines().filter(|l| l.starts_with("BOILER_WORKER_") || l.starts_with("BOILER_TELEMETRY")) { println!("{l}"); }
+println!("args {:?}", args());"#}),
+            ),
+            (
+                "boiler_run",
+                serde_json::json!({"code": "let v = json!({\"a\": \"x\"});\nprintln!(\"{}\", v.str_at(\"a\").unwrap());"}),
+            ),
+            (
+                "boiler_run",
+                serde_json::json!({"code": "let v = json!({\"a\": \"x\"});\nprintln!(\"{}\", v.str_at(\"a\").as_str());"}),
+            ),
+            (
+                "boiler_run",
+                serde_json::json!({"code": "let t = \"a\".replace(\"a\", \"b\");\nwrite(\"n.txt\", &t)?;\nfs::write(\"n.txt\", \"a\".replace(\"a\", \"c\"))?;\nedit_file(\"n.txt\", &[(\"c\", \"d\")])?;"}),
+            ),
+        ],
+    );
+    let text = |i: usize| result_text(&got[i]);
+    assert!(text(0).starts_with("args [\"x\"]"), "{}", text(0));
+    assert!(
+        got[1]["isError"] == true && text(1).contains("return the plain value"),
+        "{}",
+        text(1)
+    );
+    assert!(text(2).starts_with("x\n"), "{}", text(2));
+    // The script edits by itself, so `edits` is no better.
+    assert!(!text(3).contains("[boiler tip"), "{}", text(3));
 }
 
 #[test]

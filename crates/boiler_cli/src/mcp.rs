@@ -122,7 +122,7 @@ fn tools_schema_with_dynamic(dynamic: &[ToolMeta]) -> Value {
                     "packs": { "type": "array", "items": { "type": "string" } },
                     "lang": { "type": "string", "enum": ["rust", "python", "sh"] },
                     "py_packages": { "type": "array", "items": { "type": "string" } },
-                    "read_only": { "type": "boolean" },
+                    "read_only": { "type": "boolean", "description": "Rust only, as no_net, dry_run." },
                     "no_net": { "type": "boolean" },
                     "dry_run": { "type": "boolean" }
                 }
@@ -640,8 +640,12 @@ pub fn habit_tip(code: &str) -> Option<&'static str> {
             "`img_tile(&paths, columns, dst)?` joins images and `img_diff(a, b, fuzz)?` counts changed pixels",
         ),
     ];
+    // A script with `edit_file` does the same in its own run.
+    let edits_itself = code.contains("edit_file(");
     let hit = |pattern: &str| regex::Regex::new(pattern).is_ok_and(|re| re.is_match(code));
-    let (_, tip) = TIPS.iter().find(|(pattern, _)| hit(pattern))?;
+    let (_, tip) = TIPS
+        .iter()
+        .find(|(pattern, tip)| hit(pattern) && !(edits_itself && tip.starts_with("`edits`")))?;
     Some(tip)
 }
 
@@ -1005,13 +1009,13 @@ fn run_script(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Value, boo
             .any(|k| args.get(*k).and_then(|v| v.as_bool()) == Some(true))
         {
             return err_result(format!(
-                "read_only, no_net and dry_run are not supported for {name} runs"
+                "read_only, no_net and dry_run are not supported for {name} runs, only for Rust. The script did not run. Send it again without them"
             ));
         }
         let res = if lang == "sh" {
             run_shell_snippet(&code, &pass_args, timeout_secs, capture_limit, stdin_data)
         } else {
-            let no_note = |res| (res, None);
+            let no_note = |res| (res, None, false);
             run_python_snippet(
                 &code,
                 true,
@@ -1025,7 +1029,7 @@ fn run_script(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Value, boo
             .map(no_note)
         };
         match res {
-            Ok((res, failed_note)) => {
+            Ok((res, failed_note, no_failure)) => {
                 let raw_b = res.stdout.len() + res.stderr.len();
                 let (stdout, stderr) = if compact {
                     (
@@ -1080,7 +1084,10 @@ fn run_script(args: &Value, mut ctx: Option<&mut SessionContext>) -> (Value, boo
                 if let Some(tip) = habit_tip(&code) {
                     text.push_str(&format!("\n[boiler tip: {tip}]"));
                 }
-                return (tool_text_result(text, res.exit_code != 0), false);
+                return (
+                    tool_text_result(text, res.exit_code != 0 && !no_failure),
+                    false,
+                );
             }
             Err(e) => return err_result(format!("{e}")),
         }
@@ -2108,7 +2115,7 @@ fn handle_dynamic_tool(
 const MCP_INSTRUCTIONS: &str = "Use boiler over python3/node/bash scripts for files, audits, edits, configs, logs, stats. Python (`lang=\"python\"`) only for PyPI/ML; shell: `lang=\"sh\"`.\n\
 Edit and test in one call: `boiler_run(edits=[{path,old,new}], lang=\"sh\", code=\"npm test\")`; also `edit_blocks`.\n\
 Look first: `boiler_mem(action=\"inspect\", path=\"f\")` (files/repo), `action=\"load\"` (columns). Never guess columns; boiler output is authoritative.\n\
-`boiler_run`: Rust statements (`fn main` optional); json!, Value, Regex, Result, anyhow!, bail!, maps/sets, Serde, Itertools, rayon, bundled crates in scope. Helpers (&str|PathBuf): read(p)?, read_symbol(p,n)?, repo_overview(d)?, write(p,s)?, append(p,s)?, write_json(p,&v)?, glob_files(\"src/**/*.rs\")?, walk_repo(d,&[\".rs\"]) (both Vec<PathBuf>), json_file(p)?, jsonl_file(p)?, yaml_to_json(&s)?, toml_file(p)?, toml_set(&mut doc,k,v,None)?, v.str_at/i64_at/f64_at/arr_at, regex_cached(p)?, counter(it), percentile(&xs,99.0), xlsx_rows(p,s)?, xlsx_write(p,s,&rows)?, pdf_text(p)?, git_show(rev,p)?, stage_hunks(p,re)?, json_diff(&a,&b), diff_dirs(a,b)?, img_diff(a,b,fuzz)?, around(p,re,80,200,5)? (minified files), render_template(t,&ctx)?, sh(c)?, checks(&[c])?. Patch via `run_id`; save via `save_as`. Search `boiler_info(query=...)` before you write a helper.\n\
+`boiler_run`: Rust statements (`fn main` optional); json!, Value, Regex, Result, anyhow!, bail!, maps/sets, Serde, Itertools, rayon, bundled crates in scope. Helpers (&str|PathBuf): read(p)?, read_symbol(p,n)?, repo_overview(d)?, write(p,s)?, append(p,s)?, write_json(p,&v)?, glob_files(\"src/**/*.rs\")?, walk_repo(d,&[\".rs\"]) (both Vec<PathBuf>), json_file(p)?, jsonl_file(p)?, yaml_to_json(&s)?, toml_file(p)?, toml_set(&mut doc,k,v,None)?, v.str_at/i64_at/f64_at/arr_at, regex_cached(p)?, counter(it), percentile(&xs,99.0), xlsx_rows(p,s)?, xlsx_write(p,s,&rows)?, pdf_text(p)?, git_show(rev,p)?, stage_hunks(p,re)?, json_diff(&a,&b), diff_dirs(a,b)?, img_diff(a,b,fuzz)?, around(p,re,80,200,5)? (minified files), show_lines(&[(p,from,to)])?, line_refs(text,root)? (path:line -> code), check_quotes(&[(p,line,s)]), render_template(t,&ctx)?, sh(c)?, checks(&[c])?. Patch via `run_id`; save via `save_as`. Search `boiler_info(query=...)` before you write a helper.\n\
 `boiler_mem(action=\"sql\")`: jsonl/csv/tsv/json/yaml/toml(@k.p)/xlsx(@S,@*), fs:|text:|lines:|symbols:|imports:|deps: (manifests, lock files)|schema:|pdf:|docx:|logs:|env: (secrets masked)|git:log|files|blame|diff|show rev:file (`load=[{path,table}]`). In sh: `cmd | boiler mem sql - \"SELECT .. FROM stdin\"`. SQL: percentile, median, stddev, REGEXP, sha256, html_*, FTS5, ATTACH. `queries`+`out=\"r.json\"` writes reports.";
 
 fn dispatch_with_context(

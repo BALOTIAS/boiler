@@ -27,6 +27,9 @@ edit_file(p, &[(old, new), ..])?   // literal text, each must match exactly once
 replace_once(&mut s, old, new)?    // the same on a String; the error names the match count
 files("src/**/*.ts")? -> Vec<PathBuf> (gitignore-aware) | walk_repo(".", &[".rs"]) -> Vec<PathBuf> (p.display() prints one)
 around(p, r"pattern", 80, 200, 5)? -> Vec<(usize, String)>   // text next to a match, for minified files
+show_lines(&[(p, 10, 40), (q, 1, 20)])? -> String   // numbered line ranges of several files
+line_refs(&report, ".")? -> Vec<(String, Option<String>)>   // each path:line in a text with its code now, None if it is gone
+check_quotes(&[(p, line, "text")]) -> Vec<String>   // each quote once and on its line (0 = any); empty = all right
 walk_files(dir, &[".log"]) | par_read_files(&paths) -> Vec<(PathBuf, String)>
 sh("...")? -> String | cmd("git", &["log", "-1"])? -> String | cmd_compact(...)? | args()
 cmd_status("sh", &["-c", "grep x f"])? -> (exit_code, stdout, stderr)   // a failure is no error
@@ -166,4 +169,4 @@ boiler exec -- cargo test      # compact noisy CLI output when rtk is not instal
 - Named memory sessions: `boiler mem --session <name> ...` isolates SQLite/KV state across workflows (`boiler mem sessions` lists them).
 - Python only for PyPI/ML: `boiler_run(lang="python", py_packages=["numpy"])` or `boiler --py --with numpy`.
 - Shell script with quotes or `#`: `boiler_run(lang="sh", code=...)` takes the text as it is, with no Rust string around it. It runs in `bash` with `pipefail`; `args` are `$1`, `$2`. To leave a process running, redirect its output (`cmd >/dev/null 2>&1 &`), or the run waits for it until the time limit and stops it.
-- Full list (74 crates, 199 helpers), packs, and `mcp_call`: [references/helpers.md](references/helpers.md).
+- Full list (74 crates, 202 helpers), packs, and `mcp_call`: [references/helpers.md](references/helpers.md).

@@ -134,6 +134,9 @@ with_temp_file | Gives you a private temporary file and deletes it afterwards.
 glob_files | Finds files by a name pattern.
 files | Finds files by a name pattern and skips what git ignores.
 walk_files | Lists all files under a folder, filtered by ending.
+show_lines | Prints chosen line ranges of several files, with line numbers.
+line_refs | Finds every file and line that a text names, and shows what stands there now.
+check_quotes | Makes sure that each quoted text stands in its file once and on the right line.
 walk_repo | Lists the files of a repository and skips what git ignores.
 rel_path | Gives the path from one folder to another.
 grep | Finds the lines of a file that match a pattern.

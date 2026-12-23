@@ -99,6 +99,9 @@ pub const BUNDLED_HELPERS: &[&str] = &[
     "sh_lines",
     "grep",
     "around",
+    "show_lines",
+    "line_refs",
+    "check_quotes",
     "diff_text",
     "json_diff",
     "diff_dirs",
@@ -358,6 +361,27 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
         signature: "around(path, pattern, before, after, max) -> Result<Vec<(usize, String)>>",
         summary: "The text next to each match of a regex, for files with very long lines such as minified JS or JSON on one line, where grep returns the whole file. before and after count characters; max limits the entries (0 is all). Returns (byte offset, text).",
         example: r#"for (at, text) in around("dist/app.min.js", r"showLoading", 80, 200, 5)? { println!("{at}: {text}"); }"#,
+    },
+    DocEntry {
+        category: "File, Repo & Mmap",
+        name: "show_lines",
+        signature: "show_lines(&[(path, from, to)]) -> Result<String>",
+        summary: "Numbered line ranges of several files as one text, to read many places in one call. Lines count from 1; a range may end after the last line.",
+        example: r#"println!("{}", show_lines(&[("src/a.rs", 10, 40), ("src/b.rs", 1, 20)])?);"#,
+    },
+    DocEntry {
+        category: "File, Repo & Mmap",
+        name: "line_refs",
+        signature: "line_refs(text, root) -> Result<Vec<(String, Option<String>)>>",
+        summary: "Check the line numbers in a report, review or documentation: every path:line, path:from-to and path#Lline in a text with the current code of these lines, or None when the file or a line does not exist. Relative paths start at root. File names without an extension are not found.",
+        example: r#"for (at, code) in line_refs(&read("REVIEW.md")?, ".")? { println!("{at}  {}", code.as_deref().unwrap_or("NOT FOUND")); }"#,
+    },
+    DocEntry {
+        category: "File, Repo & Mmap",
+        name: "check_quotes",
+        signature: "check_quotes(&[(path, line, quote)]) -> Vec<String>",
+        summary: "Check that each quote occurs exactly once in its file and starts on the given line (0 when the line is not known). Returns one sentence per wrong quote with the right line numbers; an empty list means that all are right.",
+        example: r#"let wrong = check_quotes(&[("src/a.rs", 12, "let x = 1;")]); if !wrong.is_empty() { bail!("{}", wrong.join("\n")); }"#,
     },
     DocEntry {
         category: "File, Repo & Mmap",
@@ -2063,7 +2087,7 @@ mod tests {
     #[test]
     fn test_bundled_crate_count() {
         assert_eq!(BUNDLED_CRATES.len(), 74);
-        assert_eq!(BUNDLED_HELPERS.len(), 199);
+        assert_eq!(BUNDLED_HELPERS.len(), 202);
     }
 
     #[test]

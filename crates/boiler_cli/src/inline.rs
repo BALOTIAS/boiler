@@ -267,7 +267,7 @@ pub fn tip_payload(input: &str) -> Option<String> {
     }
     let cmd = v["tool_input"]["command"].as_str()?;
     let program = inline_script(cmd)?;
-    let what = crate::mcp::habit_tip(cmd).unwrap_or(
+    let what = crate::mcp::habit_tip(cmd, false).unwrap_or(
         "`boiler_run` changes files with `edits` and runs scripts (Rust, or `lang=\"python\"`) without shell quoting, and `boiler_mem` answers questions about JSON, CSV and log files in SQL",
     );
     let text = format!(

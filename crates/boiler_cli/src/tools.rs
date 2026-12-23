@@ -10,6 +10,7 @@ use std::collections::HashSet;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_DYNAMIC_MCP_TOOLS: usize = 24;
@@ -100,12 +101,22 @@ fn set_trust_in(file: &Path, root: &Path, trusted: bool) -> Result<()> {
         fs::create_dir_all(dir)?;
     }
     let body: String = lines.iter().map(|l| format!("{l}\n")).collect();
-    // Readers in other processes never see a half-written file.
     // ponytail: two writers at once can still lose one update; add a lock file if that shows up.
-    let tmp = file.with_extension(format!("tmp{}", std::process::id()));
-    fs::write(&tmp, body)
-        .and_then(|_| fs::rename(&tmp, file))
-        .with_context(|| format!("failed to write {}", file.display()))
+    write_whole(file, body).with_context(|| format!("failed to write {}", file.display()))
+}
+
+/// Write a file in one step: a reader, also in another process, never sees a part of it.
+pub fn write_whole(file: &Path, body: impl AsRef<[u8]>) -> std::io::Result<()> {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    // A link stays, and the file behind it changes.
+    let file = &fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
+    let tmp = file.with_extension(format!("tmp{}_{n}", std::process::id()));
+    let res = fs::write(&tmp, body).and_then(|()| fs::rename(&tmp, file));
+    if res.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    res
 }
 
 /// Whether the workspace around `cwd` is trusted. A missing or unreadable trust file trusts nothing.
@@ -514,7 +525,7 @@ pub fn save_tool_in(
         }
     }
 
-    fs::write(
+    write_whole(
         &json_path,
         serde_json::to_string_pretty(&meta.to_json_value())?,
     )?;
@@ -876,7 +887,7 @@ fn record_tool_run(meta: &ToolMeta) {
             "run_count": meta.run_count.saturating_add(1),
             "last_used_unix": now_unix(),
         });
-        let _ = fs::write(path, stats.to_string());
+        let _ = write_whole(&path, stats.to_string());
         return;
     }
     let Ok(dir) = meta.scope.dir() else {
@@ -893,7 +904,7 @@ fn record_tool_run(meta: &ToolMeta) {
         updated.created_at_unix = updated.last_used_unix;
     }
     if let Ok(pretty) = serde_json::to_string_pretty(&updated.to_json_value()) {
-        let _ = fs::write(json_path, pretty);
+        let _ = write_whole(&json_path, pretty);
     }
 }
 
@@ -2343,6 +2354,40 @@ pub fn install_tool_from_source(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_file_stays_a_link() {
+        let dir = env::temp_dir().join(format!("boiler_link_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (file, link) = (dir.join("real.json"), dir.join("p.json"));
+        fs::write(&file, "old").unwrap();
+        std::os::unix::fs::symlink("real.json", &link).unwrap();
+        write_whole(&link, "new").unwrap();
+        let got = fs::read_to_string(&file).unwrap();
+        let is_link = link.is_symlink();
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!((got.as_str(), is_link), ("new", true));
+    }
+
+    #[test]
+    fn a_file_is_never_seen_half_written() {
+        let dir = env::temp_dir().join(format!("boiler_whole_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("p.json");
+        let body = "x".repeat(20_000);
+        write_whole(&file, &body).unwrap();
+        std::thread::scope(|s| {
+            for _ in 0..3 {
+                s.spawn(|| (0..200).for_each(|_| drop(write_whole(&file, &body))));
+            }
+            for _ in 0..600 {
+                assert_eq!(fs::read_to_string(&file).unwrap().len(), body.len());
+            }
+        });
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "files are left");
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn test_stack_detection_and_dynamic_name() {

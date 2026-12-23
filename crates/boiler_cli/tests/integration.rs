@@ -1,4 +1,5 @@
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 #[cfg(unix)]
@@ -290,27 +291,9 @@ fn every_path_outputs(
             "params": {"name": "boiler_run", "arguments": {"code": code, "args": args}}
         }))
     };
-    let mut child = boiler_cmd(dir)
-        .arg("mcp")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(
-            format!(
-                "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{{}}}}\n{}{}",
-                call(2),
-                call(3)
-            )
-            .as_bytes(),
-        )
-        .unwrap();
-    let stdout = String::from_utf8_lossy(&child.wait_with_output().unwrap().stdout).to_string();
+    let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
+    let session = mcp_session(dir, &format!("{init}\n{}{}", call(2), call(3)));
+    let stdout = String::from_utf8_lossy(&session.stdout).to_string();
     let mcp = |id: u32| -> RunOut {
         let resp: Value = stdout
             .lines()
@@ -570,20 +553,7 @@ for p in &tsx { let s = read(p.to_str().unwrap()); n += s.lines().count(); }
 println!("lines={n}");"#;
     let req = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
         "params": {"name": "boiler_run", "arguments": {"code": code}}});
-    let mut child = boiler_cmd(&dir)
-        .arg("mcp")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(format!("{req}\n").as_bytes())
-        .unwrap();
-    let out = child.wait_with_output().unwrap();
+    let out = mcp_session(&dir, &format!("{req}\n"));
     let resp: Value =
         serde_json::from_str(String::from_utf8_lossy(&out.stdout).lines().next().unwrap()).unwrap();
     let text = resp["result"]["content"][0]["text"].as_str().unwrap();
@@ -801,7 +771,7 @@ fn test_cli_max_output_truncation() {
             "-e",
             "for i in 0..100 { println!(\"line_{i:03}_payload_data\"); }",
             "--max-output",
-            "200",
+            "400",
         ])
         .output()
         .unwrap();
@@ -817,22 +787,9 @@ fn test_cli_max_output_truncation() {
 
     // MCP `compact: false` caps at `max_output` the same way and names the same kind of file.
     let req = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-        "params": {"name": "boiler_run", "arguments": {"compact": false, "max_output": 200,
+        "params": {"name": "boiler_run", "arguments": {"compact": false, "max_output": 400,
             "code": "for i in 0..100 { println!(\"line_{i:03}_payload_data\"); }"}}});
-    let mut child = boiler_cmd(&dir)
-        .arg("mcp")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(format!("{req}\n").as_bytes())
-        .unwrap();
-    let out = child.wait_with_output().unwrap();
+    let out = mcp_session(&dir, &format!("{req}\n"));
     let resp: Value =
         serde_json::from_str(String::from_utf8_lossy(&out.stdout).lines().next().unwrap()).unwrap();
     let text = resp["result"]["content"][0]["text"].as_str().unwrap();
@@ -928,20 +885,7 @@ fn test_mcp_end_to_end_session() {
     .join("\n")
         + "\n";
 
-    let mut child = boiler_cmd(&dir)
-        .arg("mcp")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(requests.as_bytes())
-        .unwrap();
-    let out = child.wait_with_output().unwrap();
+    let out = mcp_session(&dir, &requests);
     assert!(
         out.status.success(),
         "stderr: {}",
@@ -1021,20 +965,7 @@ fn test_mcp_run_and_mem_record_gain() {
     ]
     .join("\n")
         + "\n";
-    let mut child = boiler_cmd(&dir)
-        .arg("mcp")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(requests.as_bytes())
-        .unwrap();
-    let out = child.wait_with_output().unwrap();
+    let out = mcp_session(&dir, &requests);
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
         stdout.contains("hi") && stdout.contains("\\\"s\\\""),
@@ -1823,20 +1754,7 @@ fn test_mcp_toolbelt_v2_dynamic_tools() {
     .join("\n")
         + "\n";
 
-    let mut child = boiler_cmd(&dir)
-        .arg("mcp")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(requests.as_bytes())
-        .unwrap();
-    let out = child.wait_with_output().unwrap();
+    let out = mcp_session(&dir, &requests);
     assert!(out.status.success());
 
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -2198,6 +2116,11 @@ fn test_project_packs_need_trust() {
                 serde_json::json!({"action": "add", "name": "viamcp", "scope": "project",
                     "helpers_code": helpers("viamcp")}),
             ),
+            (
+                "boiler_pack",
+                serde_json::json!({"action": "extend", "name": "viamcp", "scope": "project",
+                    "helpers_code": "pub fn more() {}"}),
+            ),
         ],
     );
     let text = |i: usize| res[i]["content"][0]["text"].as_str().unwrap().to_string();
@@ -2554,20 +2477,7 @@ fn test_mcp_pack_pure_helpers_and_external_guardrail() {
     .join("\n")
         + "\n";
 
-    let mut child = boiler_cmd(&dir)
-        .arg("mcp")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(requests.as_bytes())
-        .unwrap();
-    let out = child.wait_with_output().unwrap();
+    let out = mcp_session(&dir, &requests);
     assert!(out.status.success());
 
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -2901,20 +2811,7 @@ srv.serve_forever()
     ]
     .join("\n")
         + "\n";
-    let mut mcp_child = boiler_cmd(&dir)
-        .arg("mcp")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    mcp_child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(mcp_reqs.as_bytes())
-        .unwrap();
-    let mcp_out = mcp_child.wait_with_output().unwrap();
+    let mcp_out = mcp_session(&dir, &mcp_reqs);
     assert!(mcp_out.status.success());
     let mcp_resps: Vec<Value> = String::from_utf8_lossy(&mcp_out.stdout)
         .lines()
@@ -3040,19 +2937,7 @@ fn test_phase8_warm_worker_mem_and_polyglot() {
     .join("\n")
         + "\n";
 
-    let mut mcp = boiler_cmd(&dir)
-        .arg("mcp")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    mcp.stdin
-        .take()
-        .unwrap()
-        .write_all(reqs.as_bytes())
-        .unwrap();
-    let mcp_out = mcp.wait_with_output().unwrap();
+    let mcp_out = mcp_session(&dir, &reqs);
     assert!(
         mcp_out.status.success(),
         "stderr: {}",
@@ -3472,19 +3357,7 @@ fn test_no_compile_sql_tier_mcp_and_cli() {
     .join("\n")
         + "\n";
 
-    let mut mcp = boiler_cmd(&dir)
-        .arg("mcp")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    mcp.stdin
-        .take()
-        .unwrap()
-        .write_all(reqs.as_bytes())
-        .unwrap();
-    let mcp_out = mcp.wait_with_output().unwrap();
+    let mcp_out = mcp_session(&dir, &reqs);
     assert!(
         mcp_out.status.success(),
         "mcp stderr: {}",
@@ -3631,19 +3504,7 @@ fn test_sql_fs_and_text_loaders_with_html_scalars() {
     .join("\n")
         + "\n";
 
-    let mut mcp = boiler_cmd(&dir)
-        .arg("mcp")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    mcp.stdin
-        .take()
-        .unwrap()
-        .write_all(reqs.as_bytes())
-        .unwrap();
-    let mcp_out = mcp.wait_with_output().unwrap();
+    let mcp_out = mcp_session(&dir, &reqs);
     assert!(
         mcp_out.status.success(),
         "mcp stderr: {}",
@@ -3698,19 +3559,7 @@ fn test_boiler_mem_inspect_queries_svg_filter_and_run_patch() {
     .join("\n")
         + "\n";
 
-    let mut mcp = boiler_cmd(&dir)
-        .arg("mcp")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    mcp.stdin
-        .take()
-        .unwrap()
-        .write_all(reqs.as_bytes())
-        .unwrap();
-    let mcp_out = mcp.wait_with_output().unwrap();
+    let mcp_out = mcp_session(&dir, &reqs);
     assert!(
         mcp_out.status.success(),
         "mcp stderr: {}",
@@ -3790,19 +3639,7 @@ fn test_mem_out_reply_carries_bytes_and_preview() {
     ]
     .join("\n")
         + "\n";
-    let mut mcp = boiler_cmd(&dir)
-        .arg("mcp")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    mcp.stdin
-        .take()
-        .unwrap()
-        .write_all(reqs.as_bytes())
-        .unwrap();
-    let mcp_out = mcp.wait_with_output().unwrap();
+    let mcp_out = mcp_session(&dir, &reqs);
     assert!(mcp_out.status.success());
     let resps: Vec<Value> = String::from_utf8_lossy(&mcp_out.stdout)
         .lines()
@@ -3856,19 +3693,7 @@ fn test_mcp_failed_compile_run_is_patchable() {
     ]
     .join("\n")
         + "\n";
-    let mut mcp = boiler_cmd(&dir)
-        .arg("mcp")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    mcp.stdin
-        .take()
-        .unwrap()
-        .write_all(reqs.as_bytes())
-        .unwrap();
-    let mcp_out = mcp.wait_with_output().unwrap();
+    let mcp_out = mcp_session(&dir, &reqs);
     assert!(mcp_out.status.success());
     let resps: Vec<Value> = String::from_utf8_lossy(&mcp_out.stdout)
         .lines()
@@ -3918,19 +3743,7 @@ fn test_mcp_token_cuts_row_cap_and_info_query() {
     .join("\n")
         + "\n";
 
-    let mut mcp = boiler_cmd(&dir)
-        .arg("mcp")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    mcp.stdin
-        .take()
-        .unwrap()
-        .write_all(reqs.as_bytes())
-        .unwrap();
-    let mcp_out = mcp.wait_with_output().unwrap();
+    let mcp_out = mcp_session(&dir, &reqs);
     assert!(
         mcp_out.status.success(),
         "mcp stderr: {}",
@@ -4008,19 +3821,7 @@ fn test_mem_sql_errors_name_sqlite_reason_and_tables() {
     ]
     .join("\n")
         + "\n";
-    let mut mcp = boiler_cmd(&dir)
-        .arg("mcp")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    mcp.stdin
-        .take()
-        .unwrap()
-        .write_all(reqs.as_bytes())
-        .unwrap();
-    let mcp_out = mcp.wait_with_output().unwrap();
+    let mcp_out = mcp_session(&dir, &reqs);
     let resps: Vec<Value> = String::from_utf8_lossy(&mcp_out.stdout)
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
@@ -4511,19 +4312,7 @@ fn test_compact_exec_gain_and_rtk_aware_hook() {
     ]
     .join("\n")
         + "\n";
-    let mut mcp = boiler_cmd(&dir)
-        .arg("mcp")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    mcp.stdin
-        .take()
-        .unwrap()
-        .write_all(reqs.as_bytes())
-        .unwrap();
-    let mcp_out = mcp.wait_with_output().unwrap();
+    let mcp_out = mcp_session(&dir, &reqs);
     assert!(mcp_out.status.success());
     let resps: Vec<Value> = String::from_utf8_lossy(&mcp_out.stdout)
         .lines()
@@ -5271,20 +5060,7 @@ fn test_plate_primary_and_tool_alias_cli_and_mcp() {
         r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"boiler_tool","arguments":{"action":"run","name":"greet-plate","args":["mcp-alias"]}}}"#,
         "\n"
     );
-    let mut child = boiler_cmd(&dir)
-        .arg("mcp")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    use std::io::Write as _;
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(reqs.as_bytes())
-        .unwrap();
-    let mcp_out = child.wait_with_output().unwrap();
+    let mcp_out = mcp_session(&dir, reqs);
     assert!(mcp_out.status.success());
     let stdout_s = String::from_utf8_lossy(&mcp_out.stdout);
     let resps: Vec<Value> = stdout_s
@@ -5432,6 +5208,106 @@ RX4MzusreyKRGdvr2IN2gYCDPOgOiqp3YKkOnXV8/pya1KSGrT51fEYTdUrjJ6dr\n\
     assert!(String::from_utf8_lossy(&out.stdout).contains("smoke_ok"));
 }
 
+/// A running `boiler mcp` in `dir`. A call can be sent while others run.
+struct Mcp {
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    stdout: BufReader<std::process::ChildStdout>,
+    stderr: std::thread::JoinHandle<Vec<u8>>,
+}
+
+impl Mcp {
+    fn start(dir: &TempDir) -> Self {
+        Self::of(boiler_cmd(dir))
+    }
+
+    fn of(mut cmd: Command) -> Self {
+        let mut child = cmd
+            .arg("mcp")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut err = child.stderr.take().unwrap();
+        Self {
+            stdin: child.stdin.take().unwrap(),
+            stdout: BufReader::new(child.stdout.take().unwrap()),
+            stderr: std::thread::spawn(move || {
+                let mut text = Vec::new();
+                let _ = err.read_to_end(&mut text);
+                text
+            }),
+            child,
+        }
+    }
+
+    fn call(&mut self, id: u64, tool: &str, args: Value) {
+        let msg = serde_json::json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": {"name": tool, "arguments": args}});
+        writeln!(self.stdin, "{msg}").unwrap();
+    }
+
+    /// What a client sends when its user stops a call.
+    fn cancel(&mut self, id: u64) {
+        let msg = serde_json::json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
+            "params": {"requestId": id, "reason": "stopped by the user"}});
+        writeln!(self.stdin, "{msg}").unwrap();
+    }
+
+    /// The next line that is an answer: its request id, and the line.
+    fn answer(&mut self) -> (u64, Value) {
+        loop {
+            let mut line = String::new();
+            assert!(self.stdout.read_line(&mut line).unwrap() > 0, "no answer");
+            let v: Value = serde_json::from_str(&line).unwrap();
+            if let Some(id) = v["id"].as_u64() {
+                return (id, v);
+            }
+        }
+    }
+
+    /// Close the input, as a client does at its end. Returns what the server still printed.
+    fn close(self) -> std::process::Output {
+        let Self {
+            mut child,
+            stdin,
+            mut stdout,
+            stderr,
+        } = self;
+        drop(stdin);
+        let mut rest = Vec::new();
+        stdout.read_to_end(&mut rest).unwrap();
+        std::process::Output {
+            status: child.wait().unwrap(),
+            stdout: rest,
+            stderr: stderr.join().unwrap(),
+        }
+    }
+}
+
+/// Sends each line of `requests` to a new `boiler mcp` after the answer to the one before, as an
+/// assistant does, and returns all that the server printed.
+fn mcp_session(dir: &TempDir, requests: &str) -> std::process::Output {
+    let mut mcp = Mcp::start(dir);
+    let mut printed = String::new();
+    for line in requests.lines() {
+        writeln!(mcp.stdin, "{line}").unwrap();
+        // A line that is no JSON gets an answer too.
+        let request = serde_json::from_str::<Value>(line);
+        let mut open = request.map_or(true, |v| v.get("id").is_some());
+        while open {
+            let from = printed.len();
+            assert!(mcp.stdout.read_line(&mut printed).unwrap() > 0, "{line}");
+            let v: Value = serde_json::from_str(&printed[from..]).unwrap();
+            open = v.get("id").is_none();
+        }
+    }
+    let mut out = mcp.close();
+    out.stdout.splice(0..0, printed.into_bytes());
+    out
+}
+
 /// One `boiler mcp` process in `dir`: `initialize`, then each `tools/call` as `(tool, arguments)`.
 /// Returns the call results in order.
 fn mcp_calls(dir: &TempDir, calls: &[(&str, Value)]) -> Vec<Value> {
@@ -5444,19 +5320,7 @@ fn mcp_calls(dir: &TempDir, calls: &[(&str, Value)]) -> Vec<Value> {
             .to_string(),
         );
     }
-    let mut mcp = boiler_cmd(dir)
-        .arg("mcp")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    mcp.stdin
-        .take()
-        .unwrap()
-        .write_all((reqs.join("\n") + "\n").as_bytes())
-        .unwrap();
-    let out = mcp.wait_with_output().unwrap();
+    let out = mcp_session(dir, &reqs.join("\n"));
     assert!(
         out.status.success(),
         "{}",
@@ -5474,6 +5338,560 @@ fn mcp_calls(dir: &TempDir, calls: &[(&str, Value)]) -> Vec<Value> {
 
 fn result_text(r: &Value) -> &str {
     r["content"][0]["text"].as_str().unwrap()
+}
+
+/// A Rust script that writes the file `started`, then waits for the file `go`.
+fn rust_that_waits(started: &str) -> String {
+    format!(
+        "write(\"{started}\", \"\")?;\n\
+         while !std::path::Path::new(\"go\").exists() {{ std::thread::sleep(std::time::Duration::from_millis(20)); }}\n\
+         println!(\"waited\");"
+    )
+}
+
+fn wait_for_file(path: &std::path::Path) {
+    let start = std::time::Instant::now();
+    while !path.exists() {
+        assert!(start.elapsed().as_secs() < 100, "no {}", path.display());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// Several agents can use one server. A long call of one of them must not hold up the others.
+#[test]
+fn test_mcp_answers_other_calls_while_one_runs() {
+    let dir = TempDir::new("mcp_parallel");
+    let mut mcp = Mcp::start(&dir);
+    let limit = 60;
+    let wait = "while [ ! -f go ]; do sleep 0.05; done; echo waited";
+    let quick = |code: &str| serde_json::json!({"lang": "sh", "code": code});
+    mcp.call(
+        1,
+        "boiler_run",
+        serde_json::json!({"lang": "sh", "timeout_secs": limit, "code": wait}),
+    );
+    mcp.call(
+        2,
+        "boiler_run",
+        serde_json::json!({"timeout_secs": limit, "code": rust_that_waits("started")}),
+    );
+    mcp.call(3, "boiler_run", quick("echo quick"));
+    mcp.call(
+        4,
+        "boiler_run",
+        serde_json::json!({"code": "println!(\"quick\");"}),
+    );
+    mcp.call(5, "boiler_mem", serde_json::json!({"action": "list"}));
+    mcp.call(6, "boiler_info", serde_json::json!({"query": "sha256"}));
+    let mut first: Vec<u64> = (0..4).map(|_| mcp.answer().0).collect();
+    first.sort_unstable();
+    assert_eq!(first, [3, 4, 5, 6]);
+    fs::write(dir.path().join("go"), "").unwrap();
+    let mut last = [mcp.answer(), mcp.answer()];
+    last.sort_by_key(|(id, _)| *id);
+    for (at, (id, v)) in last.iter().enumerate() {
+        assert_eq!(*id, at as u64 + 1);
+        assert!(result_text(&v["result"]).starts_with("waited"), "{v}");
+    }
+    assert!(mcp.close().status.success());
+}
+
+/// Two agents can edit one file. No edit may get lost, and the first call that came is the first
+/// to edit, although the scripts run at the same time.
+#[test]
+fn test_mcp_edits_keep_the_order_of_the_calls() {
+    let dir = TempDir::new("mcp_edit_order");
+    fs::write(dir.path().join("n.txt"), "step 0\n").unwrap();
+    let mut mcp = Mcp::start(&dir);
+    let wait = "while [ ! -f go ]; do sleep 0.05; done";
+    for i in 0..8 {
+        let edit = serde_json::json!({"path": "n.txt", "old": format!("step {i}\n"), "new": format!("step {}\n", i + 1)});
+        mcp.call(
+            i + 1,
+            "boiler_run",
+            serde_json::json!({"edits": [edit], "lang": "sh", "timeout_secs": 60, "code": wait}),
+        );
+    }
+    mcp.call(
+        9,
+        "boiler_run",
+        serde_json::json!({"lang": "sh", "code": "cat n.txt"}),
+    );
+    let (id, v) = mcp.answer();
+    assert_eq!(id, 9, "{v}");
+    assert!(result_text(&v["result"]).starts_with("step 8\n"), "{v}");
+    fs::write(dir.path().join("go"), "").unwrap();
+    for _ in 0..8 {
+        let (_, v) = mcp.answer();
+        assert_ne!(v["result"]["isError"], true, "{v}");
+    }
+    assert!(mcp.close().status.success());
+}
+
+/// Calls that need the same new pack must wait for one build. A second build would change the
+/// files that the first call already uses.
+#[test]
+fn test_mcp_calls_at_the_same_time_share_a_pack_build() {
+    let dir = TempDir::new("mcp_pack_race");
+    let helper = "pub fn twice(n: u64) -> u64 { n * 2 }";
+    let add = ["pack", "add", "helpers", "--scope", "global", "--no-build"];
+    let out = boiler_cmd(&dir)
+        .args(add)
+        .args(["--helpers-code", helper])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let mut mcp = Mcp::start(&dir);
+    for i in 1..=8 {
+        let code = format!("println!(\"twice {{}}\", twice({i}));");
+        mcp.call(
+            i,
+            "boiler_run",
+            serde_json::json!({"packs": ["helpers"], "timeout_secs": 120, "code": code}),
+        );
+    }
+    for _ in 1..=8 {
+        let (id, v) = mcp.answer();
+        let want = format!("twice {}\n", id * 2);
+        assert!(result_text(&v["result"]).starts_with(&want), "{v}");
+    }
+}
+
+/// A call can need what the calls before it saved: helpers of a pack, or a plate. A pack keeps no
+/// helper that does not compile, and this must not touch the helper of the next call.
+#[test]
+fn test_mcp_packs_and_plates_change_in_the_order_of_the_calls() {
+    let dir = TempDir::new("mcp_pack_order");
+    let mut mcp = Mcp::start(&dir);
+    let helpers = [
+        "pub fn one() -> u32 { 1 }",
+        "pub fn broken() -> u32 { \"two\" }",
+        "pub fn three() -> u32 { 3 }",
+    ];
+    for (at, code) in helpers.iter().enumerate() {
+        mcp.call(
+            at as u64 + 1,
+            "boiler_pack",
+            serde_json::json!({"action": "extend", "name": "own", "scope": "global", "helpers_code": code}),
+        );
+    }
+    let code = "println!(\"sum {}\", one() + three());";
+    mcp.call(
+        4,
+        "boiler_run",
+        serde_json::json!({"packs": ["own"], "timeout_secs": 120, "code": code}),
+    );
+    let plate = "println!(\"hello plate\");";
+    mcp.call(
+        5,
+        "boiler_plate",
+        serde_json::json!({"action": "save", "name": "hello", "scope": "global", "code": plate}),
+    );
+    mcp.call(
+        6,
+        "boiler_plate",
+        serde_json::json!({"action": "run", "name": "hello"}),
+    );
+    for _ in 1..=6 {
+        let (id, v) = mcp.answer();
+        let text = result_text(&v["result"]);
+        let want = match id {
+            2 => "pack `own` was not changed",
+            4 => "sum 4\n",
+            6 => "hello plate\n",
+            _ => "",
+        };
+        assert_eq!(v["result"]["isError"] == true, id == 2, "{id}: {text}");
+        assert!(text.starts_with(want), "{id}: {text}");
+    }
+}
+
+/// macOS makes a pipe and closes it for other programs in two steps. A program that starts between
+/// them, and then lives long, kept the call with this pipe waiting for ever.
+#[cfg(target_os = "macos")]
+#[test]
+fn test_mcp_programs_do_not_get_the_pipes_of_other_calls() {
+    let dir = TempDir::new("mcp_pipes");
+    let mark = |name: &str| dir.path().join(name);
+    let (started, got) = (mark("started"), mark("got"));
+    let upstream = format!(
+        "touch '{}'; [ -e /dev/fd/9 ] && touch '{}'",
+        started.display(),
+        got.display()
+    );
+    let upstreams =
+        serde_json::json!({"mcpServers": {"up": {"command": "sh", "args": ["-c", upstream]}}});
+    fs::write(mark(".global_upstreams.json"), upstreams.to_string()).unwrap();
+    let mut cmd = boiler_cmd(&dir);
+    // File 9 of the server stands for such a pipe.
+    unsafe {
+        std::os::unix::process::CommandExt::pre_exec(&mut cmd, || {
+            libc::dup2(2, 9);
+            Ok(())
+        });
+    }
+    let mut mcp = Mcp::of(cmd);
+    let rust = "println!(\"{}\", Path::new(\"/dev/fd/9\").exists());";
+    let sh = "[ -e /dev/fd/9 ] && echo true || echo false";
+    let runs = [
+        serde_json::json!({"lang": "sh", "code": sh}),
+        serde_json::json!({"code": rust}),
+        serde_json::json!({"code": rust, "read_only": true}),
+    ];
+    let mut open = Vec::new();
+    for (i, args) in runs.iter().enumerate() {
+        mcp.call(i as u64, "boiler_run", args.clone());
+        let text = result_text(&mcp.answer().1["result"]).to_string();
+        if !text.starts_with("false") {
+            open.push(format!("{args}: {text}"));
+        }
+    }
+    mcp.call(
+        9,
+        "boiler_upstream",
+        serde_json::json!({"action": "search", "query": "up"}),
+    );
+    let (_, v) = mcp.answer();
+    assert!(started.exists(), "{v}");
+    if got.exists() {
+        open.push("upstream".to_string());
+    }
+    assert!(open.is_empty(), "{}", open.join("\n"));
+}
+
+/// A sandbox can forbid to write outside of the project. A pack that is built works there too.
+#[cfg(unix)]
+#[test]
+fn test_built_pack_works_in_a_folder_without_write_access() {
+    let dir = TempDir::new("pack_closed");
+    let helper = "pub fn one() -> u8 { 1 }";
+    let add = ["pack", "add", "own", "--scope", "global", "--helpers-code"];
+    let out = boiler_cmd(&dir).args(add).arg(helper).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let cache = dir.path().join(".global_packs/.cache/own");
+    // A build of an earlier version left no such file.
+    let _ = fs::remove_file(cache.join("build.lock"));
+    let set = |mode| fs::set_permissions(&cache, fs::Permissions::from_mode(mode)).unwrap();
+    set(0o555);
+    let run = ["run", "--pack", "own", "-e", "println!(\"{}\", one());"];
+    let out = boiler_cmd(&dir).args(run).output().unwrap();
+    set(0o755);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "1\n", "{err}");
+}
+
+/// A run compiles with a pack while the next calls already change this pack, also with a helper
+/// that does not compile.
+#[test]
+fn test_mcp_run_keeps_its_pack_while_the_next_calls_change_it() {
+    let dir = TempDir::new("mcp_pack_in_use");
+    let mut mcp = Mcp::start(&dir);
+    let extend = |code: &str| serde_json::json!({"action": "extend", "name": "own", "scope": "global", "helpers_code": code});
+    for i in 1..=5 {
+        let part = format!("pub fn part_{i}() -> u64 {{ {i} }}");
+        mcp.call(i * 10, "boiler_pack", extend(&part));
+        let code = format!("println!(\"part {{}}\", part_{i}());");
+        mcp.call(
+            i,
+            "boiler_run",
+            serde_json::json!({"packs": ["own"], "timeout_secs": 120, "code": code}),
+        );
+        let broken = "pub fn broken() -> u64 { \"one\" }";
+        mcp.call(i * 10 + 1, "boiler_pack", extend(broken));
+    }
+    for _ in 0..15 {
+        let (id, v) = mcp.answer();
+        let text = result_text(&v["result"]);
+        let is_broken = id > 10 && id % 10 == 1;
+        assert_eq!(v["result"]["isError"] == true, is_broken, "{id}: {text}");
+        let right = text.starts_with(&format!("part {id}\n"));
+        assert!(id >= 10 || right, "{id}: {text}");
+    }
+}
+
+/// A wrong command line names the right one.
+#[test]
+fn test_cli_errors_say_what_to_do() {
+    let dir = TempDir::new("cli_errors");
+    let run = |args: &[&str]| {
+        let mut cmd = boiler_cmd(&dir);
+        cmd.env("BOILER_UV_BIN", dir.path().join("no/uv"));
+        let out = cmd.args(args).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+        (out.status.success(), text.into_owned())
+    };
+    // Help also behind the action of a command.
+    for (action, name) in [
+        (["mem", "sql"], "mem"),
+        (["pack", "add"], "pack"),
+        (["plate", "run"], "plate"),
+    ] {
+        let (ok, text) = run(&[action[0], action[1], "--help"]);
+        assert!(
+            ok && text.contains(&format!("Usage:\n  boiler {name} ")),
+            "{text}"
+        );
+    }
+    // But behind the name of a plate it belongs to the plate.
+    let plates = dir.path().join(".global_tools");
+    fs::create_dir_all(&plates).unwrap();
+    fs::write(plates.join("show-args.rs"), "println!(\"{:?}\", args());").unwrap();
+    let (ok, text) = run(&["plate", "show-args", "--help"]);
+    assert!(ok && text.contains("[\"--help\"]"), "{text}");
+
+    let (ok, text) = run(&["mem", "sql", "a.csv", "SELECT n FROM a"]);
+    let right = "boiler mem sql --load a.csv \"SELECT n FROM a\"";
+    assert!(!ok && text.contains(right), "{text}");
+    let (ok, text) = run(&["mem", "sql", "--lod", "a.csv"]);
+    assert!(
+        !ok && text.contains("--lod") && text.contains("boiler mem --help"),
+        "{text}"
+    );
+    // The words that the MCP tool `boiler_info` takes.
+    let (ok, text) = run(&["info", "contact sheet"]);
+    assert!(ok && text.contains("img_tile"), "{text}");
+    let (ok, text) = run(&["--py", "--with", "requests", "-e", "print(1)"]);
+    let helps = text.contains("not installed") && text.contains("docs.astral.sh/uv");
+    assert!(!ok && helps && text.contains("BOILER_UV_BIN"), "{text}");
+}
+
+/// A script can start boiler for a plate. The plate gets its own arguments, not those of the
+/// script.
+#[test]
+fn test_plate_started_by_a_script_gets_its_own_arguments() {
+    let dir = TempDir::new("plate_in_script");
+    let plates = dir.path().join(".global_tools");
+    fs::create_dir_all(&plates).unwrap();
+    fs::write(plates.join("show-args.rs"), "println!(\"{:?}\", args());").unwrap();
+    let code = "let out = std::process::Command::new(&args()[0]).args([\"plate\", \"run\", \"show-args\", \"inner\"]).output()?;\n\
+                print!(\"{}{}\", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));";
+    let out = boiler_cmd(&dir)
+        .args(["run", "-e", code, "--", boiler_bin()])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "[\"inner\"]\n",
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// A call that the user stops must end: nobody reads its answer, and it must change nothing more.
+#[test]
+fn test_mcp_cancelled_call_is_stopped_without_an_answer() {
+    let dir = TempDir::new("mcp_cancel");
+    let at = |name: &str| dir.path().join(name);
+    let mut mcp = Mcp::start(&dir);
+    let sleep = "std::thread::sleep(std::time::Duration::from_secs(40));";
+    mcp.call(
+        1,
+        "boiler_run",
+        serde_json::json!({"lang": "sh", "timeout_secs": 0, "code": "echo > sh_started; sleep 40; echo > sh_late"}),
+    );
+    mcp.call(
+        2,
+        "boiler_run",
+        serde_json::json!({"timeout_secs": 60, "code": format!("write(\"rs_started\", \"\")?; {sleep} write(\"rs_late\", \"\")?;")}),
+    );
+    // Not in the worker: a read-only run is a process of its own.
+    mcp.call(
+        3,
+        "boiler_run",
+        serde_json::json!({"read_only": true, "timeout_secs": 60, "code": sleep}),
+    );
+    wait_for_file(&at("sh_started"));
+    wait_for_file(&at("rs_started"));
+    let start = std::time::Instant::now();
+    for id in 1..=3 {
+        mcp.cancel(id);
+    }
+    mcp.call(
+        4,
+        "boiler_run",
+        serde_json::json!({"lang": "sh", "code": "echo next"}),
+    );
+    let (id, v) = mcp.answer();
+    assert_eq!(id, 4, "{v}");
+    // The server ends when its last call is done.
+    let out = mcp.close();
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "");
+    assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
+    assert!(!at("sh_late").exists() && !at("rs_late").exists());
+}
+
+/// Calls that use the memory of the session run one by one, in the order in which they came.
+#[cfg(unix)]
+#[test]
+fn test_mcp_mem_calls_keep_their_order() {
+    let dir = TempDir::new("mcp_mem_order");
+    let mut mcp = Mcp::start(&dir);
+    let sql = |q: String| serde_json::json!({"action": "sql", "sql": q});
+    mcp.call(1, "boiler_mem", sql("CREATE TABLE log(n)".into()));
+    let first = format!(
+        "mem_set(\"n\", &json!(1))?;\n{}",
+        rust_that_waits("started")
+    );
+    mcp.call(
+        2,
+        "boiler_run",
+        serde_json::json!({"timeout_secs": 60, "code": first}),
+    );
+    let numbers: Vec<String> = (3..=40).map(|n| n.to_string()).collect();
+    for n in &numbers {
+        let insert = sql(format!("INSERT INTO log VALUES ({n})"));
+        mcp.call(n.parse().unwrap(), "boiler_mem", insert);
+    }
+    let all = "SELECT group_concat(n) AS n FROM log";
+    mcp.call(41, "boiler_mem", sql(all.into()));
+    wait_for_file(&dir.path().join("started"));
+    fs::write(dir.path().join("go"), "").unwrap();
+    let answers: BTreeMap<u64, Value> = (1..=41).map(|_| mcp.answer()).collect();
+    let text = result_text(&answers[&41]["result"]);
+    assert!(text.contains(&numbers.join(",")), "{text}");
+}
+
+/// Calls that use the memory of the session wait for each other. One that is stopped while it
+/// waits must never run.
+#[cfg(unix)]
+#[test]
+fn test_mcp_cancelled_call_that_waits_never_runs() {
+    let dir = TempDir::new("mcp_cancel_waiting");
+    let mut mcp = Mcp::start(&dir);
+    let first = format!(
+        "mem_set(\"n\", &json!(1))?;\n{}",
+        rust_that_waits("started")
+    );
+    mcp.call(
+        1,
+        "boiler_run",
+        serde_json::json!({"timeout_secs": 120, "code": first}),
+    );
+    mcp.call(
+        2,
+        "boiler_run",
+        serde_json::json!({"code": "mem_set(\"n\", &json!(2))?; write(\"late\", \"\")?;"}),
+    );
+    mcp.call(
+        3,
+        "boiler_mem",
+        serde_json::json!({"action": "get", "key": "n"}),
+    );
+    wait_for_file(&dir.path().join("started"));
+    mcp.cancel(2);
+    fs::write(dir.path().join("go"), "").unwrap();
+    let (id, v) = mcp.answer();
+    assert_eq!(id, 1, "{v}");
+    let (id, v) = mcp.answer();
+    assert_eq!((id, result_text(&v["result"])), (3, "1"));
+    let out = mcp.close();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "");
+    assert!(!dir.path().join("late").exists());
+}
+
+/// A query has no time limit, and a bad one can take hours. When the user stops it, the next call
+/// must not wait for its end.
+#[cfg(unix)]
+#[test]
+fn test_mcp_cancelled_query_does_not_block_the_next_one() {
+    let dir = TempDir::new("mcp_cancel_query");
+    let mut mcp = Mcp::start(&dir);
+    // More than a minute.
+    let long = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 1000000000) SELECT COUNT(*) FROM c";
+    mcp.call(
+        1,
+        "boiler_mem",
+        serde_json::json!({"action": "sql", "sql": long}),
+    );
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    mcp.cancel(1);
+    mcp.call(
+        2,
+        "boiler_mem",
+        serde_json::json!({"action": "sql", "sql": "SELECT 7 AS n"}),
+    );
+    let (id, v) = mcp.answer();
+    assert_eq!(id, 2, "{v}");
+    assert!(result_text(&v["result"]).contains("\"n\":7"), "{v}");
+}
+
+/// A script with `mem_` helpers needs the worker that has the tables, so it waits for the run
+/// before it. This wait does not count for its time limit, and the tables stay.
+#[cfg(unix)]
+#[test]
+fn test_cli_mem_script_waits_for_its_turn() {
+    let dir = TempDir::new("cli_mem_turn");
+    let start = |args: &[&str]| {
+        let mut cmd = boiler_cmd(&dir);
+        cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd.spawn().unwrap()
+    };
+    let printed = |child: std::process::Child| {
+        let out = child.wait_with_output().unwrap();
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    };
+    printed(start(&["mem", "sql", "CREATE TABLE t AS SELECT 5 AS n"]));
+    let long = start(&["run", "--timeout", "60", "-e", &rust_that_waits("started")]);
+    wait_for_file(&dir.path().join("started"));
+    let query = "println!(\"{}\", mem_sql_query(\"SELECT n FROM t\")?[0].i64_at(\"n\"));";
+    let mem = start(&["run", "--timeout", "1", "-e", query]);
+    // This one asks the worker whether it is busy, and goes away without an answer.
+    assert_eq!(
+        printed(start(&["run", "-e", "println!(\"short\");"])),
+        "short\n"
+    );
+    std::thread::sleep(std::time::Duration::from_millis(2500));
+    fs::write(dir.path().join("go"), "").unwrap();
+    assert_eq!(printed(long), "waited\n");
+    assert_eq!(printed(mem), "5\n");
+}
+
+/// Command line runs of one folder share a worker. A run next to a long one must not wait for it,
+/// and its time limit must not stop the long one.
+#[cfg(unix)]
+#[test]
+fn test_cli_run_next_to_a_long_one() {
+    let dir = TempDir::new("cli_parallel");
+    let mut long = boiler_cmd(&dir)
+        .args(["run", "--timeout", "60", "-e", &rust_that_waits("started")])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_for_file(&dir.path().join("started"));
+    let short = boiler_cmd(&dir)
+        .args(["run", "--timeout", "20", "-e", "println!(\"short\");"])
+        .output()
+        .unwrap();
+    let still_running = long.try_wait().unwrap().is_none();
+    fs::write(dir.path().join("go"), "").unwrap();
+    let long = long.wait_with_output().unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&short.stdout),
+        "short\n",
+        "{}",
+        String::from_utf8_lossy(&short.stderr)
+    );
+    assert!(still_running);
+    assert_eq!(
+        String::from_utf8_lossy(&long.stdout),
+        "waited\n",
+        "{}",
+        String::from_utf8_lossy(&long.stderr)
+    );
 }
 
 #[test]
@@ -6070,16 +6488,26 @@ fn test_changed_pack_runs_its_new_code_in_the_same_session() {
     let lib_dir = dir
         .path()
         .join(".boiler_cache/packs/project/st/build/target/release");
-    if lib_dir.is_dir() {
-        let libs = fs::read_dir(lib_dir).unwrap().flatten();
-        let libs = libs.filter(|e| {
-            e.file_name()
-                .to_string_lossy()
-                .starts_with("libboiler_pack_st-")
-        });
+    let libs = || -> Vec<PathBuf> {
+        let files = fs::read_dir(&lib_dir).into_iter().flatten().flatten();
+        let paths = files.map(|e| e.path());
+        let of_pack = |p: &PathBuf| p.to_string_lossy().contains("/libboiler_pack_st-");
+        paths.filter(of_pack).collect()
+    };
+    // On Windows all versions have one file name.
+    if cfg!(unix) {
+        // Another run can still need the version before, but none that was replaced long ago.
+        assert_eq!(libs().len(), 2);
+        let two_hours = std::time::Duration::from_secs(2 * 3600);
+        let long_ago = std::time::SystemTime::now() - two_hours;
+        for lib in libs() {
+            let file = fs::File::options().write(true).open(lib).unwrap();
+            file.set_modified(long_ago).unwrap();
+        }
+        mcp_calls(&dir, &[add("third")]);
         assert_eq!(
-            libs.count(),
-            1,
+            libs().len(),
+            2,
             "the library of the old version stays behind"
         );
     }
@@ -6274,7 +6702,7 @@ fn test_mcp_run_edits_files_all_or_none() {
         ],
     );
     let text: Vec<&str> = res.iter().map(result_text).collect();
-    assert_eq!(text[0], "[would edit a.js (2)]");
+    assert!(text[0].starts_with("[would edit a.js (2)]"), "{}", text[0]);
     assert_eq!(text[1], "[edited a.js (2)]");
     assert_eq!(
         fs::read_to_string(&a).unwrap(),
@@ -6288,6 +6716,68 @@ fn test_mcp_run_edits_files_all_or_none() {
     );
     assert!(text[3].starts_with("[edited b.js (1)]\nx\n"), "{}", text[3]);
     assert_eq!(res[4]["isError"], true);
+}
+
+/// A dry run keeps its edits, so the call that writes them needs only the id.
+#[cfg(unix)]
+#[test]
+fn test_mcp_dry_run_of_edits_is_written_by_its_id() {
+    let dir = TempDir::new("mcp_dry_edits");
+    let a = dir.path().join("a.txt");
+    fs::write(&a, "one\n").unwrap();
+    let mut mcp = Mcp::start(&dir);
+    let mut n = 0;
+    let mut call = |args: Value| {
+        n += 1;
+        mcp.call(n, "boiler_run", args);
+        let res = &mcp.answer().1["result"];
+        assert_ne!(res["isError"], true, "{res}");
+        result_text(res).to_string()
+    };
+    let edit =
+        |old: &str, new: &str| serde_json::json!([{"path": "a.txt", "old": old, "new": new}]);
+    let now = || fs::read_to_string(&a).unwrap();
+
+    let text = call(serde_json::json!({"edits": edit("one", "two"), "dry_run": true}));
+    let named = text.contains("run_id=\"r1\"") && text.contains("without dry_run");
+    assert!(
+        text.starts_with("[would edit a.txt (1)]") && named,
+        "{text}"
+    );
+    assert_eq!(now(), "one\n");
+    let text = call(serde_json::json!({"run_id": "r1"}));
+    assert_eq!(
+        (text.as_str(), now().as_str()),
+        ("[edited a.txt (1)]", "two\n")
+    );
+
+    // With code: the script sees the old file in the dry run.
+    let code = "print!(\"{}\", read(\"a.txt\")?);";
+    let text =
+        call(serde_json::json!({"edits": edit("two", "three"), "code": code, "dry_run": true}));
+    assert!(
+        text.contains("\ntwo\n") && text.contains("run_id=\"r2\""),
+        "{text}"
+    );
+    let text = call(serde_json::json!({"run_id": "r2"}));
+    assert!(text.starts_with("[edited a.txt (1)]\nthree\n"), "{text}");
+
+    // A shell script has no dry run, but its edits have one.
+    let text = call(
+        serde_json::json!({"edits": edit("three", "four"), "lang": "sh", "code": "sort a.txt", "dry_run": true}),
+    );
+    assert!(
+        text.contains("did not run") && text.contains("run_id=\"r3\""),
+        "{text}"
+    );
+    assert_eq!(now(), "three\n");
+    // Other edits in place of the kept ones.
+    let two = serde_json::json!([
+        {"path": "a.txt", "old": "thr", "new": "f"},
+        {"path": "a.txt", "old": "ee", "new": "ive"},
+    ]);
+    let text = call(serde_json::json!({"run_id": "r3", "edits": two}));
+    assert!(text.starts_with("[edited a.txt (2)]\nfive\n"), "{text}");
 }
 
 #[test]
@@ -7732,6 +8222,16 @@ fn test_mcp_run_names_the_helper_for_a_shell_habit() {
                 "boiler_run",
                 serde_json::json!({"code": "println!(\"{}\", git_show(\"\", \"a.json\").is_err());"}),
             ),
+            // Changes a file for a test and puts it back.
+            (
+                "boiler_run",
+                serde_json::json!({"lang": "sh", "code": "F=a.json\ncp $F a.keep\nsed -i.bak 's/k/z/' $F\ngrep -c z $F\ncp a.keep $F && rm a.keep"}),
+            ),
+            // The call has edits already.
+            (
+                "boiler_run",
+                serde_json::json!({"edits": [{"path": "a.json", "old": "k", "new": "key"}], "lang": "sh", "code": "sed -i.bak 's/key/k/' a.json; cat a.json"}),
+            ),
         ],
     );
     let text = |i: usize| result_text(&got[i]);
@@ -7756,6 +8256,12 @@ fn test_mcp_run_names_the_helper_for_a_shell_habit() {
     );
     assert!(text(8).contains("plain") && tips(8) == 0, "{}", text(8));
     assert!(tips(9) == 0, "{}", text(9));
+    assert!(
+        tips(10) == 1 && text(10).contains("`mutate("),
+        "{}",
+        text(10)
+    );
+    assert!(tips(11) == 0, "{}", text(11));
 }
 
 #[cfg(unix)]
@@ -7854,6 +8360,10 @@ fn test_mcp_shell_run_names_the_command_that_failed() {
             // The script did not stop at these commands.
             run("grep zz /dev/null\nexit 1"),
             run("echo $(set -e; grep zz /dev/null)\nexit 1"),
+            // Bash 3 runs no ERR trap for these two.
+            run("grep zz /dev/null\n[[ -f nope ]]"),
+            run("grep zz /dev/null\ncd . && test -f nope && echo yes"),
+            run("echo a; if then"),
         ],
     );
     let text = |i: usize| result_text(&got[i]);
@@ -7870,11 +8380,13 @@ fn test_mcp_shell_run_names_the_command_that_failed() {
     has(3, "failed was line 3: `false`");
     not(3, "did not run");
     // No note for a run that worked, for an own exit code, and for a tested command.
-    for i in [4, 5, 6, 7] {
+    for i in [4, 5, 6] {
         not(i, "that failed");
     }
     has(5, "exit=7");
+    // An own trap of the script runs, and the note is still there.
     has(7, "mine");
+    has(7, "failed was line 2: `false` (exit 1)");
     has(8, "`false one two`");
     has(8, "did not run");
     assert!(text(9).starts_with("in $?\n[boiler"), "{}", text(9));
@@ -7887,6 +8399,10 @@ fn test_mcp_shell_run_names_the_command_that_failed() {
         has(i, "failed was line 1: ");
         not(i, "did not run");
     }
+    has(16, "failed was line 2: `[[ -f nope ]]` (exit 1)");
+    has(17, "failed was line 2: `cd . && test -f nope");
+    // Bash shows the line with the error, but not what boiler adds to it.
+    has(18, "`echo a; if then'");
 }
 
 #[cfg(unix)]
@@ -7962,6 +8478,12 @@ fn test_mcp_shell_run_knows_which_exit_codes_are_failures() {
             "line 2: `sh -c 'exit 3'` (exit 3)",
         ),
     ];
+    check_shell_runs(&dir, &cases);
+}
+
+/// Run each script and compare whether it is an error, and a part of its note ("" for no note).
+#[cfg(unix)]
+fn check_shell_runs(dir: &TempDir, cases: &[(&str, bool, &str)]) {
     let calls: Vec<_> = cases
         .iter()
         .map(|(code, _, _)| {
@@ -7971,15 +8493,222 @@ fn test_mcp_shell_run_knows_which_exit_codes_are_failures() {
             )
         })
         .collect();
-    let got = mcp_calls(&dir, &calls);
+    let got = mcp_calls(dir, &calls);
+    let mut wrong = Vec::new();
     for ((code, error, note), res) in cases.iter().zip(&got) {
         let text = result_text(res);
-        assert_eq!(res["isError"] == true, *error, "{code}: {text}");
-        assert!(text.contains(note), "{code}: {text}");
-        if note.is_empty() {
-            assert!(!text.contains("[boiler note"), "{code}: {text}");
+        let noted = text.contains("[boiler note");
+        if (res["isError"] == true) != *error || !text.contains(note) || note.is_empty() && noted {
+            wrong.push(format!(
+                "{code}\n  wanted error={error} {note:?}, got: {text}"
+            ));
         }
     }
+    let (n, all) = (wrong.len(), cases.len());
+    assert!(wrong.is_empty(), "{n} of {all}:\n{}", wrong.join("\n"));
+}
+
+/// The search that found nothing can stand in a loop, in brackets or before `&&`.
+#[cfg(unix)]
+#[test]
+fn test_mcp_shell_run_finds_the_search_in_loops_and_lists() {
+    let dir = TempDir::new("sh_no_match_in");
+    fs::write(dir.path().join("a.txt"), "one\ntwo\n").unwrap();
+    let no_match = "found no match";
+    let hidden = "before the end failed: line ";
+    let cases = [
+        ("for f in a.txt a.txt; do grep zz $f; done", false, no_match),
+        (
+            "for f in a.txt; do\n  echo \"== $f\"\n  grep -n zz \"$f\" | head -3\ndone",
+            false,
+            no_match,
+        ),
+        ("grep -q zz a.txt && echo yes", false, no_match),
+        ("grep zz a.txt &>/dev/null && echo yes", false, no_match),
+        (
+            "cd . && cat a.txt | grep zz && echo yes && echo no",
+            false,
+            no_match,
+        ),
+        ("(cd . && grep zz a.txt)", false, no_match),
+        ("{ echo a; grep zz a.txt; }", false, no_match),
+        ("if true; then grep zz a.txt; fi", false, no_match),
+        // Another command gave the exit code.
+        ("cd nope 2>/dev/null && grep zz a.txt", true, "exit=1"),
+        ("(cd nope 2>/dev/null && grep zz a.txt)", true, "exit=1"),
+        (
+            "for d in . nope; do cd $d 2>/dev/null && grep zz a.txt; done",
+            true,
+            "exit=1",
+        ),
+        (
+            "for d in . nope; do (cd $d 2>/dev/null && grep zz a.txt); done",
+            true,
+            "exit=1",
+        ),
+        (
+            "(cd . && grep zz a.txt); (cd nope 2>/dev/null && grep zz a.txt)",
+            true,
+            "exit=1",
+        ),
+        ("grep zz a.txt; (exit 1)", true, "exit=1"),
+        ("grep one a.txt && (exit 1)", true, "exit=1"),
+        ("grep zz a.txt && echo yes; exit 1", true, "exit=1"),
+        ("grep zz a.txt && echo yes || false", true, "exit=1"),
+        ("! grep one a.txt", true, "exit=1"),
+        // Here `read` is the last command, so it is not clear where the code comes from.
+        (
+            "while read l; do grep \"zz$l\" a.txt; done < a.txt",
+            true,
+            "that failed was",
+        ),
+        ("test -f nope && echo yes", true, "exit=1"),
+        (
+            "grep zz a.txt\nwhile read l; do echo $l; done < nope",
+            true,
+            "exit=1",
+        ),
+        (
+            "for f in 1; do sh -c 'echo two; exit 1' | grep two; done",
+            true,
+            "that failed was",
+        ),
+        (
+            "set -e\nfor f in a.txt a.txt; do grep zz $f; done",
+            true,
+            "did not run",
+        ),
+        ("set -e; grep zz a.txt; echo no", true, "did not run"),
+        // A comparison gives 1 for a difference and 2 when it failed.
+        ("echo x; diff a.txt /dev/null", false, "the files differ"),
+        (
+            "for n in 1; do diff a.txt /dev/null | cut -c1-9; done",
+            false,
+            "the files differ",
+        ),
+        (
+            "cat a.txt | cmp - /dev/null 2>&1 && echo same",
+            false,
+            "the files differ",
+        ),
+        ("diff a.txt nope", true, "exit=2"),
+        ("cat nope | diff a.txt -", true, "exit=1"),
+        ("pgrep -x no-such-name", false, no_match),
+        // Exit 0: a search in the middle of a line is no failure, another command is one.
+        ("for f in a.txt; do grep zz $f; done; echo b", false, ""),
+        (
+            "for f in a.txt; do echo \"== $f\"; grep zz $f | head -3; done\necho b",
+            false,
+            "",
+        ),
+        ("cd . && grep -c zz a.txt; echo b", false, ""),
+        (
+            "echo x; diff a.txt /dev/null | cut -c1-9; echo b",
+            false,
+            "",
+        ),
+        (
+            "for f in a.txt; do grep zz $f; done | sort\necho b",
+            false,
+            "",
+        ),
+        (
+            "f() {\n  grep zz $1 | head -3\n}\nf a.txt\necho b",
+            false,
+            "",
+        ),
+        ("for f in 1; do sh -c 'exit 3'; done; echo b", false, hidden),
+        ("false | grep zz a.txt; echo b", false, hidden),
+        (
+            "for f in 1; do sh -c 'exit 1'; done | sort\necho b",
+            false,
+            hidden,
+        ),
+        // The own test of a pipe sees the true codes.
+        (
+            "sh -c 'exit 3' | cat; echo \"code ${PIPESTATUS[0]}\"",
+            false,
+            "code 3\n",
+        ),
+        (
+            "sh -c 'exit 3' | cat; echo \"codes ${PIPESTATUS[*]}\"; grep zz a.txt",
+            false,
+            "codes 3 0\n",
+        ),
+    ];
+    check_shell_runs(&dir, &cases);
+}
+
+#[test]
+fn test_mcp_compile_errors_show_the_line_and_the_types() {
+    let dir = TempDir::new("compile_errors");
+    let v = "let v = json!({\"x\": \"a\", \"l\": [1]});\n";
+    let at = |code: &str| format!("{v}{code}");
+    let plain = "return the plain value";
+    // The script, whether it is an error, and a part of the answer.
+    let cases = [
+        // In a macro, rustc names a file of its own library and gives no types.
+        (
+            "let a = 1;\nlet n: usize = format!(\"a{a}\");\nprintln!(\"{n}\");".to_string(),
+            true,
+            "<mcp>:2:16: error[E0308]: mismatched types: expected `usize`, found `String`\n  | let n: usize = format!",
+        ),
+        (
+            "println!(\"{}\", fnv1a_hex(json!({\"a\": 1})));".to_string(),
+            true,
+            "expected `&str`, found `Value`",
+        ),
+        // Two arguments in the wrong order.
+        (
+            "println!(\"{}\", percentile(50.0, &[1.0, 2.0]));".to_string(),
+            true,
+            "incorrect: expected `&[f64]`, found `{float}`; expected `f64`, found",
+        ),
+        // A text where a `&str` is needed: repaired, also in a macro.
+        (
+            "let a = 1;\nlet s: &str = format!(\"a{a}\");\nprintln!(\"{s} {}\", fnv1a_hex(format!(\"a{a}\")).len());".to_string(),
+            false,
+            "a1 16\n",
+        ),
+        // The `*_at` helpers are no `Option`.
+        (at("println!(\"{}\", v.str_at(\"x\").or(Some(\"b\")).unwrap());"), true, plain),
+        (at("println!(\"{}\", v.str_at(\"x\").unwrap_or(\"b\"));"), true, plain),
+        (at("println!(\"{}\", v.str_at(\"x\") == Some(\"a\"));"), true, plain),
+        (at("println!(\"{:?}\", v.str_at(\"x\").map(|s| s.len()));"), true, plain),
+        (at("if let Some(s) = v.str_at(\"x\") { println!(\"{s}\"); }"), true, plain),
+        (
+            at("match v.i64_at(\"x\") {\n    Some(n) => println!(\"{n}\"),\n    None => {}\n}"),
+            true,
+            plain,
+        ),
+    ];
+    let mut calls: Vec<_> = cases
+        .iter()
+        .map(|(code, _, _)| ("boiler_run", serde_json::json!({"code": code})))
+        .collect();
+    let other = [
+        "println!(\"{}\", v.str_at(\"x\").nope());",
+        "let n: Option<i64> = \"a\";",
+        "println!(\"{:?}\", v.arr_at(\"l\").map(|x| x.clone()));",
+    ];
+    calls.extend(other.map(|code| ("boiler_run", serde_json::json!({"code": at(code)}))));
+    let got = mcp_calls(&dir, &calls);
+    let mut wrong = Vec::new();
+    for ((code, error, part), res) in cases.iter().zip(&got) {
+        let text = result_text(res);
+        if (res["isError"] == true) != *error || !text.contains(part) {
+            wrong.push(format!(
+                "{code}\n  wanted error={error} {part:?}, got: {text}"
+            ));
+        }
+    }
+    for (code, res) in other.iter().zip(&got[cases.len()..]) {
+        let text = result_text(res);
+        if res["isError"] != true || text.contains(plain) {
+            wrong.push(format!("{code}\n  wanted no hint, got: {text}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
 }
 
 #[test]
@@ -8044,8 +8773,65 @@ fn test_mcp_run_shortens_long_lines_before_it_cuts_the_output() {
     assert!(text.starts_with("first\nAxxx"), "{}", &text[..40]);
     assert!(text.contains("xxxZ\nrow 0\n"));
     assert!(text.contains(" chars cut]..."));
-    assert!(text.contains("full log: "));
+    // The path works from every folder.
+    let log = text.split("full log: ").nth(1).unwrap();
+    let log = PathBuf::from(log.split(']').next().unwrap());
+    assert!(log.is_absolute() && log.is_file(), "{}", log.display());
     assert!(result_text(&got[1]).contains(&"y".repeat(30_000)));
+}
+
+/// One line for a caught change is enough. For a missed one the output can say why, for example
+/// that no test ran.
+#[cfg(unix)]
+#[test]
+fn test_mutate_prints_one_line_for_a_caught_change() {
+    let dir = TempDir::new("mutate_lines");
+    fs::write(dir.path().join("a.txt"), "one two\n").unwrap();
+    let code = r#"let _ = mutate("printf 'l1\nl2\n1 failed\nl4\n'; grep -q one a.txt", &[("a.txt", "one", "1"), ("a.txt", "two", "2")]);"#;
+    let out = boiler_cmd(&dir).args(["run", "-e", code]).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    assert_eq!(lines.len(), 5, "{text}");
+    let caught = lines[0].starts_with("caught")
+        && lines[0].ends_with(r#"1. a.txt: "one" -> "1" (1 failed)"#);
+    let missed = lines[1].starts_with("MISSED") && lines[1].ends_with(r#"2. a.txt: "two" -> "2""#);
+    assert!(caught && missed, "{text}");
+    assert_eq!(lines[2..], ["l2", "1 failed", "l4"], "{text}");
+}
+
+/// A session can have many tables. The error shows the columns of those that the query names.
+#[test]
+fn test_mem_sql_error_shows_columns_of_the_named_tables() {
+    let dir = TempDir::new("mem_sql_tables");
+    let mut load = Vec::new();
+    for name in ["events", "one", "two", "three", "Four"] {
+        let file = format!("{name}.csv");
+        fs::write(dir.path().join(&file), "ms,svc\n1,a\n").unwrap();
+        load.push(serde_json::json!({"path": file, "table": name}));
+    }
+    let sql = |q: &str| {
+        (
+            "boiler_mem",
+            serde_json::json!({"action": "sql", "load": load, "sql": q}),
+        )
+    };
+    let got = mcp_calls(
+        &dir,
+        &[
+            sql("SELECT nope FROM events"),
+            sql("SELECT nope FROM events e JOIN \"four\" f ON e.ms = f.ms"),
+            sql("SELECT ms FROM event"),
+        ],
+    );
+    let ends = [
+        "\ntables: events(ms, svc)\nother tables: Four, one, three, two",
+        "\ntables: Four(ms, svc); events(ms, svc)\nother tables: one, three, two",
+        "\ntables: Four, events, one, three, two",
+    ];
+    for (res, end) in got.iter().zip(ends) {
+        let text = result_text(res);
+        assert!(text.ends_with(end), "wanted {end:?}: {text}");
+    }
 }
 
 #[test]

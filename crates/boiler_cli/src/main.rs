@@ -335,10 +335,9 @@ fn cmd_run(args: &[String]) -> Result<()> {
         // non-TTY stdin that may stay open forever, and waiting for its EOF hangs the run.
         // ponytail: text match on the source and on its packs' helpers; a snippet reading fd 0
         // by raw number gets empty stdin here. Pass the fd over the socket if that ever matters.
-        let may_read_stdin = ["stdin", "/dev/fd/0"]
-            .iter()
-            .any(|needle| raw_code.contains(needle))
-            || packs::packs_may_read_stdin(&packs, &raw_code);
+        let stdin_words = ["stdin", "/dev/fd/0"];
+        let may_read_stdin = stdin_words.iter().any(|w| raw_code.contains(w))
+            || packs::packs_may_use(&packs, &raw_code, &stdin_words);
         #[cfg(unix)]
         if !is_dash_source && may_read_stdin && unsafe { libc::isatty(0) == 0 } {
             // Only a limit that the user set counts here: `cargo test | boiler run x.rs` can
@@ -1313,11 +1312,13 @@ fn parse_mem_sql_args(args: &[String]) -> Result<ParsedMemSqlArgs> {
         } else if a == "-" {
             specs.push(json!({"path": "-"}));
         } else if a.starts_with('-') {
-            bail!("Unknown flag for `boiler mem sql`: {a}");
-        } else if sql.is_none() {
-            sql = Some(a.clone());
+            bail!("Unknown flag for `boiler mem sql`: {a}. `boiler mem --help` lists the flags");
+        } else if let Some(first) = &sql {
+            bail!(
+                "`boiler mem sql` takes one query, and each file goes behind `--load`: boiler mem sql --load {first} \"{a}\""
+            );
         } else {
-            bail!("Unexpected positional argument for `boiler mem sql`: {a}");
+            sql = Some(a.clone());
         }
         i += 1;
     }
@@ -2923,6 +2924,10 @@ fn cmd_cache(args: &[String]) -> Result<()> {
 }
 
 fn cmd_info(args: &[String]) -> Result<()> {
+    // Words mean a search, as for the MCP tool `boiler_info`.
+    if args.first().is_some_and(|a| !a.starts_with('-')) {
+        return cmd_docs(args);
+    }
     let mut as_json = false;
     for a in args {
         match a.as_str() {
@@ -3964,6 +3969,10 @@ fn cmd_trust(args: &[String]) -> Result<()> {
 }
 
 fn main() -> Result<()> {
+    // When a script starts boiler, these belong to that script and not to what runs here.
+    for name in ["MODE", "ARGS_JSON", "STDIN_FILE"] {
+        env::remove_var(format!("BOILER_WORKER_{name}"));
+    }
     let args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() {
         print!("{}", commands::overview());
@@ -3975,6 +3984,18 @@ fn main() -> Result<()> {
         rails_linux::rails_exec(&args[1..]);
     }
     update::maybe_prompt(&args);
+    // Only directly after the command or its action: later, the flag can belong to the script,
+    // plate or program.
+    let word = |at: usize| args.get(at).map_or("", String::as_str);
+    let has_action = match word(0) {
+        "mem" | "pack" | "upstream" | "state" | "hook" | "cache" | "daemon" => true,
+        "plate" | "tool" => matches!(
+            word(1),
+            "run" | "save" | "install" | "list" | "catalog" | "search" | "show" | "rm" | "promote"
+        ),
+        _ => false,
+    };
+    let is_help = |at: usize| matches!(word(at), "-h" | "--help");
     match args[0].as_str() {
         "-h" | "--help" | "help" => {
             print!("{}", commands::overview());
@@ -3984,10 +4005,7 @@ fn main() -> Result<()> {
             println!("boiler {}", docs::VERSION);
             Ok(())
         }
-        // Only directly after the command: later, the flag can belong to the script or program.
-        sub if matches!(args.get(1).map(String::as_str), Some("-h" | "--help"))
-            && commands::help_for(sub).is_some() =>
-        {
+        sub if (is_help(1) || has_action && is_help(2)) && commands::help_for(sub).is_some() => {
             print!("{}", commands::help_for(sub).unwrap_or_default());
             Ok(())
         }

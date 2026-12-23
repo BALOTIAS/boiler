@@ -1125,7 +1125,7 @@ pub const DOC_ENTRIES: &[DocEntry] = &[
         category: "File, Repo & Mmap",
         name: "mutate",
         signature: "mutate(cmd, &[(path, from, to)]) -> Result<()>",
-        summary: "Show that a test notices a change: apply each edit alone (from must match exactly once; if a formatter split the line, other white space and a trailing comma are fine), run cmd, restore the file. Prints caught when cmd fails and MISSED when it still passes; an edit that was missed is an error. cmd must pass before any edit. Files are restored also after a panic or a timeout. cmd runs once more than there are edits, so raise timeout_secs (default 30) for a slow test.",
+        summary: "Show that a test notices a change: apply each edit alone (from must match exactly once; if a formatter split the line, other white space and a trailing comma are fine), run cmd, restore the file. Prints caught and the reason when cmd fails, and MISSED and the last output lines when it still passes; an edit that was missed is an error. cmd must pass before any edit. Files are restored also after a panic or a timeout. cmd runs once more than there are edits, so raise timeout_secs (default 30) for a slow test.",
         example: r#"mutate("vendor/bin/pest --filter Total 2>&1", &[("app/Total.php", "$a + $b", "$a - $b"), ("app/Total.php", "> 0", ">= 0")])?;"#,
     },
     DocEntry {

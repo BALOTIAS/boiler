@@ -378,7 +378,8 @@ impl PackMeta {
             crate::tools::workspace_dir_of(self.manifest_path.parent().unwrap_or(Path::new(".")));
         let first_write =
             self.scope == PackScope::Project && crate::tools::workspace_counts(ws) == (0, 0, 0);
-        fs::write(&self.manifest_path, serde_json::to_string_pretty(&body)?)?;
+        // A run reads it at any time, also without the lock of the pack.
+        crate::tools::write_whole(&self.manifest_path, serde_json::to_string_pretty(&body)?)?;
         if first_write {
             crate::tools::grant_first_write(ws);
         }
@@ -694,6 +695,7 @@ pub fn extend_pack(
             offline,
         );
     };
+    let _lock = lock_pack(name, found);
     let dir = found.dir()?;
     let mut meta = PackMeta::load(&dir.join(format!("{name}.json")), found)?;
     let rs_path = dir.join(format!("{name}.rs"));
@@ -707,7 +709,7 @@ pub fn extend_pack(
     if !pack_active(found) {
         return Ok((meta, None));
     }
-    match build_pack(name, Some(found), offline) {
+    match build_locked(name, found, offline) {
         Ok(rp) => Ok((meta, Some(rp))),
         Err(e) => {
             match old {
@@ -759,9 +761,15 @@ pub fn pack_imports(packs: &[ResolvedPack]) -> String {
     out
 }
 
-/// Whether the packs of a script can read stdin: their helper code names it, or they contain a
-/// local crate. ponytail: a crate from crates.io that reads stdin on its own is not seen.
-pub fn packs_may_read_stdin(cli_packs: &[String], raw_code: &str) -> bool {
+/// Whether a script uses the tables and values of `boiler_mem`, which are in the memory of one
+/// worker. All helpers for them have `mem_` in their name.
+pub fn uses_mem(packs: &[String], code: &str) -> bool {
+    code.contains("mem_") || packs_may_use(packs, code, &["mem_"])
+}
+
+/// Whether the packs of a script can use something: their helper code has one of `words`, or they
+/// contain a local crate. ponytail: a crate from crates.io that does it on its own is not seen.
+pub fn packs_may_use(cli_packs: &[String], raw_code: &str, words: &[&str]) -> bool {
     let names = merge_pack_names(cli_packs, raw_code).unwrap_or_default();
     names.iter().any(|n| {
         let Ok(meta) = locate_pack(n, None) else {
@@ -769,7 +777,7 @@ pub fn packs_may_read_stdin(cli_packs: &[String], raw_code: &str) -> bool {
         };
         let src = meta.helpers_path.as_ref().map(fs::read_to_string);
         meta.crates.values().any(|c| !c.is_external())
-            || matches!(src, Some(Ok(s)) if s.contains("stdin") || s.contains("/dev/fd/0"))
+            || matches!(src, Some(Ok(s)) if words.iter().any(|w| s.contains(w)))
     })
 }
 
@@ -789,14 +797,22 @@ pub fn bundled_crates_note(crates: &BTreeMap<String, CrateDepSpec>) -> Option<St
     })
 }
 
-/// Remove the libraries of earlier versions of a pack from its own build directory.
-fn remove_old_dylibs(dir: &Path, crate_ident: &str, keep: &str) {
+/// Remove the libraries of earlier versions of a pack from its own build directory. A run that
+/// started before a new version still needs the one before, so it stays for an hour after that.
+fn remove_old_dylibs(dir: &Path, crate_ident: &str) {
     let prefix = format!("lib{crate_ident}-");
-    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if name.starts_with(&prefix) && name != keep && is_shared_lib_file(&entry.path()) {
-            let _ = fs::remove_file(entry.path());
+    let files = fs::read_dir(dir).into_iter().flatten().flatten();
+    let mut libs: Vec<(SystemTime, PathBuf)> = files
+        .filter(|f| f.file_name().to_string_lossy().starts_with(&prefix))
+        .map(|f| f.path())
+        .filter(|p| is_shared_lib_file(p))
+        .filter_map(|p| Some((p.metadata().ok()?.modified().ok()?, p)))
+        .collect();
+    libs.sort();
+    for versions in libs.windows(2) {
+        let (replaced_at, _) = versions[1];
+        if replaced_at.elapsed().is_ok_and(|t| t.as_secs() > 3600) {
+            let _ = fs::remove_file(&versions[0].1);
         }
     }
 }
@@ -1196,7 +1212,28 @@ pub fn build_pack(
     scope_filter: Option<PackScope>,
     offline: bool,
 ) -> Result<ResolvedPack> {
-    let meta = locate_pack(name, scope_filter)?;
+    let scope = locate_pack(name, scope_filter)?.scope;
+    let _lock = lock_pack(name, scope);
+    build_locked(name, scope, offline)
+}
+
+/// The lock to change or build a pack, until the result is dropped. Runs that need the pack wait
+/// for it: they must not see a part of a build, or helpers that do not compile. There is none for a
+/// pack that is not active, and none in a folder without write access, where a built pack works.
+fn lock_pack(name: &str, scope: PackScope) -> Option<fs::File> {
+    if !pack_active(scope) {
+        return None;
+    }
+    let cache_dir = scope.cache_root().ok()?.join(name);
+    fs::create_dir_all(&cache_dir).ok()?;
+    let lock = fs::File::create(cache_dir.join("build.lock")).ok()?;
+    lock.lock().ok()?;
+    Some(lock)
+}
+
+/// `build_pack` for a caller that has the lock.
+fn build_locked(name: &str, scope: PackScope, offline: bool) -> Result<ResolvedPack> {
+    let meta = locate_pack(name, Some(scope))?;
     let crate_ident = meta.crate_ident();
     let cache_dir = pack_cache_dir(&meta)?;
     let build_dir = cache_dir.join("build");
@@ -1279,7 +1316,7 @@ pub fn build_pack(
         crate::runner::link_prelude(&mut cmd, &prelude_dir, !meta.crates.contains_key("serde"));
     }
 
-    let out = cmd
+    let out = crate::runner::without_other_pipes(&mut cmd)
         .output()
         .with_context(|| format!("failed to run {cargo_bin} to build pack `{name}`"))?;
     if !out.status.success() {
@@ -1306,7 +1343,7 @@ pub fn build_pack(
     }
 
     fs::write(&fp_file, built_stamp(&fingerprint))?;
-    remove_old_dylibs(&target_release, &crate_ident, &dylib_name);
+    remove_old_dylibs(&target_release, &crate_ident);
     Ok(ResolvedPack {
         exports: pack_exports(&meta),
         name: meta.name,
@@ -1330,8 +1367,8 @@ pub fn add_pack(
     offline: bool,
 ) -> Result<(PackMeta, Option<ResolvedPack>)> {
     validate_tool_name(name)?;
-    let has_helpers = helpers_code.map(|s| !s.trim().is_empty()).unwrap_or(false);
-    if crates.is_empty() && !has_helpers {
+    let helpers_code = helpers_code.filter(|s| !s.trim().is_empty());
+    if crates.is_empty() && helpers_code.is_none() {
         bail!("pack `{name}` must specify at least one crate (`--crates`) or helper module (`--helpers` / `--helpers-code`)");
     }
 
@@ -1339,21 +1376,6 @@ pub fn add_pack(
     fs::create_dir_all(&dir)?;
     let manifest_path = dir.join(format!("{name}.json"));
     let rs_path = dir.join(format!("{name}.rs"));
-    let helpers_path = if let Some(src) = helpers_code {
-        if !src.trim().is_empty() {
-            fs::write(&rs_path, src)?;
-            Some(rs_path)
-        } else {
-            let _ = fs::remove_file(&rs_path);
-            None
-        }
-    } else if rs_path.is_file() {
-        let _ = fs::remove_file(&rs_path);
-        None
-    } else {
-        None
-    };
-
     let meta = PackMeta {
         name: name.to_string(),
         scope,
@@ -1362,9 +1384,15 @@ pub fn add_pack(
         crates,
         created_at_unix: now_unix(),
         manifest_path,
-        helpers_path,
+        helpers_path: helpers_code.map(|_| rs_path.clone()),
     };
+    let lock = lock_pack(name, scope);
+    match helpers_code {
+        Some(src) => fs::write(&rs_path, src)?,
+        None => drop(fs::remove_file(&rs_path)),
+    }
     meta.write_manifest()?;
+    drop(lock);
 
     let resolved = if build_now && pack_active(scope) {
         Some(build_pack(name, Some(scope), offline)?)
@@ -1763,6 +1791,28 @@ pub fn parse_pack_tags(raw: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_replaced_library_stays_for_an_hour() {
+        let dir = std::env::temp_dir().join(format!("boiler_old_libs_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        // Minutes since each one was built.
+        let libs = [
+            ("liba-1.so", 300),
+            ("liba-2.so", 180),
+            ("liba-3.so", 30),
+            ("libb-1.so", 500),
+        ];
+        for (name, minutes) in libs {
+            let built = SystemTime::now() - std::time::Duration::from_secs(minutes * 60);
+            let file = fs::File::create(dir.join(name)).unwrap();
+            file.set_modified(built).unwrap();
+        }
+        remove_old_dylibs(&dir, "a");
+        let left = libs.map(|(name, _)| dir.join(name).exists());
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(left, [false, true, true, true]);
+    }
 
     #[test]
     fn test_merge_helpers_replaces_by_name_and_keeps_the_rest() {

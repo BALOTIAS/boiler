@@ -6,6 +6,35 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- **`edits` with `dry_run` give a `run_id`.** Send this id without `dry_run`, and boiler writes the same edits and runs the code. Before, all edits had to be sent again. With a shell or Python script, such a call is no error any more: the dry run covers the edits, and the script waits.
+- **A tip names `mutate`** when a shell script copies a file, changes it for a test, and copies it back.
+- **`boiler info <words>`** searches the reference, as the MCP tool `boiler_info` does.
+
+### Changed
+- **Calls of one MCP client run at the same time.** Before, the server did one call after the other, so a long test run of one agent held up all other agents. On one day of real use, 282 of 1,107 calls waited more than 10 seconds. Edits still happen in the order of the calls. `boiler_mem` calls and scripts with `mem_` helpers still take turns, because they share one memory.
+- **Runs from the command line in one folder do not wait for each other any more.** Only scripts with `mem_` helpers do.
+- **A compile error inside `println!`, `format!` and other macros shows the line, the code and the types.** Before, only the words "mismatched types" came back. A `format!(..)` where a `&str` is necessary is repaired.
+- **The hint for `str_at`, `i64_at` and the other `_at` helpers** also comes for `.or(..)`, `.unwrap_or(..)`, `.map(..)`, `== Some(..)`, `if let Some(..)` and `match`, and it shows the call that gives an `Option`.
+- **An SQL error for an unknown table or column shows the columns of the tables in the query**, and only the names of the other tables. In a session with many tables, this error was very long.
+- **`mutate` prints one line for a change that the test noticed**, with the reason from the output of the test.
+- **`diff` or `cmp` as the last command is no error when the files differ**, and neither is `pgrep` without a match, in a `lang="sh"` run of MCP `boiler_run`. Exit code 2, for example for a missing file, stays an error.
+- **The hint for a raw string that ends too early names the number of `#`** that its text needs.
+- **Three errors say what to do:** `uv` is not installed, `boiler mem sql` gets a file in front of the query, and `boiler mem sql` gets a flag that it does not know. `--help` also works behind an action, for example `boiler mem sql --help`.
+
+### Fixed
+- **A call that the user cancels is stopped, with all programs that it started.** Before, it ran to its end, and a call that still waited ran later. So a test run or an edit could happen after the user cancelled it.
+- **`${PIPESTATUS[0]}` has the right exit code in a `lang="sh"` run with bash 3**, the version of macOS. Before, it was 0 after a pipe that failed.
+- **A last search without a match is no error in more places:** in a loop, in brackets, and in front of `&&`. A search without a match in the middle of a script also gets no note about a failed command.
+- **The note about a failed shell script names the right command** when `[[ .. ]]` failed in bash 3. A syntax error in the first line no longer shows code of boiler.
+- **A run from the command line no longer stops another one.** The time limit of a run that still waited stopped the run in front of it.
+- **Runs that need the same new pack at the same time share one build.** Before, they could fail with a linker error. A run also keeps the version of its pack when another call extends this pack at that moment, and it never sees a new helper that does not compile.
+- **A plate that a script starts gets its own arguments.** Before, it got those of the script.
+- **The path of a full log is absolute**, so it is also right in another folder.
+- **On Windows, the time limit also stops the programs that a shell or Python script started.**
+- **`boiler gain` counts all runs that end at the same time.** Some of their records were mixed and lost. A plate file is also never read half-written.
+- **No `edits` tip** for a call that already has `edits`.
+
 ## [0.4.0] - 2026-12-23
 
 ### Added

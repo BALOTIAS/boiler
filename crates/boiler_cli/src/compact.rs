@@ -229,7 +229,8 @@ pub(crate) fn save_overflow_log(cache_root: &Path, raw: &[u8]) -> Option<PathBuf
             }
         }
     }
-    Some(path)
+    // The reader can be in another folder.
+    Some(std::path::absolute(&path).unwrap_or(path))
 }
 
 fn finalize_outcome(
@@ -1157,7 +1158,8 @@ pub fn record_gain_event(
         rec["folder"] = json!(folder);
     }
     if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(gain_path) {
-        let _ = writeln!(f, "{}", rec);
+        // One write for the whole line, because other calls write here at the same time.
+        let _ = f.write_all(format!("{rec}\n").as_bytes());
     }
 }
 
@@ -1359,6 +1361,24 @@ pub fn reset_gain(cache_root: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn events_of_calls_at_the_same_time_are_whole_lines() {
+        let dir = std::env::temp_dir().join(format!("boiler_gain_lines_{}", std::process::id()));
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    for _ in 0..50 {
+                        record_gain_event(&dir, "run", "<eval>", 1, Some((2, 2)), 1.0, true);
+                    }
+                });
+            }
+        });
+        let text = fs::read_to_string(dir.join("gain.jsonl")).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        let whole = |l: &&str| serde_json::from_str::<Value>(l).is_ok();
+        assert_eq!(text.lines().filter(whole).count(), 400);
+    }
 
     #[test]
     fn clean_output_invariant_keeps_verbatim_json_and_text() {

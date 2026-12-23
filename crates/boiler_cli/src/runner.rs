@@ -3,6 +3,7 @@ use crate::setup::{resolve_toolchain, ToolchainInfo, PRELUDE_LIB_NAME};
 use crate::tools::ToolScope;
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
+use std::cell::RefCell;
 use std::env;
 use std::fs;
 use std::io::{Read, Write};
@@ -10,7 +11,8 @@ use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -727,14 +729,48 @@ fn early_raw_string_end(src: &str, header_lines: usize) -> Option<String> {
         }
         let line = |pos: usize| (src[..pos].matches('\n').count() + 1).saturating_sub(header_lines);
         let column = src[..at].rsplit('\n').next().unwrap_or("").chars().count();
-        let (h, more) = ("#".repeat(hashes), "#".repeat(hashes + 1));
+        // One more than the longest `"##` from here on, which can also be the end of a later string.
+        let runs = src[start..].split('"').skip(1);
+        let longest = runs.map(|s| s.len() - s.trim_start_matches('#').len());
+        let n = longest.max().unwrap_or(hashes) + 1;
+        let (h, more) = ("#".repeat(hashes), "#".repeat(n));
         return Some(format!(
-            "the raw string that starts in line {} ends in line {}, column {column}. If its text has `\"{h}` in it, use more `#` on both sides: r{more}\"...\"{more}",
+            "the raw string that starts in line {} ends in line {}, column {column}. If its text has `\"{h}` in it, use {n} `#` on both sides: r{more}\"...\"{more}",
             line(start),
             line(at)
         ));
     }
     None
+}
+
+/// True when a compile error says that a text, a number or a list is no `Option`.
+fn uses_plain_value_as_option(code: &str, msg: &str) -> bool {
+    let plain = ["&str", "i64", "f64", "bool"];
+    match code {
+        "E0599" => {
+            let method = msg.strip_prefix("no method named `");
+            let is_option_call = method.and_then(|m| m.split('`').next()).is_some_and(|m| {
+                m.starts_with("unwrap")
+                    || m.starts_with("is_some")
+                    || m.starts_with("ok_or")
+                    || matches!(m, "expect" | "is_none" | "or" | "or_else" | "and_then")
+            });
+            let list = "`&[boiler_prelude::Value]`";
+            plain.iter().any(|t| {
+                // What rustc says about `map`.
+                msg == format!("`{t}` is not an iterator")
+                    || is_option_call && (msg.contains(&format!("`{t}`")) || msg.contains(list))
+            })
+        }
+        "E0277" => msg.starts_with("can't compare") && msg.contains("Option<"),
+        "E0308" => {
+            msg.contains("found `Option<_>`")
+                || plain
+                    .iter()
+                    .any(|t| msg.contains(&format!("expected `Option<{t}>`, found `{t}`")))
+        }
+        _ => false,
+    }
 }
 
 pub fn format_remapped_diagnostics(
@@ -745,6 +781,8 @@ pub fn format_remapped_diagnostics(
 ) -> String {
     let target_str = src_path.to_string_lossy();
     let mut out = Vec::new();
+    // Not repaired: `unwrap` asks for a stop when the key is missing, and `str_at` gives "".
+    let no_option = "  = help: `str_at`, `i64_at`, `f64_at`, `bool_at` and `arr_at` return the plain value, and an empty one when the key is missing. For an `Option` use `v[\"key\"].as_str()`, for example with `.unwrap_or(\"none\")` or `.context(\"key\")?`".to_string();
 
     for line in json_stderr.lines() {
         let Ok(val) = serde_json::from_str::<Value>(line) else {
@@ -767,26 +805,22 @@ pub fn format_remapped_diagnostics(
             .and_then(|v| v.as_str())
             .unwrap_or("");
 
-        let spans = val.get("spans").and_then(|s| s.as_array());
-        let primary = spans.and_then(|arr| {
-            arr.iter()
-                .find(|sp| {
-                    sp.get("is_primary").and_then(|v| v.as_bool()) == Some(true)
-                        && sp
-                            .get("file_name")
-                            .and_then(|v| v.as_str())
-                            .map(|f| f == target_str.as_ref() || Path::new(f) == src_path)
-                            .unwrap_or(false)
-                })
-                .or_else(|| {
-                    arr.iter().find(|sp| {
-                        sp.get("file_name")
-                            .and_then(|v| v.as_str())
-                            .map(|f| f == target_str.as_ref() || Path::new(f) == src_path)
-                            .unwrap_or(false)
-                    })
-                })
-        });
+        let spans = val["spans"].as_array().map_or(&[][..], Vec::as_slice);
+        let (main, others): (Vec<_>, Vec<_>) =
+            spans.iter().partition(|sp| sp["is_primary"] == true);
+        let in_script: Vec<&Value> = main
+            .into_iter()
+            .chain(others)
+            .filter_map(|sp| crate::heal::span_in_script(sp, &target_str))
+            .collect();
+        let primary = in_script.first();
+        // "mismatched types" says little alone, and for a macro rustc adds no note.
+        let labels = spans.iter().filter_map(|sp| sp["label"].as_str());
+        let types: Vec<&str> = labels.filter(|l| l.contains(", found ")).collect();
+        let msg = match code {
+            "E0308" if !types.is_empty() => &format!("{msg}: {}", types.join("; ")),
+            _ => msg,
+        };
 
         let code_tag = if code.is_empty() {
             String::new()
@@ -814,32 +848,12 @@ pub fn format_remapped_diagnostics(
             out.push(format!("{display_name}: error{code_tag}: {msg}"));
         }
 
-        // Not repaired: `unwrap` asks for a stop when the key is missing, and `str_at` gives "".
-        let option_call = [
-            "unwrap",
-            "expect",
-            "is_some",
-            "is_none",
-            "ok_or",
-            "ok_or_else",
-        ]
-        .iter()
-        .any(|m| msg.starts_with(&format!("no method named `{m}` found for")));
-        let on_plain_value = [
-            "`&str`",
-            "`i64`",
-            "`f64`",
-            "`bool`",
-            "`&[boiler_prelude::Value]`",
-        ]
-        .iter()
-        .any(|t| msg.contains(t));
-        if code == "E0599"
-            && option_call
-            && on_plain_value
-            && out.last().is_some_and(|l| l.contains("_at("))
-        {
-            out.push("  = help: `str_at`, `i64_at`, `f64_at`, `bool_at` and `arr_at` return the plain value, and an empty one when the key is missing. Leave the call after them out, or use `v[\"key\"].as_str().context(\"key\")?` to stop on a missing key".to_string());
+        let on_at_helper = in_script.iter().any(|sp| {
+            let line = sp["text"][0]["text"].as_str();
+            line.is_some_and(|l| l.contains("_at("))
+        });
+        if on_at_helper && uses_plain_value_as_option(code, msg) && !out.contains(&no_option) {
+            out.push(no_option.clone());
         }
 
         if let Some(children) = val.get("children").and_then(|c| c.as_array()) {
@@ -1078,7 +1092,7 @@ fn compile_with_auto_heal(
     packs: &[ResolvedPack],
     emit: EmitKind,
 ) -> Result<(f64, bool, f64)> {
-    *LAST_HEALED_CODE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    LAST_HEALED_CODE.set(None);
     let uniq = format!(
         "{}_{}",
         std::process::id(),
@@ -1165,11 +1179,12 @@ fn compile_with_auto_heal(
                     healed = true;
                     heal_ms = h_start.elapsed().as_secs_f64() * 1000.0;
                     healed_ok = true;
-                    *LAST_HEAL_NOTE.lock().unwrap_or_else(|e| e.into_inner()) =
-                        heal_note(wrapped_code, &current_code);
-                    *LAST_HEALED_CODE.lock().unwrap_or_else(|e| e.into_inner()) = Some(
-                        unwrap_healed_snippet(wrapped_code, &current_code, header_lines),
-                    );
+                    LAST_HEAL_NOTE.set(heal_note(wrapped_code, &current_code));
+                    LAST_HEALED_CODE.set(Some(unwrap_healed_snippet(
+                        wrapped_code,
+                        &current_code,
+                        header_lines,
+                    )));
                     break;
                 }
             }
@@ -1207,14 +1222,50 @@ fn compile_with_auto_heal(
     Ok((compile_ms, healed, heal_ms))
 }
 
-static LAST_HEALED_CODE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+// Each thread has its own values, because the MCP server works on several calls at the same time.
+thread_local! {
+    static LAST_HEALED_CODE: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// What the last auto-heal changed, for the caller that reports `healed=true`.
+    static LAST_HEAL_NOTE: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// True when the client took back the call that this thread works on.
+    static CANCEL: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
+}
+
+/// This thread works on a call that must stop when `flag` becomes true.
+pub fn set_cancel_flag(flag: Arc<AtomicBool>) {
+    CANCEL.set(Some(flag));
+}
+
+/// True when the client took back the call of this thread. Nobody reads its answer then.
+pub fn cancelled() -> bool {
+    CANCEL.with_borrow(|f| f.as_ref().is_some_and(|f| f.load(Ordering::Relaxed)))
+}
+
+/// Before a script starts: an error when nobody waits for it any more.
+pub fn stop_if_cancelled() -> Result<()> {
+    if cancelled() {
+        bail!("the call was cancelled");
+    }
+    Ok(())
+}
+
+/// `recv_timeout` that also gives `Timeout` when the call of this thread is cancelled. Without a
+/// `limit` it waits as long as it takes.
+pub fn recv_or_cancel<T>(rx: &Receiver<T>, limit: Option<Duration>) -> Result<T, RecvTimeoutError> {
+    let start = Instant::now();
+    loop {
+        let left = limit.map_or(Duration::MAX, |l| l.saturating_sub(start.elapsed()));
+        let step = left.min(Duration::from_millis(50));
+        match rx.recv_timeout(step) {
+            Err(RecvTimeoutError::Timeout) if step < left && !cancelled() => {}
+            res => return res,
+        }
+    }
+}
 
 /// Take the unwrapped source code of the last auto-healed compile (`None` when not healed).
 pub fn take_healed_code() -> Option<String> {
-    LAST_HEALED_CODE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .take()
+    LAST_HEALED_CODE.take()
 }
 
 /// Strip Boiler's wrapper header/footer from an auto-healed source, keeping any `use` lines
@@ -1317,17 +1368,9 @@ fn unwrap_healed_snippet(wrapped: &str, healed: &str, header_lines: usize) -> St
     out
 }
 
-/// What the last auto-heal in this process changed, for the caller that reports `healed=true`.
-// ponytail: one process-wide slot. The MCP server and the CLI compile one script at a time; carry
-// the note in the compile result if runs ever compile in parallel.
-static LAST_HEAL_NOTE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-
 /// Take the note of the last auto-heal (`None` when nothing was healed since the last call).
 pub fn take_heal_note() -> Option<String> {
-    LAST_HEAL_NOTE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .take()
+    LAST_HEAL_NOTE.take()
 }
 
 /// The lines that the healed source has and the original has not (up to 6), so the next script
@@ -1546,14 +1589,15 @@ fn restore_mutation(journal: &Path) -> Option<String> {
     Some(format!("restored {path} after `mutate`"))
 }
 
-/// Stop the process group that `pid` leads. Without such a group this does nothing.
+/// Stop the process group that `pid` leads. Without such a group this does nothing. Windows has
+/// no such groups: there it stops `pid` and what it started.
 fn kill_group(pid: u32) {
     #[cfg(unix)]
     unsafe {
         libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
     }
     #[cfg(not(unix))]
-    let _ = pid;
+    stop_tree(pid);
 }
 
 /// What still runs in the process group that `pid` leads, as command lines, for the message after
@@ -1659,24 +1703,19 @@ pub fn stop_tree(pid: u32) -> Vec<String> {
 /// Wait until both output pipes are at their end. A process that the script left behind can hold
 /// them: at the time limit `at_limit` runs, and the result is `true`.
 fn wait_for_output(
-    ends: [&std::sync::mpsc::Receiver<std::io::Result<()>>; 2],
-    timeout_secs: u64,
+    ends: [&Receiver<std::io::Result<()>>; 2],
+    limit: Option<Duration>,
     start: Instant,
     mut at_limit: impl FnMut(),
 ) -> bool {
     let mut held = false;
     for end in ends {
-        if timeout_secs == 0 {
-            let _ = end.recv();
-            continue;
-        }
-        let left = Duration::from_secs(timeout_secs).saturating_sub(start.elapsed());
         // After a kill the pipes close at once, unless a process left the group.
-        let left = left.max(Duration::from_millis(500));
-        if matches!(
-            end.recv_timeout(left),
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
-        ) {
+        let left = limit.map(|l| {
+            let left = l.saturating_sub(start.elapsed());
+            left.max(Duration::from_millis(500))
+        });
+        if matches!(recv_or_cancel(end, left), Err(RecvTimeoutError::Timeout)) {
             at_limit();
             let _ = end.recv_timeout(Duration::from_millis(500));
             held = true;
@@ -1685,28 +1724,30 @@ fn wait_for_output(
     held
 }
 
-/// `before_kill` runs at the limit, while the processes are still there.
+/// A time limit in seconds, where 0 means none.
+pub fn time_limit(timeout_secs: u64) -> Option<Duration> {
+    (timeout_secs > 0).then(|| Duration::from_secs(timeout_secs))
+}
+
+/// `before_kill` runs at the limit, while the processes are still there. A cancelled call ends
+/// like one at its limit.
 fn wait_with_timeout_then(
     mut child: Child,
-    timeout_secs: u64,
+    limit: Option<Duration>,
     before_kill: impl FnOnce(),
 ) -> Result<(i32, bool)> {
-    if timeout_secs == 0 {
-        let status = child.wait()?;
-        return Ok((status.code().unwrap_or(1), false));
-    }
     let pid = child.id();
     let (tx, rx) = std::sync::mpsc::channel();
     let waiter = thread::spawn(move || {
         let _ = tx.send(child.wait());
     });
-    match rx.recv_timeout(Duration::from_secs(timeout_secs)) {
+    match recv_or_cancel(&rx, limit) {
         Ok(res) => {
             let status = res?;
             let _ = waiter.join();
             Ok((status.code().unwrap_or(1), false))
         }
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+        Err(RecvTimeoutError::Timeout) => {
             before_kill();
             kill_group(pid);
             #[cfg(unix)]
@@ -1716,7 +1757,7 @@ fn wait_with_timeout_then(
             let _ = waiter.join();
             Ok((124, true))
         }
-        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+        Err(RecvTimeoutError::Disconnected) => {
             let _ = waiter.join();
             Ok((1, false))
         }
@@ -1752,6 +1793,28 @@ pub fn prepend_windows_dll_path(
     }
 }
 
+/// On in the MCP server, which runs several calls at once.
+pub static IN_SERVER: AtomicBool = AtomicBool::new(false);
+
+/// For a program that can live long: in the MCP server, it gets only its own input and output. macOS
+/// makes a pipe and closes it for other programs in two steps. A program that starts between them
+/// gets a copy, and the call that reads this pipe waits for the end of the program.
+pub fn without_other_pipes(cmd: &mut Command) -> &mut Command {
+    #[cfg(target_os = "macos")]
+    if IN_SERVER.load(Ordering::Relaxed) {
+        unsafe {
+            std::os::unix::process::CommandExt::pre_exec(cmd, || {
+                // ponytail: files above 1024 stay, `proc_pidinfo` lists them if a server has so many.
+                for fd in 3..1024 {
+                    libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+                }
+                Ok(())
+            });
+        }
+    }
+    cmd
+}
+
 pub fn execute_binary_with_env(
     bin_path: &Path,
     pass_args: &[String],
@@ -1776,7 +1839,10 @@ pub fn execute_binary_with_env(
     } else {
         cmd.stdout(Stdio::inherit()).stderr(Stdio::inherit());
     }
+    without_other_pipes(&mut cmd);
 
+    stop_if_cancelled()?;
+    let limit = time_limit(timeout_secs);
     let exec_start = Instant::now();
     let mut child = cmd
         .spawn()
@@ -1794,8 +1860,7 @@ pub fn execute_binary_with_env(
     };
 
     if !need_pipe {
-        let (code, timed_out) =
-            wait_with_timeout_then(child, timeout_secs, || running = stop_tree(pid))?;
+        let (code, timed_out) = wait_with_timeout_then(child, limit, || running = stop_tree(pid))?;
         if let Some(h) = t_in {
             let _ = h.join();
         }
@@ -1809,8 +1874,8 @@ pub fn execute_binary_with_env(
     let (err_buf, err_end) = read_in_background(child.stderr.take().unwrap());
 
     let (mut code, mut timed_out) =
-        wait_with_timeout_then(child, timeout_secs, || running = stop_tree(pid))?;
-    if wait_for_output([&out_end, &err_end], timeout_secs, exec_start, || {}) {
+        wait_with_timeout_then(child, limit, || running = stop_tree(pid))?;
+    if wait_for_output([&out_end, &err_end], limit, exec_start, || {}) {
         (code, timed_out) = (124, true);
     }
     let out_bytes = truncate_and_save(&out_buf.lock().unwrap(), max_output);
@@ -2108,6 +2173,8 @@ pub fn run_snippet_warm(
         || opts.read_only
         || opts.no_net
         || opts.dry_run
+        // Do not wait for the run of someone else.
+        || (!crate::packs::uses_mem(&opts.packs, &opts.code) && worker.is_busy())
     {
         return run_snippet(opts);
     }
@@ -2407,7 +2474,7 @@ pub fn run_python_snippet(
 /// Run a shell script with `bash` (or `sh` where there is none) and `pipefail`, so a failing part
 /// of a pipeline is not hidden. `$1`... are `pass_args`. The second value says which command
 /// failed (see `failed_command_note`). The third is true when the exit code is no failure (see
-/// `only_no_match`).
+/// `ends_with_answer`).
 pub fn run_shell_snippet(
     code: &str,
     pass_args: &[String],
@@ -2425,20 +2492,29 @@ pub fn run_shell_snippet(
         .stdin(Stdio::null())
         .output()
         .is_ok_and(|o| o.status.success());
+    let mut traps = String::new();
     let mut cmd = if has_bash {
-        // The trap stands on the first line of the script, so it moves no line numbers. It
-        // adds the exit code, line, subshell level, options, exit codes of the pipe, bash version,
-        // function and command, with a zero byte at the end.
+        // The traps stand on the first line of the script, so they move no line numbers. Each
+        // adds its name, the exit code, line, subshell level, options, exit codes of the pipe,
+        // bash version, function and command, with a zero byte at the end.
         let quote = |s: &str| format!("'{}'", s.replace('\'', r"'\''"));
         let file = failed_file.to_string_lossy().replace('\\', "/");
-        let trap = format!(
-            r#"{{ printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\0' "$?" "$LINENO" "$BASH_SUBSHELL" "$-" "${{PIPESTATUS[*]}}" "$BASH_VERSINFO" "${{FUNCNAME:-}}" "$BASH_COMMAND" >>{}; }} 2>/dev/null"#,
-            quote(&file)
-        );
-        // Without the last line, bash 3 replaces itself with the last command and runs no trap.
-        let code = format!("trap {} ERR; set -E; {code}\nexit $?", quote(&trap));
+        let trap = |on: &str| {
+            let record = format!(
+                r#"{{ printf '{on}\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\0' "$?" "$LINENO" "$BASH_SUBSHELL" "$-" "${{PIPESTATUS[*]}}" "$BASH_VERSINFO" "${{FUNCNAME:-}}" "$BASH_COMMAND" >>{}; }} 2>/dev/null"#,
+                quote(&file)
+            );
+            format!("trap {} {on}; ", quote(&record))
+        };
+        // In bash 3 the ERR trap overwrites `PIPESTATUS`, so a script that reads it gets none.
+        if !code.contains("PIPESTATUS") {
+            traps = trap("ERR") + "set -E; ";
+        }
+        // Without a trap for its end, bash 3 replaces itself with the last command and runs no
+        // ERR trap.
+        traps += &trap("EXIT");
         let mut c = Command::new("bash");
-        c.args(["-o", "pipefail", "-c", &code, "bash"]);
+        c.args(["-o", "pipefail", "-c", &(traps.clone() + code), "bash"]);
         c
     } else {
         let mut c = Command::new("sh");
@@ -2450,27 +2526,51 @@ pub fn run_shell_snippet(
     let res = run_foreign(cmd, timeout_secs, max_output, stdin_data, true);
     let failed = last_failures(&failed_file).unwrap_or_default();
     let _ = fs::remove_file(&failed_file);
-    let res = res?;
+    let mut res = res?;
+    // Bash shows the whole line of a syntax error.
+    res.stderr = res.stderr.replacen(&traps, "", 1);
     if res.timed_out {
         return Ok((res, None, false));
     }
-    let failed: Vec<ShellFailure> = failed.split('\0').filter_map(ShellFailure::parse).collect();
-    let no_failure = failed
-        .last()
-        .is_some_and(|f| f.status == res.exit_code && only_no_match(code, f));
-    let note = match res.exit_code {
-        0 => hidden_failure_note(code, &failed),
-        1 if no_failure => Some(
-            "[boiler note: exit 1 only means that the last search found no match, so this run is no error]"
-                .to_string(),
-        ),
-        _ if no_failure => None,
-        exit => failed.last().and_then(|f| failed_command_note(code, f, exit)),
+    let (end, mut failed): (Vec<_>, Vec<_>) = failed
+        .split('\0')
+        .filter_map(ShellFailure::parse)
+        .partition(|f| f.at_exit);
+    // Bash reports a failure in a function again for the call of the function.
+    failed.dedup_by(|b, a| a.in_function && (b.command, b.status) == (a.command, a.status));
+    let script = shell_commands(code);
+    let means = [
+        (SEARCHES, "the last search found no match"),
+        (COMPARISONS, "the files differ"),
+    ];
+    let means = means.iter().find(|(programs, _)| {
+        ends_with_answer(programs, &script, &failed, end.last(), res.exit_code)
+    });
+    let no_failure = means.is_some();
+    let note = match (res.exit_code, means) {
+        (0, _) => hidden_failure_note(code, &script, &failed),
+        (1, Some((_, means))) => Some(format!(
+            "[boiler note: exit 1 only means that {means}, so this run is no error]"
+        )),
+        (_, Some(_)) => None,
+        (exit, None) => {
+            let last = failed.last();
+            // The ERR trap does not see `[[ ... ]]` in bash 3, and never a command before `&&`.
+            let unseen = end.last().filter(|f| {
+                let mut pipes = pipes_with(&script, f.command).into_iter();
+                f.status == exit
+                    && last.is_none_or(|seen| seen.command != f.command)
+                    && !f.command.starts_with("exit")
+                    && pipes.any(|(_, at)| closed_by(&script, at).is_some())
+            });
+            let failed = unseen.or(last);
+            failed.and_then(|f| failed_command_note(code, &script, f, exit))
+        }
     };
     Ok((res, note, no_failure))
 }
 
-/// The end of the file that the ERR trap wrote. A long loop can write very many failures, and the
+/// The end of the file that the traps wrote. A long loop can write very many failures, and the
 /// last ones are enough.
 fn last_failures(file: &Path) -> std::io::Result<String> {
     use std::io::{Read, Seek, SeekFrom};
@@ -2488,8 +2588,95 @@ fn last_failures(file: &Path) -> std::io::Result<String> {
     })
 }
 
-/// What the ERR trap of `run_shell_snippet` wrote about one failed command.
+/// The commands of a script, each with the sign behind it: `|`, `&` for `&&`, `!` for `||`, a
+/// bracket, or `;` for all others. They have no quoted text (see `shell_skeleton`) and no words
+/// such as `do` in front. `$(...)` is a part of its command.
+fn shell_commands(code: &str) -> Vec<(String, char)> {
+    let bare = |cmd: &str| {
+        let front = [
+            "do", "then", "else", "elif", "if", "while", "until", "time", "{",
+        ];
+        let words = cmd.split_whitespace().skip_while(|w| front.contains(w));
+        words.collect::<Vec<_>>().join(" ")
+    };
+    let text = crate::inline::shell_skeleton(code) + "\n";
+    let mut chars = text.chars().peekable();
+    let mut all = Vec::new();
+    let (mut cmd, mut depth) = (String::new(), 0);
+    while let Some(c) = chars.next() {
+        match c {
+            '(' if depth > 0 || cmd.ends_with(['$', '<', '>']) => depth += 1,
+            ')' if depth > 0 => depth -= 1,
+            // `2>&1` and `&>file`
+            '&' if cmd.ends_with(['<', '>']) || chars.peek() == Some(&'>') => {}
+            '|' | '&' | ';' | '\n' | '(' | ')' if depth == 0 => {
+                let sign = match c {
+                    '|' if chars.next_if_eq(&'|').is_some() => '!',
+                    '&' if chars.next_if_eq(&'&').is_some() => '&',
+                    '&' | '\n' => ';',
+                    _ => c,
+                };
+                if c == '|' {
+                    chars.next_if_eq(&'&');
+                }
+                let cmd = std::mem::take(&mut cmd);
+                // A line can end behind `|` and `&&`.
+                if sign != ';' || !cmd.trim().is_empty() {
+                    all.push((bare(&cmd), sign));
+                }
+                continue;
+            }
+            _ => {}
+        }
+        cmd.push(c);
+    }
+    all
+}
+
+/// The first and the last command of each pipe in `script` that has `command` in it.
+fn pipes_with(script: &[(String, char)], command: &str) -> Vec<(usize, usize)> {
+    // Bash writes the command with other spaces, and bash 3 has its own way for `&>`.
+    let packed = |s: &str| s.split_whitespace().collect::<String>().replace("&>", ">&");
+    let wanted = packed(&crate::inline::shell_skeleton(command));
+    let found = (0..script.len()).filter(|&at| packed(&script[at].0) == wanted);
+    let pipe = |at: usize| {
+        let before = (0..at).rev().take_while(|&i| script[i].1 == '|');
+        let last = (at..script.len()).find(|&i| script[i].1 != '|');
+        (before.last().unwrap_or(at), last.unwrap_or(at))
+    };
+    found.map(pipe).collect()
+}
+
+/// What closes loops, branches and brackets behind the command `at`. `None` when another command
+/// can run after `at` failed.
+fn closed_by(script: &[(String, char)], at: usize) -> Option<Vec<&str>> {
+    let mut words = Vec::new();
+    // A command behind `&&` does not run after a failure.
+    let mut skipped = true;
+    for (cmd, sign) in &script[at..] {
+        let first = cmd.split(' ').next().unwrap_or("");
+        let redirect = first.trim_start_matches(|c: char| c.is_ascii_digit());
+        if !skipped {
+            let closes = matches!(first, "" | "done" | "fi" | "esac" | "}");
+            if !closes && !redirect.starts_with(['<', '>']) || *sign == '|' {
+                return None;
+            }
+            words.push(first);
+        }
+        match sign {
+            '(' | '!' => return None,
+            ')' => words.push(")"),
+            _ => {}
+        }
+        skipped = matches!(sign, '&' | '|');
+    }
+    Some(words)
+}
+
+/// What a trap of `run_shell_snippet` wrote: about a command that failed, or at the end of the
+/// script about the last command.
 struct ShellFailure<'a> {
+    at_exit: bool,
     status: i32,
     line_no: usize,
     in_subshell: bool,
@@ -2503,9 +2690,10 @@ struct ShellFailure<'a> {
 
 impl<'a> ShellFailure<'a> {
     fn parse(record: &'a str) -> Option<Self> {
-        let mut parts = record.splitn(8, '\n');
+        let mut parts = record.splitn(9, '\n');
         let mut next = || parts.next();
         Some(Self {
+            at_exit: next()? == "EXIT",
             status: next()?.parse().ok()?,
             line_no: next()?.parse().ok()?,
             in_subshell: next()? != "0",
@@ -2523,6 +2711,7 @@ impl<'a> ShellFailure<'a> {
         // Bash 3 counts the lines of `-c` from 0, and in a function it gives the line where the
         // function starts. So the text decides, and the number only between equal lines.
         let hint = match self.version {
+            _ if self.at_exit => None,
             0..=3 if self.in_function => None,
             0..=3 => Some(self.line_no),
             _ => self.line_no.checked_sub(1),
@@ -2545,16 +2734,8 @@ impl<'a> ShellFailure<'a> {
     }
 
     /// True when each failed part of the pipe is one of `programs` with exit 1 (nothing found), or
-    /// was stopped by a reader such as `head` (141). `line` ends with the pipe. What is not clear,
-    /// such as a command in brackets, is false.
-    fn is_only(&self, line: &str, programs: &[&str]) -> bool {
-        let shell = crate::inline::shell_skeleton(line);
-        if shell.contains(['(', '{', '`']) || shell.contains("||") {
-            return false;
-        }
-        let pipe = shell.rsplit([';', '\n']).next().unwrap_or("");
-        let pipe = pipe.rsplit("&&").next().unwrap_or("");
-        let parts: Vec<&str> = pipe.split('|').collect();
+    /// was stopped by a reader such as `head` (141). What is not clear is false.
+    fn is_only(&self, script: &[(String, char)], programs: &[&str]) -> bool {
         let program = |part: &str| {
             let mut words = part
                 .split_whitespace()
@@ -2566,46 +2747,87 @@ impl<'a> ShellFailure<'a> {
                 _ => name.to_string(),
             }
         };
-        parts.len() == self.pipe.len()
-            && parts
-                .iter()
-                .zip(&self.pipe)
-                .all(|(part, code)| match *code {
+        let is_quiet = |&(first, last): &(usize, usize)| {
+            let parts = &script[first..=last];
+            let mut codes = parts.iter().zip(&self.pipe);
+            // Behind `||` the command runs only because another one failed.
+            let after_failure = first > 0 && script[first - 1].1 == '!';
+            !after_failure
+                && parts.len() == self.pipe.len()
+                && codes.all(|((part, _), code)| match *code {
                     "0" | "141" => true,
                     "1" => programs.contains(&program(part).as_str()),
                     _ => false,
                 })
+        };
+        let pipes = pipes_with(script, self.command);
+        !pipes.is_empty() && pipes.iter().all(is_quiet)
     }
 }
 
-const SEARCHES: &[&str] = &["grep", "egrep", "fgrep", "zgrep", "rg"];
+const SEARCHES: &[&str] = &["grep", "egrep", "fgrep", "zgrep", "rg", "pgrep"];
+const COMPARISONS: &[&str] = &["diff", "cmp"];
 
-/// True when the script ended with a search that found nothing, or with a pipe that a reader such
-/// as `head` closed early. Exit 1 of any other command, also in a pipe before `grep`, is a failure.
-fn only_no_match(code: &str, failed: &ShellFailure) -> bool {
-    let last = code
-        .lines()
-        .map(str::trim)
-        .rfind(|l| !l.is_empty() && !l.starts_with('#'));
-    let Some(last) = last else { return false };
-    // An earlier search can have the same exit code. Bash writes the command with other spaces.
-    let packed = |s: &str| s.split_whitespace().collect::<String>();
-    packed(last).ends_with(&packed(failed.command)) && failed.is_only(last, SEARCHES)
+/// True when the exit code comes from one of `programs`, a search that found nothing or a
+/// comparison that found a difference, or from a pipe that a reader such as `head` closed early.
+/// Exit 1 of any other command, also in a pipe before `grep`, is a failure. `end` is what the trap
+/// at the end of the script wrote.
+fn ends_with_answer(
+    programs: &[&str],
+    script: &[(String, char)],
+    failed: &[ShellFailure],
+    end: Option<&ShellFailure>,
+    exit: i32,
+) -> bool {
+    let is_answer = |f: &&ShellFailure| f.status == exit && f.is_only(script, programs);
+    let in_main = failed.iter().rfind(|f| !f.in_subshell);
+    let last = match end {
+        // Bash 3 loses the codes of the pipe when the ERR trap runs, but that trap wrote them.
+        Some(e) if e.pipe.iter().all(|code| *code == "0") => {
+            in_main.filter(|f| f.command == e.command)
+        }
+        Some(e) => Some(e),
+        // The script has its own trap for its end.
+        None => failed.last(),
+    };
+    let ends_script = last.filter(is_answer).is_some_and(|f| {
+        let at = pipes_with(script, f.command).last().map_or(0, |p| p.1);
+        // With `set -e` a failure ends the loop.
+        let stopped = |words: &[&str]| f.stops && script[at].1 != '&' && words.contains(&"done");
+        closed_by(script, at).is_some_and(|w| w.is_empty() || end.is_some() && !stopped(&w))
+    });
+    // Bash does not name a command in brackets at the end of the script. The ERR trap does, but
+    // then the command must stand in the script only once, and in no loop.
+    let inner = failed.iter().rfind(|f| f.in_subshell).filter(is_answer);
+    let ends_brackets = inner.is_some_and(|f| match pipes_with(script, f.command)[..] {
+        [(_, at)] => {
+            closed_by(script, at).is_some_and(|w| w.contains(&")") && !w.contains(&"done"))
+        }
+        _ => false,
+    });
+    ends_script || ends_brackets
 }
 
 /// Name a command that failed in the middle of a script with exit code 0. `None` for searches and
 /// comparisons, and when the script itself handles the failure.
-fn hidden_failure_note(code: &str, failed: &[ShellFailure]) -> Option<String> {
+fn hidden_failure_note(
+    code: &str,
+    script: &[(String, char)],
+    failed: &[ShellFailure],
+) -> Option<String> {
     let lines: Vec<&str> = code.lines().collect();
     let word = regex::Regex::new(r"\b(?:e|f|z|p)?grep\b|\brg\b|\bdiff\b|\bcmp\b").ok()?;
-    let quiet = [
-        SEARCHES,
-        &[
-            "diff", "cmp", "test", "[", "[[", "pgrep", "pkill", "which", "type", "command",
-        ],
-    ]
-    .concat();
-    let expected = |f: &ShellFailure| {
+    let checks: &[&str] = &["test", "[", "[[", "pkill", "which", "type", "command"];
+    let quiet = [SEARCHES, COMPARISONS, checks].concat();
+    // A loop or brackets in a pipe: what failed in them left its own record.
+    let groups = [&quiet[..], &["done", "fi", "esac", "}", ""]].concat();
+    let expected = |at: usize| {
+        let f = &failed[at];
+        let inner = failed[..at].iter().rfind(|f| f.in_subshell);
+        let quiet = match inner.is_some_and(|f| f.is_only(script, &quiet)) {
+            true => &groups,
+            false => &quiet,
+        };
         // A failure in `$(...)` counts when the whole command fails too, and not when the script
         // handles it, as in `x=$(cmd) || x=none`. And `wait` gives a code above 128 for a program
         // that a signal stopped, mostly the `kill` of the script.
@@ -2618,31 +2840,35 @@ fn hidden_failure_note(code: &str, failed: &[ShellFailure]) -> Option<String> {
         // `x=$(grep ...)` and the like: too unclear for a note.
         let unclear = f.status == 1 && line.contains(['(', '{', '`']) && word.is_match(line);
         let asked = at.is_some_and(|at| lines[at..].iter().take(2).any(|l| l.contains("$?")));
-        f.status == 141 || unclear || asked || f.is_only(line, &quiet)
+        f.status == 141 || unclear || asked || f.is_only(script, quiet)
     };
-    let f = failed.iter().rfind(|f| !expected(f))?;
+    let at = (0..failed.len()).rfind(|&at| !expected(at))?;
     Some(format!(
         "[boiler note: exit 0, but a command before the end failed: {}]",
-        f.place(&lines)
+        failed[at].place(&lines)
     ))
 }
 
 /// Name the command that failed last in a shell script, from what its ERR trap wrote. `None` when
 /// the script ended with another exit code, because then the command was not the reason.
-fn failed_command_note(code: &str, failed: &ShellFailure, exit_code: i32) -> Option<String> {
+fn failed_command_note(
+    code: &str,
+    script: &[(String, char)],
+    failed: &ShellFailure,
+    exit_code: i32,
+) -> Option<String> {
     if failed.status != exit_code {
         return None;
     }
     let lines: Vec<&str> = code.lines().collect();
-    let at = failed.line_in(&lines);
     let mut note = format!(
         "[boiler note: the last command that failed was {}",
         failed.place(&lines)
     );
-    let is_last = at.is_some_and(|at| {
-        let mut rest = lines[at + 1..].iter().map(|l| l.trim());
-        rest.all(|l| l.is_empty() || l.starts_with('#'))
-    });
+    let is_last = pipes_with(script, failed.command)
+        .last()
+        .and_then(|&(_, at)| closed_by(script, at))
+        .is_some_and(|words| !words.contains(&"done"));
     if failed.stops && !failed.in_subshell && !is_last {
         note.push_str(". The script stopped there, so the commands after it did not run");
     }
@@ -2693,20 +2919,29 @@ fn run_foreign(
         // The MCP server reads its messages from stdin: a script must not take them.
         cmd.stdin(Stdio::null());
     }
+    without_other_pipes(&mut cmd);
     #[cfg(unix)]
     if capture_output {
         // A group of its own, so the time limit reaches the children too.
         std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     }
 
+    stop_if_cancelled()?;
+    let limit = time_limit(timeout_secs);
     let exec_start = Instant::now();
     let program = cmd.get_program().to_string_lossy().into_owned();
     let own = cmd.get_args().fold(program.clone(), |line, arg| {
         format!("{line} {}", arg.to_string_lossy())
     });
-    let mut child = cmd
-        .spawn()
-        .with_context(|| format!("failed to start `{program}`"))?;
+    let mut child = cmd.spawn().map_err(|e| {
+        let missing = e.kind() == std::io::ErrorKind::NotFound;
+        let why = match Path::new(&program).file_stem().and_then(|s| s.to_str()) {
+            Some("uv") if missing => "it is not installed, or not in PATH. Python packages need it: https://docs.astral.sh/uv/. `BOILER_UV_BIN` can name its place. Without packages, boiler uses `python3`".to_string(),
+            _ if missing => "it is not installed, or not in PATH".to_string(),
+            _ => e.to_string(),
+        };
+        anyhow::anyhow!("failed to start `{program}`: {why}")
+    })?;
     let pid = child.id();
     let mut running = Vec::new();
 
@@ -2720,13 +2955,13 @@ fn run_foreign(
     let (err_buf, err_end) =
         read_in_background(child.stderr.take().context("missing stderr pipe")?);
 
-    let (mut code, mut timed_out) = wait_with_timeout_then(child, timeout_secs, || {
+    let (mut code, mut timed_out) = wait_with_timeout_then(child, limit, || {
         if capture_output {
             running = group_commands(pid, &own);
         }
     })?;
     // The script is gone, and a process that it left behind holds its output.
-    if wait_for_output([&out_end, &err_end], timeout_secs, exec_start, || {
+    if wait_for_output([&out_end, &err_end], limit, exec_start, || {
         if capture_output && running.is_empty() {
             running = group_commands(pid, &own);
         }
@@ -3230,6 +3465,9 @@ mod tests {
             got.contains("starts in line 2 ends in line 2, column 24") && got.contains("r##\""),
             "{got}"
         );
+        // The text decides how many are necessary.
+        let got = hint("sh(r#\"echo \"#### a\"\necho \"## b\"\n\"#)?;").unwrap();
+        assert!(got.contains("use 5 `#` on both sides: r#####\""), "{got}");
         // The line numbers are those of the snippet, and the string can have more lines.
         let src = "h1\nh2\nlet s = r##\"x\n  $(\"##id\")\n\"##;";
         let got = early_raw_string_end(src, 2).unwrap();

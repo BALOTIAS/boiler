@@ -816,10 +816,11 @@ mod unix_worker {
             let mut reader = BufReader::new(stream);
             let mut line = String::new();
             let mut stop_server = false;
+            // A client can go away at any time. This ends the connection and not the worker, which
+            // has the tables of the session.
             loop {
                 line.clear();
-                let n = reader.read_line(&mut line)?;
-                if n == 0 {
+                if !matches!(reader.read_line(&mut line), Ok(n) if n > 0) {
                     break;
                 }
                 let trimmed = line.trim();
@@ -830,21 +831,23 @@ mod unix_worker {
                 let req: Value = match serde_json::from_str(trimmed) {
                     Ok(v) => v,
                     Err(e) => {
-                        write_json_line(
+                        let _ = write_json_line(
                             &mut write_stream,
                             &json!({
                                 "id": 0,
                                 "ok": false,
                                 "error": format!("invalid request JSON: {e}"),
                             }),
-                        )?;
+                        );
                         continue;
                     }
                 };
                 let (resp, should_stop) = state.handle_request(&req);
-                write_json_line(&mut write_stream, &resp)?;
+                let sent = write_json_line(&mut write_stream, &resp);
                 if should_stop {
                     stop_server = true;
+                }
+                if should_stop || sent.is_err() {
                     break;
                 }
             }

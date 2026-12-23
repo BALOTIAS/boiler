@@ -265,7 +265,7 @@ pub const COMMANDS: &[CommandDoc] = &[
     CommandDoc {
         group: AGENTS,
         name: "mcp",
-        summary: "Start the MCP server on stdin and stdout. Your assistant starts it for you.",
+        summary: "Start the MCP server on stdin and stdout. Your assistant starts it for you. Several agents can use it at the same time.",
         usage: &["mcp"],
         params: &[],
         example: "claude mcp add boiler -- boiler mcp",
@@ -355,8 +355,11 @@ pub const COMMANDS: &[CommandDoc] = &[
         group: CARE,
         name: "info",
         summary: "Show paths, crates, helpers, saved plates and cache sizes.",
-        usage: &["info [--json]"],
-        params: &[("--json", "Print JSON.")],
+        usage: &["info [words | --json]"],
+        params: &[
+            ("words", "Search like `boiler docs`."),
+            ("--json", "Print JSON."),
+        ],
         example: "boiler info",
     },
     CommandDoc {

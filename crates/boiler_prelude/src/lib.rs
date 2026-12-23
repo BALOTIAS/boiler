@@ -4000,8 +4000,8 @@ fn sqlite_val_to_json(v: rusqlite::types::ValueRef<'_>) -> Value {
     }
 }
 
-/// `{what} failed: <SQLite reason>`, then the statement (cut at 300 chars), plus every table with
-/// its columns when a table or column is unknown.
+/// `{what} failed: <SQLite reason>`, then the statement (cut at 300 chars), plus the tables when a
+/// table or column is unknown.
 fn sql_error(
     conn: &rusqlite::Connection,
     what: &str,
@@ -4027,20 +4027,29 @@ fn sql_error(
             .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
             .and_then(|mut s| s.query_map([], |r| r.get(0))?.collect())
             .unwrap_or_default();
-        let tables: Vec<String> = names
+        // A session can have very many tables: the columns only of those that the query names, or
+        // of all when they are few.
+        let few = names.len() <= 3;
+        let (named, others): (Vec<String>, Vec<String>) = names.into_iter().partition(|t| {
+            let word = format!(r"(?i)(?:^|\W){}(?:\W|$)", regex::escape(t));
+            few || Regex::new(&word).is_ok_and(|re| re.is_match(sql))
+        });
+        let with_columns = |t: &String| {
+            let cols = sqlite_table_columns(conn, t).map_or(Vec::new(), |(_, c)| c);
+            format!("{t}({})", cols.join(", "))
+        };
+        let named = named
             .iter()
-            .map(|t| {
-                let cols = sqlite_table_columns(conn, t)
-                    .map(|(_, c)| c)
-                    .unwrap_or_default();
-                format!("{t}({})", cols.join(", "))
-            })
-            .collect();
-        if tables.is_empty() {
-            msg.push_str("\nno tables loaded (pass `path`/`load`)");
-        } else {
-            msg.push_str(&format!("\ntables: {}", tables.join("; ")));
-        }
+            .map(with_columns)
+            .collect::<Vec<_>>()
+            .join("; ");
+        let others = cut_chars(&others.join(", "), 600);
+        msg.push_str(&match (named.is_empty(), others.is_empty()) {
+            (true, true) => "\nno tables loaded (pass `path`/`load`)".to_string(),
+            (true, false) => format!("\ntables: {others}"),
+            (false, true) => format!("\ntables: {named}"),
+            (false, false) => format!("\ntables: {named}\nother tables: {others}"),
+        });
     }
     anyhow!(msg)
 }
@@ -10490,9 +10499,9 @@ fn loose_match(text: &str, from: &str) -> Option<std::ops::Range<usize>> {
 /// Show that a test command notices a change. For each `(path, from, to)` edit: apply it alone
 /// (`from` must match exactly once; when it does not occur, differences in white space and the
 /// trailing comma of a formatter are ignored), run `cmd` with `pipefail`, and restore the file. Prints
-/// `caught` when the command fails and `MISSED` when it still passes, and errors when an edit was
-/// missed. The command must pass before any edit. The file is also restored after a panic or a
-/// timeout of the run.
+/// `caught` when the command fails, with the reason, and `MISSED` with the last output lines when it
+/// still passes. Errors when an edit was missed. The command must pass before any edit. The file is
+/// also restored after a panic or a timeout of the run.
 pub fn mutate(cmd: &str, edits: &[(&str, &str, &str)]) -> Result<()> {
     if is_read_only() || is_dry_run() {
         bail!("blocked by safety mode: mutate");
@@ -10532,7 +10541,7 @@ pub fn mutate(cmd: &str, edits: &[(&str, &str, &str)]) -> Result<()> {
         drop(guard);
         let out = out?;
         let caught = !out.status.success();
-        println!(
+        let line = format!(
             "{} {:.1}s  {}. {path}: {:?} -> {:?}",
             if caught { "caught" } else { "MISSED" },
             start.elapsed().as_secs_f64(),
@@ -10541,11 +10550,22 @@ pub fn mutate(cmd: &str, edits: &[(&str, &str, &str)]) -> Result<()> {
             clip(to, 60)
         );
         if caught {
-            // The last lines tell a failed test from code that does not compile.
-            for line in output_tail(&out, 3).lines() {
-                println!("     {line}");
+            // Tells a failed test from code that does not compile.
+            let tail = output_tail(&out, 20);
+            let speaks = |l: &&str| {
+                let l = l.to_lowercase();
+                ["error", "fail", "exception"].iter().any(|w| l.contains(w))
+            };
+            match tail.lines().rfind(speaks).or(tail.lines().last()) {
+                Some(why) => println!("{line} ({})", clip(why.trim(), 100)),
+                None => println!("{line}"),
             }
         } else {
+            // Can show why, for example that no test ran.
+            println!("{line}");
+            for l in output_tail(&out, 3).lines() {
+                println!("     {l}");
+            }
             missed.push((i + 1).to_string());
         }
     }
